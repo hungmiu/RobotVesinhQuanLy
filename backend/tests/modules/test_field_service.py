@@ -203,3 +203,22 @@ def test_direct_checkin_always_uses_server_time_and_records_server_receipt(field
     assert checkin.at == NOW
     assert checkin.received_at == NOW
 
+
+def test_checkin_is_idempotent_for_assignment_and_checkpoint(field_fixture):
+    f = field_fixture
+    context = make_context(f["actor"], f["site"], f["zone"], device_id=uuid4())
+    assigned = FieldAssignment(**{**f["assignment"].__dict__, "state": "accepted"})
+    f["work"].assignments[(f["site"], assigned.id)] = assigned
+    checkpoint = Checkpoint(
+        id=uuid4(), site_id=f["site"], zone_id=f["zone"], code="QR-IDEMPOTENT",
+        valid_from=NOW - timedelta(minutes=1), valid_to=NOW + timedelta(minutes=1), state="active",
+    )
+    f["repo"].put_checkpoint(checkpoint)
+
+    first = f["service"].check_in(context, assigned.id, checkpoint_code=checkpoint.code)
+    retry = f["service"].check_in(context, assigned.id, checkpoint_code=checkpoint.code)
+
+    assert retry.id == first.id
+    assert retry.received_at == first.received_at
+    assert len(f["repo"].list_checkins(f["site"], assigned.id)) == 1
+

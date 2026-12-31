@@ -195,6 +195,9 @@ class FieldService:
             method="qr", at=at, received_at=context.now,
         )
         with self.repository.transaction():
+            existing = self.repository.find_checkin(context.site_id, assignment.id, checkpoint.id)
+            if existing is not None:
+                return existing
             self.repository.put_checkin(checkin)
         return checkin
 

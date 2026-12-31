@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
+from datetime import datetime
 from threading import RLock
 from typing import Protocol
 from uuid import UUID
@@ -23,8 +24,12 @@ class FieldRepository(Protocol):
     def list_inspections(self, site_id: UUID, order_id: UUID) -> list[FieldInspection]: ...
     def find_sync_receipt(self, key: tuple[UUID, UUID, UUID, UUID]) -> SyncReceipt | None: ...
     def put_sync_receipt(self, key: tuple[UUID, UUID, UUID, UUID], receipt: SyncReceipt) -> None: ...
-    def last_happened_at(self, site_id: UUID, assignment_id: UUID) -> object | None: ...
-    def set_last_happened_at(self, site_id: UUID, assignment_id: UUID, happened_at: object) -> None: ...
+    def last_happened_at(self, site_id: UUID, assignment_id: UUID) -> datetime | None: ...
+    def set_last_happened_at(self, site_id: UUID, assignment_id: UUID, happened_at: datetime) -> None: ...
+    def put_downloaded_assignment(
+        self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID, ver: int,
+    ) -> None: ...
+    def get_downloaded_assignment(self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID) -> int | None: ...
 
 
 class InMemoryFieldRepository:
@@ -38,7 +43,8 @@ class InMemoryFieldRepository:
         self.evidence_idempotency: dict[tuple[UUID, UUID, UUID], FieldEvidence] = {}
         self.inspections: dict[tuple[UUID, UUID], FieldInspection] = {}
         self.sync_receipts: dict[tuple[UUID, UUID, UUID, UUID], SyncReceipt] = {}
-        self.assignment_happened_at: dict[tuple[UUID, UUID], object] = {}
+        self.assignment_happened_at: dict[tuple[UUID, UUID], datetime] = {}
+        self.downloaded_assignments: dict[tuple[UUID, UUID, UUID, UUID], int] = {}
 
     def transaction(self) -> AbstractContextManager[None]:
         return self._lock
@@ -85,9 +91,19 @@ class InMemoryFieldRepository:
     def put_sync_receipt(self, key: tuple[UUID, UUID, UUID, UUID], receipt: SyncReceipt) -> None:
         self.sync_receipts[key] = receipt
 
-    def last_happened_at(self, site_id: UUID, assignment_id: UUID):
+    def last_happened_at(self, site_id: UUID, assignment_id: UUID) -> datetime | None:
         return self.assignment_happened_at.get((site_id, assignment_id))
 
-    def set_last_happened_at(self, site_id: UUID, assignment_id: UUID, happened_at) -> None:
+    def set_last_happened_at(self, site_id: UUID, assignment_id: UUID, happened_at: datetime) -> None:
         self.assignment_happened_at[(site_id, assignment_id)] = happened_at
+
+    def put_downloaded_assignment(
+        self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID, ver: int,
+    ) -> None:
+        self.downloaded_assignments[(site_id, actor_id, client_id, assignment_id)] = ver
+
+    def get_downloaded_assignment(
+        self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID,
+    ) -> int | None:
+        return self.downloaded_assignments.get((site_id, actor_id, client_id, assignment_id))
 

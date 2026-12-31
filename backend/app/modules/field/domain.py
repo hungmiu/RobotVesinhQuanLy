@@ -121,3 +121,30 @@ class SyncReceipt:
     state: str
     result: dict[str, object]
 
+
+@dataclass(frozen=True)
+class OfflineOperation:
+    op_id: UUID
+    assignment_id: UUID
+    base_ver: int
+    kind: str
+    payload: dict[str, object]
+    happened_at: datetime
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    op_id: UUID
+    state: str
+    reason: str | None = None
+    current_ver: int | None = None
+    result: dict[str, object] | None = None
+    replayed: bool = False
+
+
+@dataclass(frozen=True)
+class OfflinePackage:
+    site_id: UUID
+    generated_at: datetime
+    assignments: tuple[FieldAssignment, ...]
+

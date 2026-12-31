@@ -1,0 +1,221 @@
+import base64
+from datetime import datetime, timedelta, timezone
+from dataclasses import replace
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from app.modules.admin.domain import Grant, Role
+from app.modules.field.domain import Checkpoint, FieldAccessContext, FieldAssignment, OfflineOperation, StoredFile
+from app.modules.field.repository import InMemoryFieldRepository
+from app.modules.field.router import sync_offline_operations
+from app.modules.field.schemas import OfflineOperationCreate, OfflineSyncCreate
+from app.modules.field.service import FieldService
+
+
+NOW = datetime(2026, 12, 31, 9, tzinfo=timezone.utc)
+JPEG = b"\xff\xd8\xffoffline-photo\xff\xd9"
+
+
+class FakeWorkProvider:
+    def __init__(self, assignments):
+        self.assignments = {(row.site_id, row.id): row for row in assignments}
+        self.responses = []
+
+    def list_assignments(self, site_id):
+        return [row for (owner_site, _), row in self.assignments.items() if owner_site == site_id]
+
+    def get_assignment(self, site_id, assignment_id):
+        return self.assignments.get((site_id, assignment_id))
+
+    def respond_assignment(self, site_id, assignment_id, *, actor_id, decision, reason, expected_ver, at):
+        row = self.assignments.get((site_id, assignment_id))
+        if row is None or row.ver != expected_ver or row.state != "assigned":
+            raise ValueError("provider rejected stale assignment version")
+        updated = FieldAssignment(
+            **{**row.__dict__, "state": decision, "response_note": reason, "ver": row.ver + 1}
+        )
+        self.assignments[(site_id, assignment_id)] = updated
+        self.responses.append((assignment_id, actor_id, decision, at))
+        return updated
+
+
+class FakeFileStore:
+    def __init__(self):
+        self.saved = []
+
+    def put_file(self, site_id, org_id, *, purpose, content, mime, digest, size_bytes, idempotency_key):
+        self.saved.append((content, idempotency_key))
+        return StoredFile(uuid4(), mime, size_bytes, digest)
+
+
+def setup_offline():
+    site_id, zone_id = uuid4(), uuid4()
+    user_id, device_id = uuid4(), uuid4()
+    assignment = FieldAssignment(
+        id=uuid4(), site_id=site_id, order_id=uuid4(), zone_id=zone_id, ver=3,
+        owner_employee_id=uuid4(), owner_user_id=user_id, state="assigned",
+    )
+    assignments = [
+        assignment,
+        FieldAssignment(
+            id=uuid4(), site_id=site_id, order_id=uuid4(), zone_id=zone_id, ver=2,
+            owner_employee_id=uuid4(), owner_user_id=uuid4(), team_user_ids=frozenset({user_id}), state="assigned",
+        ),
+        FieldAssignment(
+            id=uuid4(), site_id=site_id, order_id=uuid4(), zone_id=zone_id, ver=7,
+            owner_employee_id=uuid4(), owner_user_id=uuid4(), state="assigned",
+        ),
+    ]
+    repo, work = InMemoryFieldRepository(), FakeWorkProvider(assignments)
+    context = FieldAccessContext(
+        user_id, site_id,
+        [Grant(
+            user_id, site_id, Role.VS, NOW - timedelta(hours=1), NOW + timedelta(hours=1), "active", 1,
+            scopes=frozenset({("zone", zone_id)}),
+        )],
+        NOW, frozenset({site_id}), device_id=device_id,
+        org_id=uuid4(),
+    )
+    return repo, work, FieldService(repo, work=work), context, assignment, device_id
+
+
+def operation(assignment_id, *, kind="checkin", payload=None, base_ver=3, happened_at=NOW, op_id=None):
+    return OfflineOperation(
+        op_id=op_id or uuid4(), assignment_id=assignment_id, base_ver=base_ver,
+        kind=kind, payload=payload or {"checkpoint_code": "QR-1"}, happened_at=happened_at,
+    )
+
+
+def test_offline_package_contains_only_current_users_personal_or_team_assignments():
+    _, _, service, context, assignment, _ = setup_offline()
+
+    package = service.offline_package(context)
+
+    assert package.site_id == context.site_id
+    assert package.generated_at == NOW
+    assert {row.id for row in package.assignments} == {
+        assignment.id, service.work.list_assignments(context.site_id)[1].id,
+    }
+
+
+def test_offline_receive_is_idempotent_when_same_client_operation_is_replayed():
+    _, work, service, context, assignment, device_id = setup_offline()
+    service.offline_package(context)
+    request = operation(assignment.id, kind="accept")
+
+    first = service.sync_operation(context, client_id=device_id, operation=request)
+    retry = service.sync_operation(context, client_id=device_id, operation=request)
+
+    assert first.state == "accepted"
+    assert retry.state == "accepted"
+    assert retry.replayed is True
+    assert len(work.responses) == 1
+    assert work.get_assignment(context.site_id, assignment.id).ver == 4
+
+
+def test_offline_sync_returns_conflict_for_version_change_without_overwriting():
+    _, work, service, context, assignment, device_id = setup_offline()
+    service.offline_package(context)
+    request = operation(assignment.id, kind="accept", base_ver=2)
+
+    result = service.sync_operation(context, client_id=device_id, operation=request)
+
+    assert result.state == "conflict"
+    assert result.current_ver == 3
+    assert len(work.responses) == 0
+    assert work.get_assignment(context.site_id, assignment.id).state == "assigned"
+
+
+def test_offline_sync_rechecks_current_grant_and_rejects_revoked_or_expired_access():
+    _, work, service, context, assignment, device_id = setup_offline()
+    service.offline_package(context)
+    revoked_context = replace(context, grants=[replace(context.grants[0], state="revoked")])
+
+    result = service.sync_operation(revoked_context, client_id=device_id, operation=operation(assignment.id, kind="accept"))
+
+    assert result.state == "rejected"
+    assert result.reason
+    assert work.responses == []
+
+
+def test_offline_sync_rejects_older_measured_time_and_retains_first_result():
+    repo, work, service, context, assignment, device_id = setup_offline()
+    accepted_assignment = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})
+    work.assignments[(context.site_id, assignment.id)] = accepted_assignment
+    checkpoint = Checkpoint(
+        uuid4(), context.site_id, assignment.zone_id, "QR-1", NOW - timedelta(days=1),
+        NOW + timedelta(days=1), "active",
+    )
+    repo.put_checkpoint(checkpoint)
+    service.offline_package(context)
+    later = operation(assignment.id, happened_at=NOW)
+    earlier = operation(assignment.id, happened_at=NOW - timedelta(minutes=1))
+
+    first = service.sync_operation(context, client_id=device_id, operation=later)
+    second = service.sync_operation(context, client_id=device_id, operation=earlier)
+
+    assert first.state == "accepted"
+    assert second.state == "rejected"
+    assert "older" in second.reason
+    assert len(repo.list_checkins(context.site_id, assignment.id)) == 1
+
+
+def test_device_cannot_sync_an_assignment_that_was_not_in_its_downloaded_scope():
+    _, work, service, context, assignment, device_id = setup_offline()
+    service.offline_package(context)
+    other = work.list_assignments(context.site_id)[2]
+
+    result = service.sync_operation(context, client_id=device_id, operation=operation(other.id, kind="accept", base_ver=7))
+
+    assert result.state == "rejected"
+    assert work.get_assignment(context.site_id, other.id).state == "assigned"
+
+
+def test_server_reloads_access_context_for_each_operation_in_a_batch():
+    _, work, service, context, assignment, device_id = setup_offline()
+    service.offline_package(context)
+    team_assignment = work.list_assignments(context.site_id)[1]
+    revoked = replace(context, grants=[replace(context.grants[0], state="revoked")])
+    contexts = iter([context, revoked])
+    request = SimpleNamespace(app=SimpleNamespace(
+        state=SimpleNamespace(field_access_context_provider=lambda _request: next(contexts)),
+    ))
+    body = OfflineSyncCreate(
+        client_id=device_id,
+        operations=[
+            OfflineOperationCreate(
+                op_id=uuid4(), assignment_id=assignment.id, base_ver=3, kind="accept", payload={}, happened_at=NOW,
+            ),
+            OfflineOperationCreate(
+                op_id=uuid4(), assignment_id=team_assignment.id, base_ver=2, kind="accept", payload={}, happened_at=NOW,
+            ),
+        ],
+    )
+
+    response = sync_offline_operations(body, request, service)
+
+    assert [row.state for row in response.results] == ["accepted", "rejected"]
+    assert work.get_assignment(context.site_id, team_assignment.id).state == "assigned"
+
+
+def test_offline_evidence_uses_operation_idempotency_key_and_does_not_duplicate_file_or_record():
+    repo, work, _, context, assignment, device_id = setup_offline()
+    work.assignments[(context.site_id, assignment.id)] = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})
+    store = FakeFileStore()
+    service = FieldService(repo, work=work, file_store=store)
+    service.offline_package(context)
+    encoded = base64.b64encode(JPEG).decode("ascii")
+    request = operation(
+        assignment.id, kind="evidence",
+        payload={"content_base64": encoded, "content_type": "image/jpeg", "evidence_kind": "after"},
+    )
+
+    first = service.sync_operation(context, client_id=device_id, operation=request)
+    retry = service.sync_operation(context, client_id=device_id, operation=request)
+
+    assert first.state == "accepted"
+    assert retry.replayed is True
+    assert store.saved == [(JPEG, request.op_id)]
+    assert len(repo.list_evidence(context.site_id, assignment.id)) == 1

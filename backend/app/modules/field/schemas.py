@@ -75,3 +75,37 @@ class InspectionOutcomeRead(BaseModel):
     inspection: InspectionRead
     first_inspection: InspectionRead
 
+
+class OfflineOperationCreate(BaseModel):
+    op_id: UUID
+    assignment_id: UUID
+    base_ver: int = Field(ge=1)
+    kind: str = Field(min_length=1, max_length=32)
+    payload: dict[str, object] = Field(default_factory=dict)
+    happened_at: datetime
+
+
+class OfflineSyncCreate(BaseModel):
+    client_id: UUID
+    operations: list[OfflineOperationCreate] = Field(min_length=1, max_length=100)
+
+
+class OfflinePackageRead(BaseModel):
+    site_id: UUID
+    generated_at: datetime
+    assignments: list[AssignmentRead]
+
+
+class SyncResultRead(BaseModel):
+    op_id: UUID
+    state: str
+    reason: str | None
+    current_ver: int | None
+    result: dict[str, object] | None
+    replayed: bool
+
+
+class OfflineSyncRead(BaseModel):
+    client_id: UUID
+    results: list[SyncResultRead]
+

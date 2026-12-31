@@ -8,10 +8,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
-from .domain import FieldAccessContext
+from .domain import FieldAccessContext, OfflineOperation, SyncResult
 from .schemas import (
     AssignmentRead, AssignmentResponse, CheckinCreate, CheckinRead, EvidenceRead, InspectionCreate,
-    InspectionOutcomeRead,
+    InspectionOutcomeRead, OfflinePackageRead, OfflineSyncCreate, OfflineSyncRead, SyncResultRead,
 )
 from .service import (
     FieldConflictError, FieldDependencyUnavailable, FieldForbiddenError, FieldNotFoundError, FieldService,
@@ -119,4 +119,44 @@ def inspect_assignment(
     return _call(lambda: service.inspect_assignment(
         context, assignment_id, verdict=body.verdict, checklist=body.checklist,
     ))
+
+
+@router.get("/offline/package", response_model=OfflinePackageRead)
+def download_offline_package(
+    context: FieldAccessContext = Depends(get_access_context),
+    service: FieldService = Depends(get_field_service),
+):
+    return _call(lambda: service.offline_package(context))
+
+
+@router.post("/offline/sync", response_model=OfflineSyncRead)
+def sync_offline_operations(
+    body: OfflineSyncCreate,
+    request: Request,
+    service: FieldService = Depends(get_field_service),
+):
+    # Resolve once up front so missing server authentication always fails the whole request closed.
+    initial_context = get_access_context(request)
+    results: list[SyncResultRead] = []
+    for index, item in enumerate(body.operations):
+        try:
+            # Re-resolve per operation: a grant revoked during a batch blocks later writes.
+            context = initial_context if index == 0 else get_access_context(request)
+        except HTTPException as exc:
+            if exc.status_code == 503:
+                raise
+            results.append(SyncResultRead(
+                op_id=item.op_id, state="rejected", reason=str(exc.detail), current_ver=None,
+                result=None, replayed=False,
+            ))
+            continue
+        operation = OfflineOperation(
+            op_id=item.op_id, assignment_id=item.assignment_id, base_ver=item.base_ver,
+            kind=item.kind, payload=item.payload, happened_at=item.happened_at,
+        )
+        result: SyncResult = _call(lambda: service.sync_operation(
+            context, client_id=body.client_id, operation=operation,
+        ))
+        results.append(SyncResultRead(**result.__dict__))
+    return OfflineSyncRead(client_id=body.client_id, results=results)
 

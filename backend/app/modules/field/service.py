@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 from hashlib import sha256
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -11,7 +14,7 @@ from app.modules.admin.domain import SITE_WIDE, is_allowed
 
 from .domain import (
     FieldAccessContext, FieldAssignment, FieldCheckin, FieldEvidence, FieldInspection,
-    InspectionOutcome, StoredFile,
+    InspectionOutcome, OfflineOperation, OfflinePackage, StoredFile, SyncReceipt, SyncResult,
 )
 from .repository import FieldRepository
 
@@ -279,6 +282,170 @@ class FieldService:
             raise FieldDependencyUnavailable("cleaning inspection service returned incomplete history")
         first = min(history, key=lambda row: row.attempt)
         return InspectionOutcome(inspection=current, first_inspection=first)
+
+    def offline_package(self, context: FieldAccessContext) -> OfflinePackage:
+        if context.device_id is None:
+            raise FieldDependencyUnavailable("verified device is not available in access context")
+        assignments = self.list_assignments(context)
+        with self.repository.transaction():
+            for assignment in assignments:
+                self.repository.put_downloaded_assignment(
+                    context.site_id, context.user_id, context.device_id, assignment.id, assignment.ver,
+                )
+        return OfflinePackage(context.site_id, context.now, tuple(assignments))
+
+    def sync_operation(
+        self, context: FieldAccessContext, *, client_id: UUID, operation: OfflineOperation,
+    ) -> SyncResult:
+        if context.device_id is None:
+            raise FieldDependencyUnavailable("verified device is not available in access context")
+        if client_id != context.device_id:
+            return SyncResult(operation.op_id, "rejected", "client does not match the authenticated device")
+        if operation.happened_at.utcoffset() is None:
+            return SyncResult(operation.op_id, "rejected", "operation time must include a timezone")
+        body_hash = sha256(json.dumps(
+            {
+                "assignment_id": str(operation.assignment_id), "base_ver": operation.base_ver,
+                "kind": operation.kind, "payload": operation.payload,
+                "happened_at": operation.happened_at.isoformat(),
+            }, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+        receipt_key = (context.site_id, context.user_id, client_id, operation.op_id)
+        with self.repository.transaction():
+            old_receipt = self.repository.find_sync_receipt(receipt_key)
+            if old_receipt is not None:
+                if old_receipt.body_hash != body_hash:
+                    return SyncResult(
+                        operation.op_id, "conflict", "idempotency key was reused with a different payload",
+                        replayed=True,
+                    )
+                return SyncResult(
+                    operation.op_id, old_receipt.state,
+                    old_receipt.result.get("reason") if isinstance(old_receipt.result.get("reason"), str) else None,
+                    old_receipt.result.get("current_ver") if isinstance(old_receipt.result.get("current_ver"), int) else None,
+                    old_receipt.result.get("result") if isinstance(old_receipt.result.get("result"), dict) else None,
+                    replayed=True,
+                )
+            return self._apply_sync_operation(context, client_id, operation, body_hash, receipt_key)
+
+    def _apply_sync_operation(
+        self, context: FieldAccessContext, client_id: UUID, operation: OfflineOperation,
+        body_hash: str, receipt_key: tuple[UUID, UUID, UUID, UUID],
+    ) -> SyncResult:
+        current_ver: int | None = None
+        try:
+            self._require_session_site(context)
+            if not self._has_site_or_zone_grant(context, WORKER_PERMISSION):
+                raise FieldForbiddenError("worker grant is no longer active")
+            downloaded_ver = self.repository.get_downloaded_assignment(
+                context.site_id, context.user_id, client_id, operation.assignment_id,
+            )
+            if downloaded_ver is None:
+                return self._save_sync_result(
+                    context, client_id, operation, body_hash, receipt_key, "rejected",
+                    reason="assignment was not downloaded by this device",
+                )
+            assignment = self._get_assignment(context, operation.assignment_id)
+            current_ver = assignment.ver
+            self._require_resource(context, WORKER_PERMISSION, assignment.zone_id)
+            if not self._is_worker(assignment, context.user_id):
+                raise FieldForbiddenError("assignment was reassigned or is outside the worker's team")
+            if operation.base_ver != downloaded_ver or operation.base_ver != assignment.ver:
+                return self._save_sync_result(
+                    context, client_id, operation, body_hash, receipt_key, "conflict",
+                    reason="assignment version changed", current_ver=current_ver,
+                )
+            if operation.happened_at > context.now + timedelta(minutes=5):
+                raise ValueError("operation time is too far in the future")
+            last_happened_at = self.repository.last_happened_at(context.site_id, assignment.id)
+            if last_happened_at is not None and operation.happened_at < last_happened_at:
+                raise ValueError("operation time is older than an already recorded operation")
+            result_data: dict[str, object]
+            if operation.kind in {"accept", "reject"}:
+                reason = operation.payload.get("reason")
+                if reason is not None and not isinstance(reason, str):
+                    raise ValueError("rejection reason must be text")
+                updated = self.respond_to_assignment(
+                    context, assignment.id, decision="accepted" if operation.kind == "accept" else "rejected",
+                    expected_ver=operation.base_ver, reason=reason,
+                )
+                current_ver = updated.ver
+                result_data = {"assignment_id": str(updated.id), "ver": updated.ver, "state": updated.state}
+            elif operation.kind == "checkin":
+                checkpoint_code = operation.payload.get("checkpoint_code")
+                if not isinstance(checkpoint_code, str):
+                    raise ValueError("checkpoint_code is required")
+                checkin = self.check_in(
+                    context, assignment.id, checkpoint_code=checkpoint_code, happened_at=operation.happened_at,
+                )
+                result_data = {"checkin_id": str(checkin.id), "checkpoint_id": str(checkin.checkpoint_id)}
+            elif operation.kind == "evidence":
+                encoded = operation.payload.get("content_base64")
+                content_type = operation.payload.get("content_type")
+                kind = operation.payload.get("evidence_kind")
+                if not isinstance(encoded, str) or not isinstance(content_type, str) or not isinstance(kind, str):
+                    raise ValueError("evidence operation requires content_base64, content_type and evidence_kind")
+                if len(encoded) > ((self.max_image_bytes + 2) // 3) * 4:
+                    raise ValueError("dung lượng ảnh vượt giới hạn")
+                try:
+                    content = base64.b64decode(encoded, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise ValueError("evidence content is not valid base64") from exc
+                evidence = self.submit_evidence(
+                    context, assignment.id, content=content, content_type=content_type, kind=kind,
+                    captured_at=operation.happened_at, idempotency_key=operation.op_id,
+                )
+                result_data = {
+                    "evidence_id": str(evidence.id), "file_id": str(evidence.file_id),
+                    "digest": evidence.digest, "size_bytes": evidence.size_bytes, "mime": evidence.mime,
+                }
+            else:
+                raise ValueError("unsupported offline operation kind")
+            self.repository.set_last_happened_at(context.site_id, assignment.id, operation.happened_at)
+            self.repository.put_downloaded_assignment(
+                context.site_id, context.user_id, client_id, assignment.id, current_ver,
+            )
+            return self._save_sync_result(
+                context, client_id, operation, body_hash, receipt_key, "accepted",
+                current_ver=current_ver, result=result_data,
+            )
+        except FieldDependencyUnavailable:
+            raise
+        except FieldForbiddenError as exc:
+            return self._save_sync_result(
+                context, client_id, operation, body_hash, receipt_key, "rejected", reason=str(exc),
+            )
+        except FieldNotFoundError as exc:
+            return self._save_sync_result(
+                context, client_id, operation, body_hash, receipt_key, "rejected", reason=str(exc),
+            )
+        except FieldConflictError as exc:
+            assignment = self.work.get_assignment(context.site_id, operation.assignment_id) if self.work else None
+            return self._save_sync_result(
+                context, client_id, operation, body_hash, receipt_key, "conflict", reason=str(exc),
+                current_ver=assignment.ver if assignment else current_ver,
+            )
+        except ValueError as exc:
+            return self._save_sync_result(
+                context, client_id, operation, body_hash, receipt_key, "rejected", reason=str(exc),
+            )
+
+    def _save_sync_result(
+        self, context: FieldAccessContext, client_id: UUID, operation: OfflineOperation,
+        body_hash: str, receipt_key: tuple[UUID, UUID, UUID, UUID], state: str, *,
+        reason: str | None = None, current_ver: int | None = None,
+        result: dict[str, object] | None = None,
+    ) -> SyncResult:
+        response = SyncResult(operation.op_id, state, reason, current_ver, result, replayed=False)
+        receipt = SyncReceipt(
+            site_id=context.site_id, actor_id=context.user_id, client_id=client_id, op_id=operation.op_id,
+            assignment_id=operation.assignment_id, base_ver=operation.base_ver, kind=operation.kind,
+            body_hash=body_hash, happened_at=operation.happened_at, received_at=context.now,
+            state=state,
+            result={"reason": reason, "current_ver": current_ver, "result": result},
+        )
+        self.repository.put_sync_receipt(receipt_key, receipt)
+        return response
 
 
 def _sniff_image_mime(content: bytes) -> str | None:

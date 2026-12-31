@@ -3,9 +3,9 @@ Quy tắc: nhánh của Claude do Codex review (`scripts\codex_review.ps1 -Branc
 
 | Nhánh | Tác giả | Người review | Trạng thái |
 |---|---|---|---|
-| claude/T0-1-2 | claude | codex | chờ credit Codex |
-| claude/T0-4 | claude | codex | chờ credit Codex |
+| claude/T0-1-2 | claude | codex | vòng 1 xong: đã thêm UC_LIST.md (44 UC), làm rõ auth thuộc P07, script dừng khi fetch lỗi; chờ Codex xác nhận |
+| claude/T0-4 | claude | codex | vòng 1 xong: bỏ nhận xét sai (đếm 97 bảng, test thực tế đạt 96); đã thêm CHECK người lập khác người duyệt (0002); RLS còn trong DB_TODO |
 | claude/P07-iam | claude | codex | vòng 1 xong: 3 BLOCKING (phạm vi grant, thẩm quyền người duyệt, thu hồi phiên theo cơ sở) đã sửa; chờ Codex xác nhận |
-| codex/T0-3 | claude (làm thay codex) | codex | chờ credit Codex |
+| codex/T0-3 | claude (làm thay codex) | codex | vòng 1 xong: không có BLOCKING; ADVISORY là giới hạn đã biết của shell giả lập |
 
 Khi Codex hoạt động lại: chạy lần lượt từng dòng "chờ" ở trên, sửa BLOCKING, ghi kết quả vào cột Trạng thái.

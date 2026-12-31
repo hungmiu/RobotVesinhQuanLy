@@ -4,6 +4,7 @@ import { useAuth } from "./auth";
 import { MODULES } from "./modules";
 import Login from "./pages/Login";
 import ModulePage from "./pages/ModulePage";
+import Inventory from "./pages/Inventory";
 import { ROLE_MODULES } from "./roles";
 
 export default function App() {
@@ -28,7 +29,7 @@ export default function App() {
       <div>
         <Routes>
           {visible.map((m) => (
-            <Route key={m.code} path={m.path} element={<ModulePage module={m} />} />
+            <Route key={m.code} path={m.path} element={m.code === "06" ? <Inventory /> : <ModulePage module={m} />} />
           ))}
           <Route path="*" element={<Navigate to={visible[0].path} replace />} />
         </Routes>

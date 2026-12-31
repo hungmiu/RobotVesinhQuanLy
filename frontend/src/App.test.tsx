@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { afterEach, vi } from "vitest";
 
 import App from "./App";
 import { AuthProvider } from "./auth";
@@ -16,6 +17,8 @@ function renderAs(role: RoleCode | null, path = "/") {
     </MemoryRouter>,
   );
 }
+
+afterEach(() => vi.unstubAllGlobals());
 
 test("có 7 phân hệ và 10 vai trò", () => {
   expect(MODULES).toHaveLength(7);
@@ -33,13 +36,17 @@ test("chọn vai trò hiện menu", async () => {
   expect(screen.getByRole("link", { name: /06 Vật tư/ })).toBeInTheDocument();
 });
 
-test.each(ROLES.map((r) => r.code))("vai trò %s chỉ thấy phân hệ được phép", (role) => {
+test.each(ROLES.map((r) => r.code))("vai trò %s chỉ thấy phân hệ được phép", async (role) => {
+  if (role === "TK") {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => [], text: async () => "" }) as Response));
+  }
   renderAs(role);
   for (const m of MODULES) {
     const link = screen.queryByRole("link", { name: new RegExp(`^${m.code} `) });
     if (ROLE_MODULES[role].includes(m.code)) expect(link).toBeInTheDocument();
     else expect(link).not.toBeInTheDocument();
   }
+  if (role === "TK") await screen.findByText("Chưa có số dư kho để hiển thị.");
 });
 
 test("HT vào thẳng /resources bị chuyển sang phân hệ được phép", () => {

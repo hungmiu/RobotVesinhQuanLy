@@ -1,0 +1,396 @@
+"""Application orchestration for inventory use cases."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import date, datetime
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+from .domain import (
+    Balance,
+    Consumption,
+    Conversion,
+    Count,
+    DocumentKind,
+    DocumentLine,
+    DocumentState,
+    InventoryRuleError,
+    Lot,
+    Material,
+    Replenishment,
+    StockDocument,
+    Transfer,
+    Warehouse,
+    apply_document,
+    approve_count,
+    conversion_windows_overlap,
+    convert_quantity,
+    receive_transfer,
+    record_consumption,
+    request_replenishment,
+    ship_transfer,
+)
+from .repository import InventoryRepository
+
+
+class InventoryNotFoundError(LookupError):
+    pass
+
+
+class InventoryConflictError(InventoryRuleError):
+    pass
+
+
+@dataclass(frozen=True)
+class StockPosition:
+    balance: Balance
+    material_id: UUID
+    warehouse_code: str
+    warehouse_name: str
+    material_code: str
+    material_name: str
+    base_unit: str
+    lot_code: str
+    expires_on: date | None
+    low_stock: bool
+
+
+class InventoryService:
+    def __init__(self, repository: InventoryRepository) -> None:
+        self.repository = repository
+
+    def add_warehouse(self, warehouse: Warehouse) -> Warehouse:
+        if not warehouse.code.strip() or not warehouse.name.strip():
+            raise InventoryRuleError("mã và tên kho là bắt buộc")
+        if any(w.code == warehouse.code for w in self.repository.list_warehouses(warehouse.site_id)):
+            raise InventoryConflictError("mã kho đã tồn tại tại cơ sở")
+        self.repository.put_warehouse(warehouse)
+        return warehouse
+
+    def add_material(self, material: Material) -> Material:
+        if not material.code.strip() or not material.name.strip() or not material.base_unit.strip():
+            raise InventoryRuleError("mã, tên và đơn vị gốc là bắt buộc")
+        if self.repository.get_material_by_code(material.org_id, material.code):
+            raise InventoryConflictError("mã vật tư đã tồn tại")
+        self.repository.put_material(material)
+        return material
+
+    def material_org_id(self, material_id: UUID) -> UUID:
+        return self._material(material_id).org_id
+
+    def lot_org_id(self, lot_id: UUID) -> UUID:
+        return self._material(self._lot(lot_id).material_id).org_id
+
+    def add_lot(self, lot: Lot) -> Lot:
+        material = self._material(lot.material_id)
+        if not lot.code.strip():
+            raise InventoryRuleError("mã lô là bắt buộc")
+        if any(existing.code == lot.code for existing in self.repository.list_lots(material.id)):
+            raise InventoryConflictError("mã lô đã tồn tại cho vật tư")
+        self.repository.put_lot(lot)
+        return lot
+
+    def add_conversion(self, conversion: Conversion) -> Conversion:
+        self._material(conversion.material_id)
+        if any(conversion_windows_overlap(existing, conversion) for existing in self.repository.list_conversions(conversion.material_id, conversion.pack)):
+            raise InventoryConflictError("kỳ áp dụng quy đổi bị trùng")
+        self.repository.put_conversion(conversion)
+        return conversion
+
+    def list_balances(self, site_id: UUID, warehouse_id: UUID | None = None) -> list[StockPosition]:
+        positions: list[StockPosition] = []
+        for balance in self.repository.list_balances(site_id, warehouse_id):
+            warehouse = self._warehouse(balance.warehouse_id)
+            lot = self._lot(balance.lot_id)
+            material = self._material(lot.material_id)
+            positions.append(
+                    StockPosition(balance, material.id, warehouse.code, warehouse.name, material.code, material.name,
+                              material.base_unit, lot.code, lot.expires_on,
+                              balance.available < balance.minimum)
+            )
+        return positions
+
+    def create_document(
+        self,
+        *,
+        site_id: UUID,
+        warehouse_id: UUID,
+        code: str,
+        kind: DocumentKind,
+        actor_id: UUID,
+        lot_id: UUID,
+        quantity: Decimal,
+        unit: str,
+        recipient_id: UUID | None = None,
+        team_id: UUID | None = None,
+        robot_id: UUID | None = None,
+        machine_type: str | None = None,
+    ) -> StockDocument:
+        warehouse = self._warehouse(warehouse_id)
+        if warehouse.site_id != site_id:
+            raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
+        lot = self._lot(lot_id)
+        material = self._material(lot.material_id)
+        conversion = self._conversion_for(material, unit, datetime.now().astimezone())
+        base_quantity = convert_quantity(quantity, conversion.factor)
+        if not code.strip():
+            raise InventoryRuleError("mã chứng từ là bắt buộc")
+        if kind not in {DocumentKind.RECEIPT, DocumentKind.ISSUE}:
+            raise InventoryRuleError("chỉ tạo nháp nhập hoặc cấp phát tại đây")
+        existing = self.repository.get_document_by_code(site_id, code)
+        if existing:
+            expected = (existing.warehouse_id, existing.kind, existing.actor_id, len(existing.lines),
+                        existing.recipient_id, existing.team_id, existing.robot_id, existing.machine_type)
+            requested = (warehouse_id, kind, actor_id, 1, recipient_id, team_id, robot_id, machine_type)
+            if expected != requested or existing.lines[0].lot_id != lot_id \
+                    or existing.lines[0].quantity != quantity or existing.lines[0].base_quantity != base_quantity:
+                raise InventoryConflictError("mã chứng từ đã dùng cho nội dung khác")
+            return existing
+        document = StockDocument(
+            uuid4(), site_id, warehouse_id, code, kind, DocumentState.DRAFT, actor_id,
+            (DocumentLine(uuid4(), lot_id, quantity, conversion.factor, base_quantity),),
+            recipient_id, team_id, robot_id, machine_type,
+        )
+        self.repository.put_document(document)
+        return document
+
+    def post_document(self, site_id: UUID, document_id: UUID, *, today: date | None = None) -> StockDocument:
+        document = self._document(site_id, document_id)
+        if document.state is DocumentState.POSTED:
+            return document
+        line = document.lines[0]
+        lot = self._lot(line.lot_id)
+        material = self._material(lot.material_id)
+        current = self.repository.get_balance(site_id, document.warehouse_id, lot.id)
+        balance = current or Balance(site_id, document.warehouse_id, lot.id)
+        next_balance, posted = apply_document(balance, document, material=material, lot=lot, today=today or date.today())
+        self.repository.put_balance(next_balance)
+        self.repository.put_document(posted)
+        return posted
+
+    def get_document(self, site_id: UUID, document_id: UUID) -> StockDocument:
+        return self._document(site_id, document_id)
+
+    def create_transfer(
+        self, site_id: UUID, from_warehouse_id: UUID, to_warehouse_id: UUID, lot_id: UUID,
+        quantity: Decimal, *, transfer_id: UUID | None = None,
+    ) -> Transfer:
+        transfer_id = transfer_id or uuid4()
+        existing = self.repository.get_transfer(transfer_id)
+        if existing is not None:
+            source, destination = self._warehouse(existing.from_warehouse_id), self._warehouse(existing.to_warehouse_id)
+            if source.site_id != site_id or destination.site_id != site_id:
+                raise InventoryNotFoundError("không tìm thấy điều chuyển trong cơ sở")
+            if (existing.from_warehouse_id, existing.to_warehouse_id, existing.lot_id, existing.shipped) != \
+                    (from_warehouse_id, to_warehouse_id, lot_id, quantity):
+                raise InventoryConflictError("mã điều chuyển đã dùng cho nội dung khác")
+            return existing
+        source_wh, destination_wh = self._warehouse(from_warehouse_id), self._warehouse(to_warehouse_id)
+        if source_wh.site_id != site_id or destination_wh.site_id != site_id:
+            raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
+        transfer = Transfer(transfer_id, from_warehouse_id, to_warehouse_id, lot_id, quantity)
+        current = self.repository.get_balance(site_id, from_warehouse_id, lot_id)
+        source = current or Balance(site_id, from_warehouse_id, lot_id)
+        next_source, shipped = ship_transfer(source, transfer)
+        self.repository.put_balance(next_source)
+        self.repository.put_transfer(shipped)
+        return shipped
+
+    def receive_transfer(
+        self, site_id: UUID, transfer_id: UUID, quantity: Decimal, *, code: str, actor_id: UUID
+    ) -> Transfer:
+        transfer = self._transfer(transfer_id)
+        from_wh, to_wh = self._warehouse(transfer.from_warehouse_id), self._warehouse(transfer.to_warehouse_id)
+        if from_wh.site_id != site_id or to_wh.site_id != site_id:
+            raise InventoryNotFoundError("không tìm thấy điều chuyển trong cơ sở")
+        existing = self.repository.get_document_by_code(site_id, code)
+        if existing is not None:
+            if existing.kind is not DocumentKind.RECEIPT or existing.transfer_id != transfer_id \
+                    or existing.warehouse_id != transfer.to_warehouse_id or existing.actor_id != actor_id \
+                    or not existing.lines or existing.lines[0].base_quantity != quantity:
+                raise InventoryConflictError("mã nhận điều chuyển đã dùng cho nội dung khác")
+            return transfer
+        current = self.repository.get_balance(site_id, transfer.to_warehouse_id, transfer.lot_id)
+        destination = current or Balance(site_id, transfer.to_warehouse_id, transfer.lot_id)
+        next_destination, received = receive_transfer(destination, transfer, quantity)
+        receipt = StockDocument(
+            uuid4(), site_id, transfer.to_warehouse_id, code, DocumentKind.RECEIPT, DocumentState.POSTED,
+            actor_id,
+            (DocumentLine(uuid4(), transfer.lot_id, quantity, Decimal("1"), quantity),),
+            posted_at=datetime.now().astimezone(), transfer_id=transfer.id,
+        )
+        self.repository.put_balance(next_destination)
+        self.repository.put_document(receipt)
+        self.repository.put_transfer(received)
+        return received
+
+    def get_transfer_warehouses(self, site_id: UUID, transfer_id: UUID) -> tuple[UUID, UUID]:
+        transfer = self._transfer(transfer_id)
+        source, destination = self._warehouse(transfer.from_warehouse_id), self._warehouse(transfer.to_warehouse_id)
+        if source.site_id != site_id or destination.site_id != site_id:
+            raise InventoryNotFoundError("không tìm thấy điều chuyển trong cơ sở")
+        return transfer.from_warehouse_id, transfer.to_warehouse_id
+
+    def return_to_stock(
+        self, *, site_id: UUID, warehouse_id: UUID, code: str, actor_id: UUID,
+        original_line_id: UUID, quantity: Decimal,
+    ) -> StockDocument:
+        existing = self.repository.get_document_by_code(site_id, code)
+        if existing:
+            if existing.kind is not DocumentKind.RETURN or existing.warehouse_id != warehouse_id \
+                    or existing.actor_id != actor_id or len(existing.lines) != 1 \
+                    or existing.lines[0].original_id != original_line_id \
+                    or existing.lines[0].base_quantity != quantity:
+                raise InventoryConflictError("mã chứng từ đã dùng cho nội dung khác")
+            return existing
+        original, line = self._issue_line(site_id, original_line_id)
+        if original.warehouse_id != warehouse_id:
+            raise InventoryRuleError("hàng trả phải về kho đã cấp")
+        returned = sum((dline.base_quantity for d in self.repository.list_documents(site_id)
+                        if d.kind is DocumentKind.RETURN and d.state is DocumentState.POSTED
+                        for dline in d.lines if dline.original_id == original_line_id), Decimal("0"))
+        records = self.repository.list_consumptions(original_line_id)
+        known_used = sum((c.used or Decimal("0") for c in records), Decimal("0"))
+        known_held = sum((c.held or Decimal("0") for c in records), Decimal("0"))
+        if returned + known_used + known_held + quantity > line.base_quantity:
+            raise InventoryRuleError("lượng trả vượt số đã cấp còn có thể hoàn")
+        document = StockDocument(
+            uuid4(), site_id, warehouse_id, code, DocumentKind.RETURN, DocumentState.DRAFT, actor_id,
+            (DocumentLine(uuid4(), line.lot_id, quantity, Decimal("1"), quantity, original_line_id),),
+        )
+        self.repository.put_document(document)
+        return self.post_document(site_id, document.id)
+
+    def record_usage(
+        self, *, site_id: UUID, issue_line_id: UUID, used: Decimal | None, held: Decimal | None,
+        source: str, recorded_by: UUID,
+    ) -> Consumption:
+        original, line = self._issue_line(site_id, issue_line_id)
+        returned = sum((dline.base_quantity for d in self.repository.list_documents(site_id)
+                        if d.kind is DocumentKind.RETURN and d.state is DocumentState.POSTED
+                        for dline in d.lines if dline.original_id == issue_line_id), Decimal("0"))
+        previous = self.repository.list_consumptions(issue_line_id)
+        row = record_consumption(issue_line_id, issued=line.base_quantity, returned=returned,
+                                 used=used, held=held, source=source, recorded_by=recorded_by)
+        known_total = returned + sum((c.used or Decimal("0") for c in previous), Decimal("0")) \
+                      + sum((c.held or Decimal("0") for c in previous), Decimal("0")) \
+                      + (used or Decimal("0")) + (held or Decimal("0"))
+        if known_total > line.base_quantity:
+            raise InventoryRuleError("tổng tiêu hao, trả và còn giữ vượt lượng đã cấp")
+        if used is None or held is None or any(c.used is None or c.held is None for c in previous):
+            row = replace(row, status="undetermined")
+        else:
+            row = replace(row, status="verified" if known_total == line.base_quantity else "discrepancy")
+        self.repository.put_consumption(row)
+        return row
+
+    def issue_warehouse(self, site_id: UUID, issue_line_id: UUID) -> UUID:
+        document, _ = self._issue_line(site_id, issue_line_id)
+        return document.warehouse_id
+
+    def create_count(self, *, site_id: UUID, warehouse_id: UUID, lot_id: UUID, actual: Decimal, counted_by: UUID) -> Count:
+        warehouse = self._warehouse(warehouse_id)
+        if warehouse.site_id != site_id:
+            raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
+        self._lot(lot_id)
+        current = self.repository.get_balance(site_id, warehouse_id, lot_id)
+        balance = current or Balance(site_id, warehouse_id, lot_id)
+        if actual < 0:
+            raise InventoryRuleError("số đếm thực tế không được âm")
+        count = Count(uuid4(), warehouse_id, lot_id, balance.on_hand, actual, counted_by, balance.version)
+        self.repository.put_count(site_id, count)
+        return count
+
+    def decide_count(
+        self, *, site_id: UUID, count_id: UUID, reviewer_id: UUID, approve: bool = True,
+        reason: str | None = None,
+    ) -> Count:
+        count = self._count(site_id, count_id)
+        current = self.repository.get_balance(site_id, count.warehouse_id, count.lot_id)
+        if current is None:
+            current = Balance(site_id, count.warehouse_id, count.lot_id)
+        next_balance, decided = approve_count(current, count, reviewer_id, approve=approve, reason=reason)
+        if approve:
+            if count.difference != Decimal("0"):
+                adjustment = StockDocument(
+                    uuid4(), site_id, count.warehouse_id, f"ADJ-{count.id.hex[:12]}",
+                    DocumentKind.ADJUSTMENT_IN if count.difference > Decimal("0") else DocumentKind.ADJUSTMENT_OUT,
+                    DocumentState.POSTED, reviewer_id,
+                    (DocumentLine(uuid4(), count.lot_id, abs(count.difference), Decimal("1"), abs(count.difference)),),
+                    posted_at=datetime.now().astimezone(),
+                )
+                self.repository.put_document(adjustment)
+                decided = replace(decided, adjustment_id=adjustment.id)
+            self.repository.put_balance(next_balance)
+        self.repository.put_count(site_id, decided)
+        return decided
+
+    def count_warehouse(self, site_id: UUID, count_id: UUID) -> UUID:
+        return self._count(site_id, count_id).warehouse_id
+
+    def list_counts(self, site_id: UUID) -> list[Count]:
+        return self.repository.list_counts(site_id)
+
+    def request_replenishment(
+        self, *, site_id: UUID, warehouse_id: UUID, material_id: UUID, quantity: Decimal, maker_id: UUID
+    ) -> Replenishment:
+        warehouse, material = self._warehouse(warehouse_id), self._material(material_id)
+        if warehouse.site_id != site_id:
+            raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
+        proposal = request_replenishment(site_id, warehouse_id, material.id, quantity, maker_id)
+        self.repository.put_replenishment(proposal)
+        return proposal
+
+    def _conversion_for(self, material: Material, unit: str, at: datetime) -> Conversion:
+        if unit == material.base_unit:
+            return Conversion(uuid4(), material.id, unit, Decimal("1"), at)
+        matches = [c for c in self.repository.list_conversions(material.id, unit)
+                   if c.valid_from <= at and (c.valid_to is None or at < c.valid_to)]
+        if len(matches) != 1:
+            raise InventoryRuleError("không có duy nhất một quy đổi đang hiệu lực cho đơn vị này")
+        return matches[0]
+
+    def _warehouse(self, warehouse_id: UUID) -> Warehouse:
+        value = self.repository.get_warehouse(warehouse_id)
+        if value is None:
+            raise InventoryNotFoundError("không tìm thấy kho")
+        return value
+
+    def _material(self, material_id: UUID) -> Material:
+        value = self.repository.get_material(material_id)
+        if value is None:
+            raise InventoryNotFoundError("không tìm thấy vật tư")
+        return value
+
+    def _lot(self, lot_id: UUID) -> Lot:
+        value = self.repository.get_lot(lot_id)
+        if value is None:
+            raise InventoryNotFoundError("không tìm thấy lô")
+        return value
+
+    def _document(self, site_id: UUID, document_id: UUID) -> StockDocument:
+        value = self.repository.get_document(site_id, document_id)
+        if value is None:
+            raise InventoryNotFoundError("không tìm thấy chứng từ")
+        return value
+
+    def _transfer(self, transfer_id: UUID) -> Transfer:
+        value = self.repository.get_transfer(transfer_id)
+        if value is None:
+            raise InventoryNotFoundError("không tìm thấy điều chuyển")
+        return value
+
+    def _count(self, site_id: UUID, count_id: UUID) -> Count:
+        value = self.repository.get_count(site_id, count_id)
+        if value is None:
+            raise InventoryNotFoundError("không tìm thấy phiếu kiểm kê")
+        return value
+
+    def _issue_line(self, site_id: UUID, issue_line_id: UUID) -> tuple[StockDocument, DocumentLine]:
+        for document in self.repository.list_documents(site_id):
+            if document.kind is DocumentKind.ISSUE and document.state is DocumentState.POSTED:
+                for line in document.lines:
+                    if line.id == issue_line_id:
+                        return document, line
+        raise InventoryNotFoundError("không tìm thấy dòng cấp phát đã ghi sổ")

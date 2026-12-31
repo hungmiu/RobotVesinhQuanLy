@@ -18,7 +18,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | P02 | Robot & nhân viên (02.01–02.08) | codex | todo |
 | P03 | Giám sát tập trung (03.01–03.10) | codex | todo |
 | P04 | Ứng dụng di động / offline (04.01–04.05) | codex | todo |
-| P06 | Vật tư (06.01–06.05) | codex | doing (codex) |
+| P06 | Vật tư (06.01–06.05) | codex | review |
 
 ## Giai đoạn 2 — Liên thông & nghiệm thu
 | ID | Việc | Chủ | Trạng thái |
@@ -27,4 +27,4 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | T2-2 | Review bảo mật + phân quyền 10 vai trò | claude | todo |
 
 ## Yêu cầu chéo
-(trống)
+- P06: Claude/P07 cần đăng ký `backend/app/modules/inventory/router.py` trong `main.py`, cấp context IAM gồm user/site/org/grants (`inventory_access_context_provider`) và cung cấp repository PostgreSQL có ghi sổ giao dịch nguyên tử theo các bảng `stock` hiện có. Router hiện fail-closed (503) nếu chưa cấu hình provider hoặc service; Codex không sửa `main.py`/`db/` theo bảng sở hữu.

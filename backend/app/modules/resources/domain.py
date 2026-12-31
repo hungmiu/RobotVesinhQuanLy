@@ -50,6 +50,7 @@ class Employee:
     name: str
     skills: frozenset[str] = frozenset()
     state: str = "active"
+    user_id: UUID | None = None
 
 
 @dataclass(frozen=True)

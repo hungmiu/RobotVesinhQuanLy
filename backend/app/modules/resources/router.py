@@ -99,6 +99,12 @@ def _call(operation):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _actor_employee(context: ResourcesAccessContext, service: ResourcesService) -> Employee:
+    if context.org_id is None:
+        raise HTTPException(status_code=503, detail="resources organization context is not configured")
+    return _call(lambda: service.employee_for_user(context.org_id, context.user_id))
+
+
 @router.get("/employees", response_model=list[EmployeeRead])
 def list_employees(
     context: ResourcesAccessContext = Depends(get_access_context),
@@ -305,8 +311,9 @@ def complete_rework(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require_any(context, ("02.accept_part", "02.record_run"))
+    employee = _actor_employee(context, service)
     return _call(lambda: service.complete_rework(
-        context.site_id, rework_id, completed_by=context.user_id,
+        context.site_id, rework_id, completed_by=employee.id, completed_by_user_id=context.user_id,
     ))
 
 
@@ -318,8 +325,9 @@ def verify_rework(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require(context, "02.view_runs")
+    employee = _actor_employee(context, service)
     return _call(lambda: service.verify_rework(
-        context.site_id, rework_id, reviewer_id=context.user_id, passed=body.passed,
+        context.site_id, rework_id, reviewer_id=employee.id, reviewer_user_id=context.user_id, passed=body.passed,
     ))
 
 

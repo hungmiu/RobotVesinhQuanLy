@@ -136,6 +136,28 @@ def test_unmatched_run_waits_for_reconciliation_and_rework_does_not_add_obligati
     assert service.counted_obligations(site) == set()
 
 
+def test_rework_rejects_review_by_another_employee_profile_for_same_user(resources):
+    repo, service, site, employee, robot, _, shift = resources
+    shared_user_id = uuid4()
+    worker = Employee(
+        uuid4(), employee.org_id, "EMP-WORKER", "Lan", frozenset({"cleaning"}), user_id=shared_user_id,
+    )
+    reviewer_profile = Employee(
+        uuid4(), employee.org_id, "EMP-REVIEWER", "Lan alias", user_id=shared_user_id,
+    )
+    repo.put_employee(worker)
+    repo.put_employee(reviewer_profile)
+    assignment = make_assignment(service, site, employee, robot, shift)
+    rework = service.open_rework(site, assignment.id, "góc", "bỏ sót", created_by=uuid4())
+    service.assign_rework(site, rework.id, handler_id=worker.id, assigned_by=uuid4())
+    service.complete_rework(site, rework.id, completed_by=worker.id, completed_by_user_id=shared_user_id)
+
+    with pytest.raises(ResourcesConflictError, match="không thể tự duyệt"):
+        service.verify_rework(
+            site, rework.id, reviewer_id=reviewer_profile.id, reviewer_user_id=shared_user_id, passed=True,
+        )
+
+
 def test_machine_type_lookup_is_site_scoped(resources):
     _, service, site, _, robot, _, _ = resources
     assert service.machine_type_for_robot(site, robot.id) == "scrubber"

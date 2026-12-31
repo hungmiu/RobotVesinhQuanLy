@@ -14,13 +14,16 @@ from app.modules.resources.router import (
     ResourcesAccessContext,
     create_assignment,
     create_run,
+    complete_rework,
     get_access_context,
+    verify_rework,
 )
 from app.modules.resources.schemas import (
     AssignmentReassign,
     MaintenanceCreate,
     PositionIngest,
     ReworkCreate,
+    ReworkVerify,
     RobotStateUpdate,
     RunCreate,
     RunReconcile,
@@ -42,7 +45,7 @@ def setup(role: Role):
     site_id, org_id, user_id = uuid4(), uuid4(), uuid4()
     repo = InMemoryResourcesRepository()
     service = ResourcesService(repo)
-    employee = Employee(uuid4(), org_id, "EMP-01", "Lan", frozenset({"cleaning"}))
+    employee = Employee(uuid4(), org_id, "EMP-01", "Lan", frozenset({"cleaning"}), user_id=user_id)
     model = RobotModel(uuid4(), uuid4(), "M-01", "scrubber", frozenset({"wet_scrub"}))
     robot = Robot(uuid4(), model.id, "SN-01", "RB-01")
     shift = Shift(uuid4(), site_id, NOW - timedelta(hours=1), NOW + timedelta(hours=7))
@@ -111,6 +114,40 @@ def test_rework_endpoint_keeps_actor_from_access_context():
         service=service,
     )
     assert created.created_by == context.user_id
+
+
+def test_rework_router_resolves_user_to_employee_and_blocks_self_review():
+    context, service, employee, robot, shift, _ = setup(Role.VS)
+    assert context.user_id != employee.id
+    assignment = service.create_assignment(
+        site_id=context.site_id, item_id=uuid4(), employee_id=employee.id, robot_id=robot.id,
+        shift_id=shift.id, start_at=NOW, end_at=NOW + timedelta(minutes=20),
+        required_skill="cleaning", required_capability="wet_scrub", assigned_by=context.user_id,
+    )
+    rework = service.open_rework(
+        context.site_id, assignment.id, "cạnh cửa", "bị chắn", created_by=context.user_id,
+    )
+    service.assign_rework(context.site_id, rework.id, handler_id=employee.id, assigned_by=context.user_id)
+
+    completed = complete_rework(rework.id, context=context, service=service)
+
+    assert completed.completed_by == employee.id
+    assert completed.completed_by != context.user_id
+
+    review_grant = Grant(
+        context.user_id, context.site_id, Role.GS, NOW - timedelta(days=1), None, "active", 1,
+        scopes=frozenset({("site", None)}),
+    )
+    review_context = ResourcesAccessContext(
+        context.user_id, context.site_id, [review_grant], NOW, context.org_id,
+    )
+
+    with pytest.raises(HTTPException) as error:
+        verify_rework(
+            rework.id, ReworkVerify(passed=True), context=review_context, service=service,
+        )
+    assert error.value.status_code == 409
+    assert "tự duyệt" in error.value.detail
 
 
 def test_maintenance_endpoint_requires_technician_permission():

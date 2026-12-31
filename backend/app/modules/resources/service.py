@@ -149,6 +149,14 @@ class ResourcesService:
     def list_employees(self, org_id: UUID) -> list[Employee]:
         return self.repository.list_employees(org_id)
 
+    def employee_for_user(self, org_id: UUID, user_id: UUID) -> Employee:
+        matches = [employee for employee in self.repository.list_employees(org_id) if employee.user_id == user_id]
+        if not matches:
+            raise ResourcesNotFoundError("không tìm thấy hồ sơ nhân viên cho tài khoản tại tổ chức")
+        if len(matches) > 1:
+            raise ResourcesConflictError("tài khoản có nhiều hồ sơ nhân viên trong tổ chức")
+        return matches[0]
+
     def list_robots(self, site_id: UUID | None = None) -> list[Robot]:
         if site_id is None:
             return self.repository.list_robots()
@@ -370,19 +378,37 @@ class ResourcesService:
         self.repository.put_rework(updated)
         return updated
 
-    def complete_rework(self, site_id: UUID, rework_id: UUID, *, completed_by: UUID) -> Rework:
+    def complete_rework(
+        self, site_id: UUID, rework_id: UUID, *, completed_by: UUID, completed_by_user_id: UUID | None = None,
+    ) -> Rework:
         row = self._rework(site_id, rework_id)
-        if row.state is not ReworkState.ASSIGNED or row.handler_id != completed_by:
+        employee = self._employee(completed_by)
+        if (
+            row.state is not ReworkState.ASSIGNED or row.handler_id != employee.id
+            or (completed_by_user_id is not None and employee.user_id != completed_by_user_id)
+        ):
             raise ResourcesConflictError("chỉ người được giao mới có thể báo hoàn tất")
-        updated = replace(row, completed_by=completed_by, state=ReworkState.WAITING_REVIEW)
+        updated = replace(row, completed_by=employee.id, state=ReworkState.WAITING_REVIEW)
         self.repository.put_rework(updated)
         return updated
 
-    def verify_rework(self, site_id: UUID, rework_id: UUID, *, reviewer_id: UUID, passed: bool) -> Rework:
+    def verify_rework(
+        self, site_id: UUID, rework_id: UUID, *, reviewer_id: UUID, passed: bool,
+        reviewer_user_id: UUID | None = None,
+    ) -> Rework:
         row = self._rework(site_id, rework_id)
         if row.state is not ReworkState.WAITING_REVIEW:
             raise ResourcesConflictError("phần bổ sung chưa sẵn sàng để kiểm tra")
-        if reviewer_id == row.completed_by:
+        completed_employee = self._employee(row.completed_by) if row.completed_by is not None else None
+        reviewer_is_worker = (
+            reviewer_id == row.completed_by
+            or (
+                completed_employee is not None
+                and reviewer_user_id is not None
+                and completed_employee.user_id == reviewer_user_id
+            )
+        )
+        if reviewer_is_worker:
             raise ResourcesConflictError("người thực hiện không thể tự duyệt kết quả")
         state = ReworkState.VERIFIED if passed else ReworkState.OPEN
         updated = replace(row, reviewer_id=reviewer_id, state=state)

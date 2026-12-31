@@ -119,3 +119,13 @@ def test_revoke_one_site_keeps_other_site_session():
     assert revoke_user_sessions([both, only_b], U, NOW, site_id=SITE_B) == 2
     assert session_valid(both, NOW, SITE_A) and not session_valid(both, NOW, SITE_B)
     assert not session_valid(only_b, NOW)
+
+
+def test_export_report_needs_explicit_grant_even_for_roles_that_hold_it():
+    for role in (Role.KH, Role.HD, Role.QL):
+        assert not is_allowed([grant(role=role)], U, SITE_A, "03.export_report", NOW)
+        assert is_allowed([grant(role=role, explicit=frozenset({"03.export_report"}))], U, SITE_A,
+                          "03.export_report", NOW)
+    for role in (Role.VH, Role.VS, Role.TK, Role.HT, Role.KT, Role.GS):
+        g = grant(role=role, explicit=frozenset({"03.export_report"}))
+        assert not is_allowed([g], U, SITE_A, "03.export_report", NOW)  # vai trò không có quyền này

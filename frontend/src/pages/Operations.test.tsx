@@ -25,6 +25,7 @@ const alert = {
   count: 2,
   state: "open",
   ack_due: "2026-12-31T12:00:00Z",
+  ack_overdue: true,
   owner_id: null,
 };
 
@@ -36,16 +37,16 @@ function mockFetch() {
     let body: unknown = {};
     if (url.endsWith("/dashboard")) body = dashboard;
     else if (url.endsWith("/alerts")) body = [alert];
-    else if (url.endsWith("/ack")) body = { ...alert, state: "acknowledged", owner_id: "user-1", received_at: "2026-12-31T12:00:00Z" };
+    else if (url.endsWith("/ack")) body = { ...alert, state: "acknowledged", ack_overdue: false, owner_id: "user-1", received_at: "2026-12-31T12:00:00Z" };
     return { ok: true, json: async () => body, text: async () => "" } as Response;
   }));
   return calls;
 }
 
-function renderOperations() {
+function renderOperations(role: "GS" | "VS" = "GS") {
   return render(
     <MemoryRouter initialEntries={["/operations"]}>
-      <AuthProvider initialRole="GS"><App /></AuthProvider>
+      <AuthProvider initialRole={role}><App /></AuthProvider>
     </MemoryRouter>,
   );
 }
@@ -59,7 +60,17 @@ test("route /operations shows dashboard counts and current alerts", async () => 
   expect(await screen.findByRole("heading", { name: "03. Giám sát tập trung" })).toBeInTheDocument();
   expect(await screen.findByText("Phiếu đến hạn: 8")).toBeInTheDocument();
   expect(screen.getByText("Nguồn dữ liệu quá hạn: 1")).toBeInTheDocument();
-  expect(screen.getByText("feed-down · 2 tín hiệu · open")).toBeInTheDocument();
+  expect(screen.getByText("feed-down · 2 tín hiệu · open · Quá hạn xác nhận")).toBeInTheDocument();
+});
+
+test("VS sees assigned alerts without requesting the dashboard and gets a friendly explanation", async () => {
+  const calls = mockFetch();
+  renderOperations("VS");
+
+  expect(await screen.findByText("Vai trò của bạn chỉ xem cảnh báo được giao.")).toBeInTheDocument();
+  expect(await screen.findByText("feed-down · 2 tín hiệu · open · Quá hạn xác nhận")).toBeInTheDocument();
+  expect(calls.some((call) => call.url.endsWith("/alerts"))).toBe(true);
+  expect(calls.some((call) => call.url.endsWith("/dashboard"))).toBe(false);
 });
 
 test("GS can acknowledge an alert and sees acknowledgement status", async () => {

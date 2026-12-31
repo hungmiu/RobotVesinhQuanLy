@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from app.modules.admin.domain import Grant, Role
+from app.modules.admin.domain import ROLE_PERMISSIONS, Grant, Role
 from app.modules.operations.domain import AlertRule
 from app.modules.operations.repository import InMemoryOperationsRepository
 from app.modules.operations.router import (
@@ -24,7 +24,7 @@ from app.modules.operations.router import (
     get_operations_service,
     list_alerts,
 )
-from app.modules.operations.service import OperationsDependencyUnavailable, OperationsService
+from app.modules.operations.service import OperationsDependencyUnavailable, OperationsNotFoundError, OperationsService
 from app.modules.operations.schemas import ReportCreate
 
 
@@ -341,6 +341,19 @@ def test_employee_location_returns_403_for_an_out_of_scope_floor():
     assert denied.value.status_code == 403
 
 
+def test_site_wide_location_viewer_gets_404_for_employee_without_visible_location():
+    context = make_context(Role.GS)
+
+    class NoLocation:
+        def employee_location(self, site_id, employee_id, *, now):
+            return None
+
+    with pytest.raises(HTTPException) as missing:
+        get_employee_location(uuid4(), context=context, service=NoLocation())
+
+    assert missing.value.status_code == 404
+
+
 def test_report_export_denial_happens_before_report_or_export_lookup():
     context = make_context(Role.GS)
 
@@ -363,3 +376,26 @@ def test_report_export_denial_happens_before_report_or_export_lookup():
         get_report_export_content(uuid4(), context=context, service=service)
     assert export_denied.value.status_code == 403
     assert service.lookups == 0
+
+
+def test_authorized_site_wide_export_gets_404_for_missing_report_or_file(monkeypatch):
+    monkeypatch.setitem(
+        ROLE_PERMISSIONS, Role.GS, ROLE_PERMISSIONS[Role.GS] | frozenset({"03.export_report"}),
+    )
+    context = make_context(Role.GS)
+
+    class MissingReports:
+        def get_report(self, site_id, report_id):
+            raise OperationsNotFoundError("missing report")
+
+        def get_report_export(self, site_id, export_id):
+            raise OperationsNotFoundError("missing export")
+
+    service = MissingReports()
+    with pytest.raises(HTTPException) as missing_report:
+        export_report(uuid4(), context=context, service=service)
+    with pytest.raises(HTTPException) as missing_file:
+        get_report_export_content(uuid4(), context=context, service=service)
+
+    assert missing_report.value.status_code == 404
+    assert missing_file.value.status_code == 404

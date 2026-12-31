@@ -22,12 +22,14 @@ type Alert = {
   count: number;
   state: string;
   ack_due: string;
+  ack_overdue: boolean;
   owner_id: string | null;
 };
 type AlertAck = Alert & { received_at: string };
 
 const CAN_ACK = new Set(["VH", "VS", "QL", "GS", "KT", "HT"]);
-const INTERNAL_ALERT_ROLES = new Set(["VH", "VS", "QL", "GS", "KT", "QT", "HT"]);
+const DASHBOARD_ROLES = new Set(["QL", "GS", "HD", "KT", "HT"]);
+const INTERNAL_ALERT_ROLES = new Set(["VH", "VS", "QL", "GS", "KT", "HT"]);
 
 export default function Operations() {
   const { role } = useAuth();
@@ -41,12 +43,19 @@ export default function Operations() {
   const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const summary = await api<Dashboard>("/operations/dashboard");
+      const summary = role && DASHBOARD_ROLES.has(role)
+        ? await api<Dashboard>("/operations/dashboard")
+        : null;
       const alertRows = role && INTERNAL_ALERT_ROLES.has(role)
         ? await api<Alert[]>("/operations/alerts")
         : [];
       setDashboard(summary);
       setAlerts(alertRows);
+      setMessage(role && !DASHBOARD_ROLES.has(role)
+        ? INTERNAL_ALERT_ROLES.has(role)
+          ? "Vai trò của bạn chỉ xem cảnh báo được giao."
+          : "Vai trò hiện tại không có quyền xem dữ liệu giám sát."
+        : "");
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Không tải được dữ liệu giám sát.");
@@ -101,7 +110,10 @@ export default function Operations() {
           <ul>
             {alerts.map((alert) => (
               <li key={alert.id}>
-                <span>{alert.fingerprint} · {alert.count} tín hiệu · {alert.state}</span>
+                <span>
+                  {alert.fingerprint} · {alert.count} tín hiệu · {alert.state}
+                  {alert.ack_overdue && " · Quá hạn xác nhận"}
+                </span>
                 {CAN_ACK.has(role) && alert.state === "open" && (
                   <button disabled={busyAlert === alert.id} onClick={() => void acknowledge(alert.id)}>
                     {busyAlert === alert.id ? "Đang nhận…" : "Nhận cảnh báo"}

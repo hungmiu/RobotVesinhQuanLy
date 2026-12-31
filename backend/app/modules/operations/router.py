@@ -151,7 +151,9 @@ def list_alerts(
         alerts = service.list_alerts(context.site_id)
     else:
         alerts = service.list_alerts_for_user(context.site_id, context.user_id)
-    return [AlertRead(**alert.__dict__, ack_overdue=alert.ack_due <= context.now) for alert in alerts]
+    return [AlertRead(
+        **alert.__dict__, ack_overdue=alert.state == "open" and alert.ack_due <= context.now,
+    ) for alert in alerts]
 
 
 @router.post("/signals", response_model=AlertRead, status_code=status.HTTP_201_CREATED)
@@ -176,7 +178,8 @@ def acknowledge_alert(
     _require_any(context, ALERT_RECEIVE_PERMISSIONS)
     result = _call(lambda: service.acknowledge_alert(context.site_id, alert_id, context.user_id, now=context.now))
     return AlertAckRead(
-        **result.__dict__, received_at=context.now, ack_overdue=result.ack_due <= context.now,
+        **result.__dict__, received_at=context.now,
+        ack_overdue=result.state == "open" and result.ack_due <= context.now,
     )
 
 

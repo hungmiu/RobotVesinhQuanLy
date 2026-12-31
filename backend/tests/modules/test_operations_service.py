@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -17,7 +18,7 @@ def make_service():
     site_id = uuid4()
     rule = AlertRule(uuid4(), site_id, "source-stale", "connection", "high", 30, frozenset({uuid4()}))
     source = FreshnessSource(
-        uuid4(), site_id, "robot-feed", "Robot feed", 60, rule.id,
+        uuid4(), site_id, "robot-feed", "Robot feed", 60, 0, rule.id,
         last_measured_at=NOW - timedelta(seconds=90),
         last_received_at=NOW - timedelta(seconds=90),
     )
@@ -26,33 +27,116 @@ def make_service():
     return repo, service, site_id, rule, source
 
 
-def test_freshness_marks_old_feed_and_records_each_missing_check():
+def test_freshness_read_marks_old_feed_and_worker_records_checks():
     repo, service, site_id, _rule, source = make_service()
 
     rows = service.check_freshness(site_id, now=NOW)
     assert rows[0].state == "stale"
     assert rows[0].last_received_at == NOW - timedelta(seconds=90)
-    assert len(repo.list_fresh_checks(site_id)) == 1
+    assert repo.list_fresh_checks(site_id) == []
 
-    # A later check is a separate audit record even when the feed is still absent/stale.
-    service.check_freshness(site_id, now=NOW + timedelta(seconds=1))
+    service.record_freshness_checks(site_id, now=NOW)
+    service.record_freshness_checks(site_id, now=NOW + timedelta(seconds=1))
     checks = repo.list_fresh_checks(site_id)
     assert len(checks) == 2
     assert checks[-1].source_id == source.id
     assert checks[-1].last_measure == source.last_measured_at
 
 
+def test_freshness_reads_do_not_write_checks_or_emit_alerts():
+    repo, _service, site_id, rule, source = make_service()
+    service = OperationsService(
+        repo, work_summary=WorkSummary(), inventory_summary=StockSummary(), robot_summary=RobotSummary(),
+    )
+
+    for offset in range(5):
+        now = NOW + timedelta(seconds=offset)
+        assert service.check_freshness(site_id, now=now)[0].state == "stale"
+        service.dashboard(site_id, now=now, floor_id=None, day=None, shift_id=None)
+
+    assert repo.list_alerts(site_id) == []
+    assert repo.list_signals(site_id) == []
+    assert repo.list_fresh_checks(site_id) == []
+
+
+def test_recording_same_stale_event_five_times_emits_one_signal():
+    repo, service, site_id, _rule, source = make_service()
+
+    for offset in range(5):
+        service.record_freshness_checks(site_id, now=NOW + timedelta(seconds=offset))
+
+    [alert] = repo.list_alerts(site_id)
+    assert alert.count == 1
+    assert len(repo.list_signals(site_id)) == 1
+    assert len(repo.list_fresh_checks(site_id)) == 5
+    assert repo.list_signals(site_id)[0].event_key == f"freshness:{source.id}:{source.last_received_at.isoformat()}"
+
+
+@pytest.mark.parametrize("rule_state", ["disabled", "deleted"])
+def test_freshness_remains_readable_when_its_alert_rule_is_disabled_or_deleted(rule_state):
+    repo, service, site_id, rule, _source = make_service()
+    if rule_state == "disabled":
+        repo.put_rule(replace(rule, enabled=False))
+    else:
+        del repo.rules[(site_id, rule.id)]
+
+    rows = service.check_freshness(site_id, now=NOW)
+
+    assert rows[0].state == "stale"
+    assert rows[0].alert_suppressed is True
+    assert rows[0].alert_suppression_reason
+
+    service.record_freshness_checks(site_id, now=NOW)
+    [check] = repo.list_fresh_checks(site_id)
+    assert check.alert_suppressed is True
+    assert check.suppression_reason
+    assert repo.list_alerts(site_id) == []
+
+
+def test_freshness_uses_period_plus_grace_as_the_stale_deadline():
+    site_id = uuid4()
+    repo = InMemoryOperationsRepository()
+    source = FreshnessSource(
+        uuid4(), site_id, "robot-feed", "Robot feed", period_s=60, grace_s=30,
+        alert_rule_id=None, last_received_at=NOW - timedelta(seconds=90),
+    )
+    repo.put_fresh_source(source)
+    service = OperationsService(repo)
+
+    assert service.check_freshness(site_id, now=NOW)[0].state == "fresh"
+    assert service.check_freshness(site_id, now=NOW + timedelta(microseconds=1))[0].state == "stale"
+
+
+def test_receive_source_data_rejects_timestamps_beyond_configured_future_tolerance():
+    repo, _service, site_id, _rule, source = make_service()
+    service = OperationsService(repo, future_time_tolerance=timedelta(seconds=10))
+
+    with pytest.raises(ValueError, match="tương lai"):
+        service.receive_source_data(
+            site_id, source.id, measured_at=NOW + timedelta(seconds=11),
+            received_at=NOW + timedelta(seconds=11), now=NOW,
+        )
+
+    accepted = service.receive_source_data(
+        site_id, source.id, measured_at=NOW + timedelta(seconds=10),
+        received_at=NOW + timedelta(seconds=10), now=NOW,
+    )
+    assert accepted.last_received_at == NOW + timedelta(seconds=10)
+
+
 def test_missing_feed_is_recorded_without_claiming_robot_state():
     repo = InMemoryOperationsRepository()
     service = OperationsService(repo)
     site_id = uuid4()
-    source = FreshnessSource(uuid4(), site_id, "file", "Import file", 60, None)
+    source = FreshnessSource(uuid4(), site_id, "file", "Import file", 60, 0, None)
     repo.put_fresh_source(source)
 
     [freshness] = service.check_freshness(site_id, now=NOW)
 
     assert freshness.state == "missing"
     assert freshness.last_received_at is None
+    assert repo.list_fresh_checks(site_id) == []
+    service.record_freshness_checks(site_id, now=NOW)
     [check] = repo.list_fresh_checks(site_id)
     assert check.result == "missing"
     assert check.last_measure is None
@@ -190,6 +274,7 @@ def test_dashboard_combines_alert_freshness_work_and_inventory_snapshot():
     service = OperationsService(
         repo, work_summary=WorkSummary(), inventory_summary=StockSummary(), robot_summary=RobotSummary(),
     )
+    service.record_freshness_checks(site_id, now=NOW)
     snapshot = service.dashboard(site_id, now=NOW, floor_id=None, day=None, shift_id=None)
 
     assert snapshot.open_alerts == 1
@@ -420,14 +505,15 @@ class PartialWorkSummary:
 
     def summarize(self, site_id, *, floor_id, day, shift_id, now):
         if site_id == self.missing_site:
-            raise RuntimeError("source unavailable")
+            from app.modules.operations.service import OperationsDependencyUnavailable
+            raise OperationsDependencyUnavailable("source unavailable")
         return {"due": 4, "unassigned": 1, "overdue": 0, "closed": 2}
 
 
 def test_multisite_overview_keeps_site_row_when_a_source_is_missing():
     repo = InMemoryOperationsRepository()
     site_a, site_b = uuid4(), uuid4()
-    repo.put_fresh_source(FreshnessSource(uuid4(), site_a, "a-feed", "A feed", 60, None,
+    repo.put_fresh_source(FreshnessSource(uuid4(), site_a, "a-feed", "A feed", 60, 0, None,
                                           NOW - timedelta(seconds=5), NOW - timedelta(seconds=5)))
     service = OperationsService(
         repo, work_summary=PartialWorkSummary(site_b), inventory_summary=StockSummary(),
@@ -441,3 +527,17 @@ def test_multisite_overview_keeps_site_row_when_a_source_is_missing():
     assert rows[1].due is None
     assert "orders" in rows[1].missing_sources
     assert "freshness" in rows[1].missing_sources
+
+
+def test_multisite_does_not_swallow_unexpected_source_errors():
+    class BrokenWorkSummary:
+        def summarize(self, site_id, *, floor_id, day, shift_id, now):
+            raise ValueError("unexpected source bug")
+
+    service = OperationsService(
+        InMemoryOperationsRepository(), work_summary=BrokenWorkSummary(),
+        inventory_summary=StockSummary(), robot_summary=RobotSummary(),
+    )
+
+    with pytest.raises(ValueError, match="unexpected source bug"):
+        service.multisite_overview((uuid4(),), now=NOW)

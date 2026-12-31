@@ -21,7 +21,7 @@ from app.modules.operations.router import (
     get_operations_service,
     list_alerts,
 )
-from app.modules.operations.service import OperationsService
+from app.modules.operations.service import OperationsDependencyUnavailable, OperationsService
 from app.modules.operations.schemas import ReportCreate
 
 
@@ -168,7 +168,7 @@ def test_multisite_overview_is_intersection_of_session_and_server_grants():
     class Work:
         def summarize(self, site_id, *, floor_id, day, shift_id, now):
             if site_id == site_b:
-                raise RuntimeError("site source offline")
+                    raise OperationsDependencyUnavailable("site source offline")
             return {"due": 2}
 
     class Inventory:
@@ -179,7 +179,7 @@ def test_multisite_overview_is_intersection_of_session_and_server_grants():
 
     repo = InMemoryOperationsRepository()
     repo.put_fresh_source(FreshnessSource(
-        uuid4(), site_a, "feed-a", "A", 60, None, NOW - timedelta(seconds=5), NOW - timedelta(seconds=5),
+        uuid4(), site_a, "feed-a", "A", 60, 0, None, NOW - timedelta(seconds=5), NOW - timedelta(seconds=5),
     ))
     service = OperationsService(repo, work_summary=Work(), inventory_summary=Inventory(), robot_summary=Robots())
 

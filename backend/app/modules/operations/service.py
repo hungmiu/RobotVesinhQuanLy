@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 from io import StringIO
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -83,7 +83,10 @@ class OperationsService:
         resources: ResourcesReadProvider | None = None,
         maps: FloorMapReadProvider | None = None,
         report_data: ReportDataProvider | None = None,
+        future_time_tolerance: timedelta = timedelta(seconds=30),
     ) -> None:
+        if future_time_tolerance < timedelta(0):
+            raise ValueError("dung sai thời gian tương lai không được âm")
         self.repository = repository
         self.work_summary = work_summary
         self.inventory_summary = inventory_summary
@@ -92,6 +95,7 @@ class OperationsService:
         self.resources = resources
         self.maps = maps
         self.report_data = report_data
+        self.future_time_tolerance = future_time_tolerance
 
     def dashboard(
         self, site_id: UUID, *, now: datetime, floor_id: UUID | None, day: date | None,
@@ -348,23 +352,19 @@ class OperationsService:
                     site_id, floor_id=None, day=None, shift_id=None, now=now,
                 )
                 due = ticket_counts.get("due", 0)
-            except Exception:
+            except (OperationsDependencyUnavailable, TimeoutError, ConnectionError):
                 missing.append("orders")
             try:
                 low_stock = self.inventory_summary.count_low_stock(site_id)
-            except Exception:
+            except (OperationsDependencyUnavailable, TimeoutError, ConnectionError):
                 missing.append("inventory")
             try:
                 faulty_robots = self.robot_summary.count_faulty_robots(site_id, floor_id=None)
-            except Exception:
+            except (OperationsDependencyUnavailable, TimeoutError, ConnectionError):
                 missing.append("robots")
-            try:
-                freshness = self.check_freshness(site_id, now=now)
-                stale_sources = sum(row.state == "stale" for row in freshness)
-                if not freshness or any(row.state == "missing" for row in freshness):
-                    missing.append("freshness")
-            except Exception:
-                stale_sources = None
+            freshness = self.check_freshness(site_id, now=now)
+            stale_sources = sum(row.state == "stale" for row in freshness)
+            if not freshness or any(row.state == "missing" for row in freshness):
                 missing.append("freshness")
             alerts = self.repository.list_alerts(site_id)
             result.append(CrossSiteSiteSummary(
@@ -378,34 +378,69 @@ class OperationsService:
         results: list[Freshness] = []
         for source in self.repository.list_fresh_sources(site_id):
             state = self._freshness_state(source, now)
-            check = FreshnessCheck(
-                uuid4(), site_id, source.id, now, source.last_measured_at, state,
-            )
-            self.repository.add_fresh_check(check)
+            suppression_reason = self._freshness_alert_suppression(source, state)
             results.append(Freshness(
                 source.id, source.code, source.name, state, now, source.last_measured_at,
                 source.last_received_at, source.last_finalized_at,
+                alert_suppressed=suppression_reason is not None,
+                alert_suppression_reason=suppression_reason,
             ))
-            # A stale source creates a normal alert signal. A source with no received
-            # record remains explicitly "missing" and does not imply robot state.
-            if state == "stale" and source.alert_rule_id is not None:
-                self.publish_signal(
-                    site_id, source.alert_rule_id,
-                    event_key=f"freshness:{source.id}:{now.isoformat()}",
-                    fingerprint=f"freshness:{source.id}",
-                    summary=f"Nguồn {source.code} đã quá hạn cập nhật",
-                    at=now, source_id=source.id,
-                )
         return results
+
+    def record_freshness_checks(self, site_id: UUID, *, now: datetime) -> list[Freshness]:
+        """Persist one check per source and emit idempotent signals for stale events.
+
+        This write path is intended for a scheduled worker. API reads use
+        ``check_freshness`` so polling cannot create audit rows or alert signals.
+        """
+        rows = self.check_freshness(site_id, now=now)
+        sources = {source.id: source for source in self.repository.list_fresh_sources(site_id)}
+        recorded: list[Freshness] = []
+        for row in rows:
+            source = sources[row.source_id]
+            suppression_reason = row.alert_suppression_reason
+            if row.state == "stale" and source.alert_rule_id is not None and suppression_reason is None:
+                try:
+                    self.publish_signal(
+                        site_id, source.alert_rule_id,
+                        event_key=f"freshness:{source.id}:{source.last_received_at.isoformat()}",
+                        fingerprint=f"freshness:{source.id}",
+                        summary=f"Nguồn {source.code} đã quá hạn cập nhật",
+                        at=now, source_id=source.id,
+                    )
+                except OperationsNotFoundError:
+                    suppression_reason = "missing_rule"
+                except OperationsConflictError as exc:
+                    if "đang tắt" not in str(exc):
+                        raise
+                    suppression_reason = "disabled_rule"
+            check = FreshnessCheck(
+                uuid4(), site_id, source.id, now, source.last_measured_at, row.state,
+                alert_suppressed=suppression_reason is not None,
+                suppression_reason=suppression_reason,
+            )
+            self.repository.add_fresh_check(check)
+            recorded.append(replace(
+                row, alert_suppressed=suppression_reason is not None,
+                alert_suppression_reason=suppression_reason,
+            ))
+        return recorded
 
     def receive_source_data(
         self, site_id: UUID, source_id: UUID, *, measured_at: datetime, received_at: datetime,
-        finalized_at: datetime | None = None,
+        finalized_at: datetime | None = None, now: datetime | None = None,
     ) -> FreshnessSource:
         self._aware(measured_at, "thời điểm đo")
         self._aware(received_at, "thời điểm nhận")
         if finalized_at is not None:
             self._aware(finalized_at, "thời điểm chốt")
+        processing_at = now or datetime.now(timezone.utc)
+        self._aware(processing_at, "thời điểm tiếp nhận")
+        latest_accepted = processing_at + self.future_time_tolerance
+        if measured_at > latest_accepted or received_at > latest_accepted or (
+            finalized_at is not None and finalized_at > latest_accepted
+        ):
+            raise OperationsConflictError("mốc dữ liệu vượt dung sai thời gian tương lai")
         if measured_at > received_at:
             raise OperationsConflictError("thời điểm đo không thể sau thời điểm nhận")
         source = self._source(site_id, source_id)
@@ -482,9 +517,19 @@ class OperationsService:
     def _freshness_state(source: FreshnessSource, now: datetime) -> str:
         if source.last_received_at is None:
             return "missing"
-        if now - source.last_received_at > timedelta(seconds=source.threshold_seconds):
+        if now - source.last_received_at > timedelta(seconds=source.period_s + source.grace_s):
             return "stale"
         return "fresh"
+
+    def _freshness_alert_suppression(self, source: FreshnessSource, state: str) -> str | None:
+        if state != "stale" or source.alert_rule_id is None:
+            return None
+        rule = self.repository.get_rule(source.site_id, source.alert_rule_id)
+        if rule is None:
+            return "missing_rule"
+        if not rule.enabled:
+            return "disabled_rule"
+        return None
 
     def _source(self, site_id: UUID, source_id: UUID) -> FreshnessSource:
         value = self.repository.get_fresh_source(site_id, source_id)

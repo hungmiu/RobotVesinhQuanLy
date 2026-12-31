@@ -22,15 +22,16 @@ class FreshnessSource:
     site_id: UUID
     code: str
     name: str
-    threshold_seconds: int
+    period_s: int
+    grace_s: int
     alert_rule_id: UUID | None
     last_measured_at: datetime | None = None
     last_received_at: datetime | None = None
     last_finalized_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        if self.threshold_seconds <= 0:
-            raise OperationsRuleError("ngưỡng độ mới phải lớn hơn 0")
+        if self.period_s <= 0 or self.grace_s < 0:
+            raise OperationsRuleError("chu kỳ phải lớn hơn 0 và thời gian ân hạn không được âm")
         for value, name in (
             (self.last_measured_at, "thời điểm đo"), (self.last_received_at, "thời điểm nhận"),
             (self.last_finalized_at, "thời điểm chốt"),
@@ -47,6 +48,8 @@ class FreshnessCheck:
     expected_at: datetime
     last_measure: datetime | None
     result: str
+    alert_suppressed: bool = False
+    suppression_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,8 @@ class Freshness:
     last_measured_at: datetime | None
     last_received_at: datetime | None
     last_finalized_at: datetime | None
+    alert_suppressed: bool = False
+    alert_suppression_reason: str | None = None
 
 
 @dataclass(frozen=True)

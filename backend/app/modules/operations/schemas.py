@@ -15,6 +15,8 @@ class FreshnessRead(BaseModel):
     last_measured_at: datetime | None
     last_received_at: datetime | None
     last_finalized_at: datetime | None
+    alert_suppressed: bool = False
+    alert_suppression_reason: str | None = None
 
 
 class SignalCreate(BaseModel):

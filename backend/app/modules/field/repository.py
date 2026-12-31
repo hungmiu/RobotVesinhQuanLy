@@ -1,0 +1,87 @@
+"""Field repository contract and in-memory adapter for isolated UC 04 tests."""
+
+from __future__ import annotations
+
+from contextlib import AbstractContextManager
+from threading import RLock
+from typing import Protocol
+from uuid import UUID
+
+from .domain import Checkpoint, FieldCheckin, FieldEvidence, FieldInspection, SyncReceipt
+
+
+class FieldRepository(Protocol):
+    def transaction(self) -> AbstractContextManager[None]: ...
+    def put_checkpoint(self, checkpoint: Checkpoint) -> None: ...
+    def get_checkpoint_by_code(self, site_id: UUID, code: str) -> Checkpoint | None: ...
+    def put_checkin(self, checkin: FieldCheckin) -> None: ...
+    def list_checkins(self, site_id: UUID, assignment_id: UUID) -> list[FieldCheckin]: ...
+    def put_evidence(self, evidence: FieldEvidence) -> None: ...
+    def list_evidence(self, site_id: UUID, assignment_id: UUID) -> list[FieldEvidence]: ...
+    def put_inspection(self, inspection: FieldInspection) -> None: ...
+    def list_inspections(self, site_id: UUID, order_id: UUID) -> list[FieldInspection]: ...
+    def find_sync_receipt(self, key: tuple[UUID, UUID, UUID, UUID]) -> SyncReceipt | None: ...
+    def put_sync_receipt(self, key: tuple[UUID, UUID, UUID, UUID], receipt: SyncReceipt) -> None: ...
+    def last_happened_at(self, site_id: UUID, assignment_id: UUID) -> object | None: ...
+    def set_last_happened_at(self, site_id: UUID, assignment_id: UUID, happened_at: object) -> None: ...
+
+
+class InMemoryFieldRepository:
+    """Small atomic adapter; production storage must preserve these unique keys."""
+
+    def __init__(self) -> None:
+        self._lock = RLock()
+        self.checkpoints: dict[tuple[UUID, UUID], Checkpoint] = {}
+        self.checkins: dict[tuple[UUID, UUID], FieldCheckin] = {}
+        self.evidence: dict[tuple[UUID, UUID], FieldEvidence] = {}
+        self.inspections: dict[tuple[UUID, UUID], FieldInspection] = {}
+        self.sync_receipts: dict[tuple[UUID, UUID, UUID, UUID], SyncReceipt] = {}
+        self.assignment_happened_at: dict[tuple[UUID, UUID], object] = {}
+
+    def transaction(self) -> AbstractContextManager[None]:
+        return self._lock
+
+    def put_checkpoint(self, checkpoint: Checkpoint) -> None:
+        self.checkpoints[(checkpoint.site_id, checkpoint.id)] = checkpoint
+
+    def get_checkpoint_by_code(self, site_id: UUID, code: str) -> Checkpoint | None:
+        return next((row for (owner_site, _), row in self.checkpoints.items()
+                     if owner_site == site_id and row.code == code), None)
+
+    def put_checkin(self, checkin: FieldCheckin) -> None:
+        self.checkins[(checkin.site_id, checkin.id)] = checkin
+
+    def list_checkins(self, site_id: UUID, assignment_id: UUID) -> list[FieldCheckin]:
+        return [row for (owner_site, _), row in self.checkins.items()
+                if owner_site == site_id and row.assignment_id == assignment_id]
+
+    def put_evidence(self, evidence: FieldEvidence) -> None:
+        self.evidence[(evidence.site_id, evidence.id)] = evidence
+
+    def list_evidence(self, site_id: UUID, assignment_id: UUID) -> list[FieldEvidence]:
+        return [row for (owner_site, _), row in self.evidence.items()
+                if owner_site == site_id and row.assignment_id == assignment_id]
+
+    def put_inspection(self, inspection: FieldInspection) -> None:
+        key = (inspection.site_id, inspection.id)
+        if any(row.site_id == inspection.site_id and row.order_id == inspection.order_id
+               and row.attempt == inspection.attempt for row in self.inspections.values()):
+            raise ValueError("inspection attempt already exists")
+        self.inspections[key] = inspection
+
+    def list_inspections(self, site_id: UUID, order_id: UUID) -> list[FieldInspection]:
+        return sorted((row for row in self.inspections.values()
+                       if row.site_id == site_id and row.order_id == order_id), key=lambda row: row.attempt)
+
+    def find_sync_receipt(self, key: tuple[UUID, UUID, UUID, UUID]) -> SyncReceipt | None:
+        return self.sync_receipts.get(key)
+
+    def put_sync_receipt(self, key: tuple[UUID, UUID, UUID, UUID], receipt: SyncReceipt) -> None:
+        self.sync_receipts[key] = receipt
+
+    def last_happened_at(self, site_id: UUID, assignment_id: UUID):
+        return self.assignment_happened_at.get((site_id, assignment_id))
+
+    def set_last_happened_at(self, site_id: UUID, assignment_id: UUID, happened_at) -> None:
+        self.assignment_happened_at[(site_id, assignment_id)] = happened_at
+

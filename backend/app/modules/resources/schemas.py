@@ -84,6 +84,11 @@ class AssignmentRead(AssignmentCreate):
     state: str
 
 
+class AssignmentReassign(ApiModel):
+    employee_id: UUID
+    robot_id: UUID | None = None
+
+
 class RunCreate(ApiModel):
     placement_id: UUID
     source_id: UUID
@@ -102,6 +107,10 @@ class RunRead(RunCreate):
     site_id: UUID
     needs_reconciliation: bool
     obligation_recorded: bool
+
+
+class RunReconcile(ApiModel):
+    assignment_id: UUID
 
 
 class ReworkCreate(ApiModel):

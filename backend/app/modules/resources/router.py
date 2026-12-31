@@ -13,6 +13,7 @@ from app.modules.admin.domain import Grant, is_allowed
 
 from .domain import Binding, Employee, Robot, RobotModel, WearableDevice
 from .schemas import (
+    AssignmentReassign,
     AssignmentCreate,
     AssignmentRead,
     BindingCreate,
@@ -40,6 +41,7 @@ from .schemas import (
     ReworkRead,
     ReworkVerify,
     RunCreate,
+    RunReconcile,
     RunRead,
     ShiftRead,
 )
@@ -214,6 +216,20 @@ def create_assignment(
     ))
 
 
+@router.post("/assignments/{assignment_id}/reassign", response_model=AssignmentRead)
+def reassign_assignment(
+    assignment_id: UUID,
+    body: AssignmentReassign,
+    context: ResourcesAccessContext = Depends(get_access_context),
+    service: ResourcesService = Depends(get_resources_service),
+):
+    _require(context, "02.assign")
+    return _call(lambda: service.reassign(
+        context.site_id, assignment_id, employee_id=body.employee_id,
+        robot_id=body.robot_id, assigned_by=context.user_id,
+    ))
+
+
 @router.get("/runs", response_model=list[RunRead])
 def list_runs(
     context: ResourcesAccessContext = Depends(get_access_context),
@@ -235,6 +251,17 @@ def create_run(
         body.start_at, body.end_at, body.status, body.area_m2, body.minutes,
         body.warning, assignment_id=body.assignment_id,
     ))
+
+
+@router.post("/runs/{run_id}/reconcile", response_model=RunRead)
+def reconcile_run(
+    run_id: UUID,
+    body: RunReconcile,
+    context: ResourcesAccessContext = Depends(get_access_context),
+    service: ResourcesService = Depends(get_resources_service),
+):
+    _require_any(context, ("02.record_run", "02.view_runs"))
+    return _call(lambda: service.reconcile_run(context.site_id, run_id, body.assignment_id))
 
 
 @router.get("/reworks", response_model=list[ReworkRead])

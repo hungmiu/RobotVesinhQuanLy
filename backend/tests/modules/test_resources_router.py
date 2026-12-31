@@ -16,10 +16,23 @@ from app.modules.resources.router import (
     create_run,
     get_access_context,
 )
-from app.modules.resources.schemas import PositionIngest, RunCreate
-from app.modules.resources.schemas import MaintenanceCreate, ReworkCreate, RobotStateUpdate
+from app.modules.resources.schemas import (
+    AssignmentReassign,
+    MaintenanceCreate,
+    PositionIngest,
+    ReworkCreate,
+    RobotStateUpdate,
+    RunCreate,
+    RunReconcile,
+)
 from app.modules.resources.service import ResourcesService
-from app.modules.resources.router import create_maintenance, create_rework, update_robot_state
+from app.modules.resources.router import (
+    create_maintenance,
+    create_rework,
+    reassign_assignment,
+    reconcile_run,
+    update_robot_state,
+)
 
 
 NOW = datetime(2026, 12, 31, 9, tzinfo=timezone.utc)
@@ -121,3 +134,52 @@ def test_robot_state_endpoint_is_site_scoped_and_technician_only():
     )
     assert updated.state == "offline"
     assert service.robot_availability(context.site_id, robot.id).available is False
+
+
+def test_reassign_endpoint_records_handover_and_keeps_obligation():
+    context, service, employee, robot, shift, _ = setup(Role.QL)
+    old = service.create_assignment(
+        site_id=context.site_id, item_id=uuid4(), employee_id=employee.id, robot_id=robot.id,
+        shift_id=shift.id, start_at=NOW, end_at=NOW + timedelta(minutes=20),
+        required_skill="cleaning", required_capability="wet_scrub", assigned_by=context.user_id,
+        obligation_id=uuid4(),
+    )
+    next_employee = Employee(uuid4(), employee.org_id, "EMP-02", "Minh", frozenset({"cleaning"}))
+    service.repository.put_employee(next_employee)
+    service.add_roster(Roster(uuid4(), context.site_id, next_employee.id, shift.id, shift.start_at, shift.end_at))
+
+    replacement = reassign_assignment(
+        old.id,
+        AssignmentReassign(employee_id=next_employee.id, robot_id=robot.id),
+        context=context,
+        service=service,
+    )
+
+    assert service.repository.get_assignment(context.site_id, old.id).state == "handed_over"
+    assert replacement.employee_id == next_employee.id
+    assert replacement.obligation_id == old.obligation_id
+
+
+def test_reconcile_endpoint_links_run_and_counts_the_obligation_once():
+    context, service, employee, robot, shift, placement = setup(Role.VH)
+    assignment = service.create_assignment(
+        site_id=context.site_id, item_id=uuid4(), employee_id=employee.id, robot_id=robot.id,
+        shift_id=shift.id, start_at=NOW, end_at=NOW + timedelta(minutes=40),
+        required_skill="cleaning", required_capability="wet_scrub", assigned_by=context.user_id,
+        obligation_id=uuid4(),
+    )
+    pending = service.record_run(
+        context.site_id, placement.id, uuid4(), "pending-api", NOW, NOW + timedelta(minutes=10),
+        "complete", 10, 10, False,
+    )
+
+    result = reconcile_run(
+        pending.id,
+        RunReconcile(assignment_id=assignment.id),
+        context=context,
+        service=service,
+    )
+
+    assert result.assignment_id == assignment.id
+    assert result.needs_reconciliation is False
+    assert result.obligation_recorded is True

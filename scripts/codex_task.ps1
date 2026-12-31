@@ -3,12 +3,15 @@
 # Remote trong clone Codex: origin = GitHub, hub = clone của Claude (đồng bộ cục bộ khi chưa push GitHub).
 param(
   [Parameter(Mandatory)][string]$TaskId,
-  [Parameter(Mandatory)][string]$Prompt,
+  [string]$Prompt,
+  [string]$PromptFile,
   [string]$Model,
   [string]$Base = 'origin/main',
   [string]$CodexDir = 'D:\Works\QuanlyRobotVesinh\codex'
 )
 $ErrorActionPreference = 'Stop'
+if ($PromptFile) { $Prompt = Get-Content -Raw -Encoding UTF8 $PromptFile }
+if (-not $Prompt) { throw 'Can -Prompt hoac -PromptFile' }
 $branch = "codex/$TaskId"
 $ErrorActionPreference = 'Continue'   # git ghi thông báo ra stderr; kiểm tra bằng $LASTEXITCODE
 git -C $CodexDir fetch origin *> $null

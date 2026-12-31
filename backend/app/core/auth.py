@@ -1,0 +1,80 @@
+"""Xác thực phía server (UC 07.02): danh tính chỉ lấy từ phiên lưu ở máy chủ.
+
+Client chỉ gửi token phiên (Authorization: Bearer) và cơ sở muốn làm việc (X-Site-Id). Cơ sở phải nằm trong
+site_ids của phiên; vai trò/quyền luôn lấy từ grants ở kho, không bao giờ từ header của client.
+"""
+import hashlib
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Protocol
+from uuid import UUID
+
+from app.modules.admin.domain import Grant, Session, session_valid
+
+
+class AuthError(Exception):
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class SessionRecord:
+    session: Session
+    org_id: UUID
+
+
+@dataclass(frozen=True)
+class AccessContext:
+    user_id: UUID
+    org_id: UUID
+    site_id: UUID
+    grants: list[Grant]
+    now: datetime
+
+
+class AuthRepository(Protocol):
+    def get_session(self, token_hash: str) -> SessionRecord | None: ...
+
+    def grants_for(self, user_id: UUID) -> list[Grant]: ...
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+class InMemoryAuthRepository:
+    """Dùng cho test; bản PostgreSQL (iam.sessions, iam.grants) thay thế khi có DB."""
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, SessionRecord] = {}
+        self._grants: list[Grant] = []
+
+    def add_session(self, token: str, record: SessionRecord) -> None:
+        self._sessions[hash_token(token)] = record
+
+    def add_grant(self, grant: Grant) -> None:
+        self._grants.append(grant)
+
+    def get_session(self, token_hash: str) -> SessionRecord | None:
+        return self._sessions.get(token_hash)
+
+    def grants_for(self, user_id: UUID) -> list[Grant]:
+        return [g for g in self._grants if g.user_id == user_id]
+
+
+def resolve_access(repo: AuthRepository, authorization: str | None, site_header: str | None,
+                   now: datetime) -> AccessContext:
+    if not authorization or not authorization.startswith("Bearer ") or not authorization[7:].strip():
+        raise AuthError(401, "thiếu token phiên")
+    record = repo.get_session(hash_token(authorization[7:].strip()))
+    if record is None or not session_valid(record.session, now):
+        raise AuthError(401, "phiên không hợp lệ hoặc đã bị thu hồi")
+    try:
+        site_id = UUID(site_header or "")
+    except ValueError:
+        raise AuthError(400, "thiếu hoặc sai X-Site-Id") from None
+    if not session_valid(record.session, now, site_id):
+        raise AuthError(403, "phiên không có quyền ở cơ sở này")
+    return AccessContext(record.session.user_id, record.org_id, site_id, repo.grants_for(record.session.user_id), now)

@@ -5,6 +5,7 @@ param(
   [Parameter(Mandatory)][string]$TaskId,
   [Parameter(Mandatory)][string]$Prompt,
   [string]$Model,
+  [string]$Base = 'origin/main',
   [string]$CodexDir = 'D:\Works\QuanlyRobotVesinh\codex'
 )
 $ErrorActionPreference = 'Stop'
@@ -12,8 +13,7 @@ $branch = "codex/$TaskId"
 $ErrorActionPreference = 'Continue'   # git ghi thông báo ra stderr; kiểm tra bằng $LASTEXITCODE
 git -C $CodexDir fetch origin *> $null
 if ($LASTEXITCODE -ne 0) { throw 'git fetch origin that bai: khong tao nhanh tu base cu' }
-git -C $CodexDir rev-parse --verify origin/main *> $null
-$base = if ($LASTEXITCODE -eq 0) { 'origin/main' } else { 'main' }
+$base = $Base
 git -C $CodexDir rev-parse --verify $branch *> $null
 if ($LASTEXITCODE -eq 0) { git -C $CodexDir checkout -q $branch *> $null }
 else { git -C $CodexDir checkout -q -b $branch $base *> $null }

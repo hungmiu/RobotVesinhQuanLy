@@ -581,8 +581,19 @@ class OperationsService:
 
     @staticmethod
     def _csv_safe(value: object) -> str:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(value)
         raw = "—" if value is None else str(value)
-        if raw.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+        if raw.startswith(("=", "+", "-", "@", "\t", "\r")):
+            return "'" + raw
+        index = 0
+        while index < len(raw):
+            codepoint = ord(raw[index])
+            if codepoint < 32 or 127 <= codepoint <= 159 or codepoint == 160:
+                index += 1
+                continue
+            break
+        if index < len(raw) and raw[index] in "=+-@":
             return "'" + raw
         return raw
 

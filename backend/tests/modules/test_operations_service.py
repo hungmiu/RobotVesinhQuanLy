@@ -558,6 +558,23 @@ def test_report_csv_export_neutralizes_formula_cells_and_records_export():
     assert len(repo.list_report_exports(job.id)) == 1
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("\tabc", "'\tabc"),
+        ("\r=1", "'\r=1"),
+        (" =1", " =1"),
+        ("=1+1", "'=1+1"),
+        (-3, "-3"),
+        ("@x", "'@x"),
+        ("\u00a0=1", "'\u00a0=1"),
+        ("\x00+1", "'\x00+1"),
+    ],
+)
+def test_csv_safe_only_escapes_dangerous_leading_text(value, expected):
+    assert OperationsService._csv_safe(value) == expected
+
+
 def test_report_export_fails_closed_when_report_provider_is_missing():
     from datetime import date
 

@@ -15,7 +15,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | P07 | Máy chủ nội bộ + IAM/phân quyền (07.01–07.06) | claude | doing (claude): domain phân quyền xong, còn service/router/DB |
 | P01 | Dịch vụ vệ sinh (01.01–01.05) | claude | todo |
 | P05 | Hợp đồng (05.01–05.05) | claude | todo |
-| P02 | Robot & nhân viên (02.01–02.08) | codex | todo |
+| P02 | Robot & nhân viên (02.01–02.08) | codex | review |
 | P03 | Giám sát tập trung (03.01–03.10) | codex | todo |
 | P04 | Ứng dụng di động / offline (04.01–04.05) | codex | todo |
 | P06 | Vật tư (06.01–06.05) | codex | done trên develop (review chéo vòng 1 đã sửa; còn chờ tích hợp main.py + repository PostgreSQL) |
@@ -31,3 +31,5 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 - P06/A4: Claude/resources cần cung cấp service tra loại máy có thẩm quyền theo `robot_id`; đến khi có nguồn này, inventory từ chối `machine_type` do client gửi và cấp vật tư ràng buộc loại máy sẽ fail closed khi ghi sổ.
 - P06/A1 (P02): resources cần cung cấp truy vấn có thẩm quyền cho thành viên thuộc tổ và kỹ thuật viên đang được gắn với robot, để inventory xác minh người khai tiêu hao với `team_id`/`robot_id` của phiếu cấp. Hiện inventory so khớp phiếu cấp với grant scope IAM; không tin ID phân công do client tự gửi.
 - P06/A4 (P07): giao dịch PostgreSQL cần khóa hàng hoặc mức cô lập `SERIALIZABLE` cho `set_minimum`, `record_usage`, `return_to_stock` và `decide_count`. Dùng `SELECT ... FOR UPDATE` trên các số dư/dòng cấp liên quan, xử lý khóa cho cặp kho-vật tư khi chưa có dòng, và giữ toàn bộ kiểm tra cùng ghi kết quả trong một giao dịch; xác định thứ tự khóa thống nhất để tránh deadlock.
+- P02/A4: Claude/P07 cần cung cấp capability verifier cho `resources` theo site, model, chức năng được phân công và action. Nguồn phải xác nhận capability đang enabled, có `verified_at` và endpoint đã được duyệt trong `sys.capabilities`/`sys.endpoints`; cho tới lúc tích hợp, cấu hình constructor không đủ để bật lệnh robot.
+- P02/A5a: cần xác nhận TTL tối đa theo nguồn/site cho vị trí. Tạm thời `resources` giới hạn `expires_at` ở 5 phút tính từ lúc nhận.

@@ -53,6 +53,39 @@ def test_issue_checks_available_quantity_not_just_on_hand(inventory):
     assert repo.get_balance(site, warehouse.id, lot.id).on_hand == Decimal("10")
 
 
+def test_compatible_robot_issue_uses_site_scoped_resources_lookup(inventory):
+    repo, _, site, actor, warehouse, _, material, lot = inventory
+    repo.put_material(Material(material.id, material.org_id, material.code, material.name, material.base_unit,
+                               frozenset({"scrubber"})))
+    robot_id = uuid4()
+    calls = []
+
+    def lookup(site_id, requested_robot_id):
+        calls.append((site_id, requested_robot_id))
+        if site_id != site or requested_robot_id != robot_id:
+            raise LookupError("robot outside site")
+        return "scrubber"
+
+    service = InventoryService(repo, robot_machine_type_lookup=lookup)
+    draft = service.create_document(
+        site_id=site, warehouse_id=warehouse.id, code="OUT-ROBOT", kind=DocumentKind.ISSUE,
+        actor_id=actor, lot_id=lot.id, quantity=Decimal("1"), unit="L", robot_id=robot_id,
+    )
+    assert draft.machine_type == "scrubber"
+    assert service.post_document(site, draft.id).state.value == "posted"
+    assert calls == [(site, robot_id)]
+
+
+def test_robot_type_lookup_rejects_robot_outside_site(inventory):
+    repo, _, site, actor, warehouse, _, _, lot = inventory
+    service = InventoryService(repo, robot_machine_type_lookup=lambda _site, _robot: (_ for _ in ()).throw(LookupError()))
+    with pytest.raises(LookupError, match="robot trong cơ sở"):
+        service.create_document(
+            site_id=site, warehouse_id=warehouse.id, code="OUT-OUTSIDE", kind=DocumentKind.ISSUE,
+            actor_id=actor, lot_id=lot.id, quantity=Decimal("1"), unit="L", robot_id=uuid4(),
+        )
+
+
 def test_transfer_decrements_source_and_only_increments_destination_on_receipt(inventory):
     repo, service, site, actor, warehouse, destination, _, lot = inventory
     transfer_id = uuid4()

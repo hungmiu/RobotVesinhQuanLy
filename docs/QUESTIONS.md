@@ -20,3 +20,9 @@
 - [P03/03.10] Ma trận quyền hiện không mô tả quyền tổng hợp liên cơ sở cho VH chỉ xem các robot được giao. P03 tạm chỉ tổng hợp cơ sở có quyền site-wide trong grant và phiên; cần quyền/resource contract để tổng hợp chính xác một tập robot qua nhiều cơ sở.
 
 - [P03] Quyền xuất báo cáo `03.export_report` do Claude thêm: spec 03.09 chỉ nói "người xem có quyền xuất riêng" nên là quyền CÓ ĐIỀU KIỆN (cần dòng allow trong grant) cho KH, HD, QL; cần xác nhận vai trò nào được cấp. Ngưỡng độ mới của P03 chuyển sang `period_s + grace_s` (khớp iot.sources): cần xác nhận hạn = last_received + period + grace.
+
+## P01 (cleaning) — câu hỏi mở
+- Ai lập kế hoạch vệ sinh (01.02)? Ma trận chỉ có QL = `01.approve_schedule`; tạm dùng `01.configure_zone` (QT) lập, QL duyệt/công bố (người lập ≠ người duyệt được ép ở service).
+- Ai tạo phiếu phát sinh/phản ánh (01.03)? KH chỉ có `01.view_result`; tạm cho QL (`01.approve_schedule`) nhập thay khách. Cần xác nhận có cổng KH tự gửi phản ánh hay không.
+- Danh sách thành viên ca mới (01.05) hiện do người gọi (QL/người đang phụ trách) gửi lên; cần nguồn danh sách ca thật (phân hệ nhân sự/ca) để máy chủ kiểm tra.
+- Múi giờ cơ sở: `main.py` chưa nối `org.sites` nên service nhận hàm `site_timezone`; cần repository PostgreSQL cho cleaning.

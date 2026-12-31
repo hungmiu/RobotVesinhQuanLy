@@ -1,0 +1,99 @@
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from app.core.auth import InMemoryAuthRepository, SessionRecord
+from app.main import create_app
+from app.modules.admin.domain import SITE_WIDE, Grant, Role, Session
+from app.modules.cleaning.repository import InMemoryCleaningRepository
+from app.modules.cleaning.service import CleaningService
+
+NOW = datetime.now(timezone.utc)
+SITE, ORG, ZONE, OTHER_ZONE = uuid4(), uuid4(), uuid4(), uuid4()
+USERS = {role: uuid4() for role in ("QT", "QL", "VH", "VH2", "GS")}
+ROLES = {"QT": Role.QT, "QL": Role.QL, "VH": Role.VH, "VH2": Role.VH, "GS": Role.GS}
+
+
+def build(scoped_vh2=None):
+    auth = InMemoryAuthRepository()
+    for name, uid in USERS.items():
+        auth.add_session(name, SessionRecord(Session(uid, NOW + timedelta(hours=1), site_ids={SITE}), ORG))
+        scopes = frozenset({SITE_WIDE})
+        if name == "VH2" and scoped_vh2:
+            scopes = frozenset({("zone", scoped_vh2)})
+        auth.add_grant(Grant(uid, SITE, ROLES[name], NOW - timedelta(days=1), None, "active", 1, scopes))
+    service = CleaningService(InMemoryCleaningRepository(), lambda site: "UTC")
+    return TestClient(create_app(auth, cleaning_service=service))
+
+
+def call(client, who, method, path, **kw):
+    headers = {"Authorization": f"Bearer {who}", "X-Site-Id": str(SITE)}
+    return client.request(method, f"/api/cleaning{path}", headers=headers, **kw)
+
+
+def zone_version(client):
+    r = call(client, "QT", "POST", f"/zones/{ZONE}/versions",
+             json={"name": "Sảnh", "area_m2": "16", "surface": "tile", "valid_from": "2026-01-01T00:00:00Z"})
+    assert r.status_code == 201, r.text
+
+
+def test_unconfigured_service_fails_closed():
+    r = TestClient(create_app(InMemoryAuthRepository())).get("/api/cleaning/orders")
+    assert r.status_code in (401, 503)
+
+
+def test_roles_gate_zone_plan_and_publish():
+    c = build()
+    zone_version(c)
+    body = {"zone_id": str(ZONE), "freq": "daily", "times": ["08:00:00"], "duration_minutes": 60,
+            "first_day": "2026-06-01", "last_day": "2026-06-03"}
+    assert call(c, "VH", "POST", "/plans", json=body).status_code == 403
+    plan = call(c, "QT", "POST", "/plans", json=body)
+    assert plan.status_code == 201
+    pid = plan.json()["id"]
+    assert call(c, "QT", "POST", f"/plans/{pid}/approve").status_code == 403  # QT không có quyền duyệt
+    assert call(c, "QL", "POST", f"/plans/{pid}/publish").status_code == 409  # chưa duyệt
+    assert call(c, "QL", "POST", f"/plans/{pid}/approve").status_code == 200
+    assert call(c, "QL", "POST", f"/plans/{pid}/publish").json()["created"] == 3
+    assert call(c, "QL", "POST", f"/plans/{pid}/publish").json()["skipped"] == 3
+
+
+def test_order_lifecycle_over_http_with_assignment_and_independent_inspection():
+    c = build()
+    zone_version(c)
+    slot = {"start_at": "2026-06-10T08:00:00Z", "due_at": "2026-06-10T09:00:00Z"}
+    o = call(c, "QL", "POST", "/orders", json={"zone_id": str(ZONE), "source": "adhoc", **slot}).json()
+    oid = o["id"]
+    item = call(c, "QL", "POST", f"/orders/{oid}/items", json={"mandatory": True}).json()
+    assert call(c, "VH", "POST", f"/orders/{oid}/assign", json={"assignees": [str(USERS["VH"])]}).status_code == 403
+    assert call(c, "QL", "POST", f"/orders/{oid}/assign", json={"assignees": [str(USERS["VH"])]}).status_code == 200
+    path = f"/orders/{oid}/items/{item['id']}/progress"
+    assert call(c, "VH2", "POST", path, json={"expected_ver": 1, "progress": "1"}).status_code == 403  # không được giao
+    assert call(c, "VH", "POST", path, json={"expected_ver": 9, "progress": "1"}).status_code == 409  # sai phiên bản
+    assert call(c, "VH", "POST", path, json={"expected_ver": 1, "progress": "1"}).status_code == 200
+    assert call(c, "VH", "POST", f"/orders/{oid}/inspect", json={"accepted": True}).status_code == 403
+    assert call(c, "VH", "POST", f"/orders/{oid}/request-inspection").status_code == 200
+    assert call(c, "GS", "POST", f"/orders/{oid}/inspect", json={"accepted": True}).json()["state"] == "closed"
+
+
+def test_zone_scoped_grant_hides_other_zones_and_unknown_site_orders():
+    c = build(scoped_vh2=OTHER_ZONE)
+    zone_version(c)
+    slot = {"start_at": "2026-06-10T08:00:00Z", "due_at": "2026-06-10T09:00:00Z"}
+    o = call(c, "QL", "POST", "/orders", json={"zone_id": str(ZONE), "source": "adhoc", **slot}).json()
+    assert call(c, "VH2", "GET", f"/orders/{o['id']}").status_code == 403
+    assert call(c, "VH2", "GET", "/orders").json() == []
+    assert len(call(c, "QL", "GET", "/orders").json()) == 1
+    assert call(c, "QL", "GET", f"/orders/{uuid4()}").status_code == 404
+
+
+def test_handover_by_unassigned_worker_is_forbidden_and_missing_receiver_notifies():
+    c = build()
+    zone_version(c)
+    slot = {"start_at": "2026-06-10T08:00:00Z", "due_at": "2026-06-10T09:00:00Z"}
+    oid = call(c, "QL", "POST", "/orders", json={"zone_id": str(ZONE), "source": "adhoc", **slot}).json()["id"]
+    call(c, "QL", "POST", f"/orders/{oid}/assign", json={"assignees": [str(USERS["VH"])]})
+    assert call(c, "VH2", "POST", f"/orders/{oid}/handover", json={}).status_code == 403
+    r = call(c, "VH", "POST", f"/orders/{oid}/handover", json={}).json()
+    assert r["accepted"] is False and r["notify_manager"] is True

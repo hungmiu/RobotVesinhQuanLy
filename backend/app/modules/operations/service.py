@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import csv
+from io import StringIO
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
 
 from .domain import (
-    Alert, AlertRule, DashboardSnapshot, EmployeeDetail, FloorMap, FloorMapSource, Freshness,
-    FreshnessCheck, FreshnessSource, Incident, IncidentAction, Receipt, RobotDetail, Signal,
-    StaffLocation, ZoneMap,
+    Alert, AlertRule, CrossSiteSiteSummary, DashboardSnapshot, EmployeeDetail, FloorMap,
+    FloorMapSource, Freshness, FreshnessCheck, FreshnessSource, Incident, IncidentAction,
+    Receipt, ReportExport, ReportJob, RobotDetail, Signal, StaffLocation, ZoneMap,
 )
 from .repository import OperationsRepository
 
@@ -65,6 +67,13 @@ class FloorMapReadProvider(Protocol):
     def get_floor_map(self, site_id: UUID, floor_id: UUID, *, at: datetime) -> FloorMapSource | None: ...
 
 
+class ReportDataProvider(Protocol):
+    def build_report(
+        self, site_id: UUID, *, from_day: date, to_day: date,
+        as_of: datetime, scope: tuple[str, UUID] | None,
+    ) -> tuple[dict[str, int | float | None], dict[str, int | float | None], dict[str, str]]: ...
+
+
 class OperationsService:
     def __init__(
         self, repository: OperationsRepository, *, work_summary: WorkSummaryProvider | None = None,
@@ -73,6 +82,7 @@ class OperationsService:
         incident_assignees: IncidentAssigneeProvider | None = None,
         resources: ResourcesReadProvider | None = None,
         maps: FloorMapReadProvider | None = None,
+        report_data: ReportDataProvider | None = None,
     ) -> None:
         self.repository = repository
         self.work_summary = work_summary
@@ -81,6 +91,7 @@ class OperationsService:
         self.incident_assignees = incident_assignees
         self.resources = resources
         self.maps = maps
+        self.report_data = report_data
 
     def dashboard(
         self, site_id: UUID, *, now: datetime, floor_id: UUID | None, day: date | None,
@@ -252,6 +263,116 @@ class OperationsService:
         )
         return FloorMap(site_id, floor_id, source.revision, source.calibrated, zones, False, reason)
 
+    def create_report(
+        self, site_id: UUID, creator_id: UUID, *, from_day: date, to_day: date,
+        as_of: datetime, scope: tuple[str, UUID] | None = None,
+    ) -> ReportJob:
+        self._aware(as_of, "mốc chốt báo cáo")
+        if to_day < from_day:
+            raise OperationsConflictError("ngày kết thúc báo cáo phải sau ngày bắt đầu")
+        if scope is not None and scope[0] not in {"floor", "zone", "robot"}:
+            raise OperationsConflictError("loại phạm vi báo cáo không được hỗ trợ")
+        if self.report_data is None:
+            raise OperationsDependencyUnavailable("chưa cấu hình dịch vụ nguồn số liệu báo cáo")
+        actual, comparison, units = self.report_data.build_report(
+            site_id, from_day=from_day, to_day=to_day, as_of=as_of, scope=scope,
+        )
+        metrics = set(actual)
+        if not metrics or set(comparison) != metrics or not metrics.issubset(units):
+            raise OperationsDependencyUnavailable(
+                "dịch vụ nguồn báo cáo trả thiếu chỉ tiêu, đối chiếu hoặc đơn vị",
+            )
+        differences = {
+            metric: (None if actual.get(metric) is None or comparison.get(metric) is None
+                     else actual[metric] - comparison[metric])
+            for metric in actual.keys() | comparison.keys()
+        }
+        job = ReportJob(
+            uuid4(), site_id, creator_id, from_day, to_day, as_of,
+            scope[0] if scope else None, scope[1] if scope else None,
+            dict(actual), dict(comparison), differences, dict(units),
+        )
+        self.repository.put_report(job)
+        return job
+
+    def get_report(self, site_id: UUID, report_id: UUID) -> ReportJob:
+        value = self.repository.get_report(site_id, report_id)
+        if value is None:
+            raise OperationsNotFoundError("không tìm thấy báo cáo tại cơ sở")
+        return value
+
+    def export_report(
+        self, site_id: UUID, report_id: UUID, requester_id: UUID, *, at: datetime,
+        format: str = "csv",
+    ) -> ReportExport:
+        self._aware(at, "thời điểm xuất báo cáo")
+        if format != "csv":
+            raise OperationsConflictError("hiện chỉ hỗ trợ xuất CSV")
+        job = self.get_report(site_id, report_id)
+        output = StringIO(newline="")
+        writer = csv.writer(output, lineterminator="\r\n")
+        writer.writerow(("site_id", self._csv_safe(job.site_id)))
+        writer.writerow(("from_day", self._csv_safe(job.from_day)))
+        writer.writerow(("to_day", self._csv_safe(job.to_day)))
+        writer.writerow(("as_of", self._csv_safe(job.as_of.isoformat())))
+        writer.writerow(("scope", self._csv_safe(
+            f"{job.scope_kind}:{job.scope_id}" if job.scope_kind and job.scope_id else "site",
+        )))
+        writer.writerow(())
+        writer.writerow(("metric", "actual", "comparison", "difference", "unit"))
+        for metric in sorted(job.actual.keys() | job.comparison.keys()):
+            writer.writerow(tuple(self._csv_safe(value) for value in (
+                metric, job.actual.get(metric), job.comparison.get(metric), job.differences.get(metric),
+                job.units.get(metric, ""),
+            )))
+        record = ReportExport(uuid4(), report_id, requester_id, format, at, output.getvalue())
+        self.repository.add_report_export(record)
+        return record
+
+    def get_report_export(self, site_id: UUID, export_id: UUID) -> ReportExport:
+        value = self.repository.get_report_export(site_id, export_id)
+        if value is None:
+            raise OperationsNotFoundError("không tìm thấy tệp xuất tại cơ sở")
+        return value
+
+    def multisite_overview(self, site_ids: tuple[UUID, ...], *, now: datetime) -> list[CrossSiteSiteSummary]:
+        self._aware(now, "mốc chốt liên cơ sở")
+        if any(provider is None for provider in (self.work_summary, self.inventory_summary, self.robot_summary)):
+            raise OperationsDependencyUnavailable("chưa cấu hình đủ nguồn giám sát liên cơ sở")
+        result: list[CrossSiteSiteSummary] = []
+        for site_id in dict.fromkeys(site_ids):
+            missing: list[str] = []
+            due = low_stock = faulty_robots = None
+            try:
+                ticket_counts = self.work_summary.summarize(
+                    site_id, floor_id=None, day=None, shift_id=None, now=now,
+                )
+                due = ticket_counts.get("due", 0)
+            except Exception:
+                missing.append("orders")
+            try:
+                low_stock = self.inventory_summary.count_low_stock(site_id)
+            except Exception:
+                missing.append("inventory")
+            try:
+                faulty_robots = self.robot_summary.count_faulty_robots(site_id, floor_id=None)
+            except Exception:
+                missing.append("robots")
+            try:
+                freshness = self.check_freshness(site_id, now=now)
+                stale_sources = sum(row.state == "stale" for row in freshness)
+                if not freshness or any(row.state == "missing" for row in freshness):
+                    missing.append("freshness")
+            except Exception:
+                stale_sources = None
+                missing.append("freshness")
+            alerts = self.repository.list_alerts(site_id)
+            result.append(CrossSiteSiteSummary(
+                site_id, now, due, sum(alert.state in {"open", "acknowledged"} for alert in alerts),
+                stale_sources, low_stock, faulty_robots, tuple(missing),
+            ))
+        return result
+
     def check_freshness(self, site_id: UUID, *, now: datetime) -> list[Freshness]:
         self._aware(now, "thời điểm kiểm tra")
         results: list[Freshness] = []
@@ -335,6 +456,10 @@ class OperationsService:
     def list_alerts(self, site_id: UUID) -> list[Alert]:
         return self.repository.list_alerts(site_id)
 
+    def list_alerts_for_user(self, site_id: UUID, user_id: UUID) -> list[Alert]:
+        return [alert for alert in self.repository.list_alerts(site_id)
+                if self.repository.get_receipt(site_id, alert.id, user_id) is not None]
+
     def acknowledge_alert(self, site_id: UUID, alert_id: UUID, user_id: UUID, *, now: datetime) -> Alert:
         self._aware(now, "thời điểm nhận cảnh báo")
         with self.repository.transaction():
@@ -399,4 +524,11 @@ class OperationsService:
     def _required(value: str, name: str) -> None:
         if not value.strip():
             raise OperationsConflictError(f"{name} không được để trống")
+
+    @staticmethod
+    def _csv_safe(value: object) -> str:
+        raw = "—" if value is None else str(value)
+        if raw.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+            return "'" + raw
+        return raw
 

@@ -16,7 +16,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | P01 | Dịch vụ vệ sinh (01.01–01.05) | claude | todo |
 | P05 | Hợp đồng (05.01–05.05) | claude | todo |
 | P02 | Robot & nhân viên (02.01–02.08) | codex | done trên develop (review chéo + sửa vòng 1); chưa có: đăng ký router main.py, 02.05 ảnh bằng chứng, 02.06 telemetry, 02.08 xóa TTL nền |
-| P03 | Giám sát tập trung (03.01–03.10) | codex | doing (codex) |
+| P03 | Giám sát tập trung (03.01–03.10) | codex | review |
 | P04 | Ứng dụng di động / offline (04.01–04.05) | codex | todo |
 | P06 | Vật tư (06.01–06.05) | codex | done trên develop (review chéo vòng 1 đã sửa; còn chờ tích hợp main.py + repository PostgreSQL) |
 
@@ -33,3 +33,9 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 - P06/A4 (P07): giao dịch PostgreSQL cần khóa hàng hoặc mức cô lập `SERIALIZABLE` cho `set_minimum`, `record_usage`, `return_to_stock` và `decide_count`. Dùng `SELECT ... FOR UPDATE` trên các số dư/dòng cấp liên quan, xử lý khóa cho cặp kho-vật tư khi chưa có dòng, và giữ toàn bộ kiểm tra cùng ghi kết quả trong một giao dịch; xác định thứ tự khóa thống nhất để tránh deadlock.
 - P02/A4: Claude/P07 cần cung cấp capability verifier cho `resources` theo site, model, chức năng được phân công và action. Nguồn phải xác nhận capability đang enabled, có `verified_at` và endpoint đã được duyệt trong `sys.capabilities`/`sys.endpoints`; cho tới lúc tích hợp, cấu hình constructor không đủ để bật lệnh robot.
 - P02/A5a: cần xác nhận TTL tối đa theo nguồn/site cho vị trí. Tạm thời `resources` giới hạn `expires_at` ở 5 phút tính từ lúc nhận.
+- P03: P07 cần đăng ký `operations/router.py`, cung cấp `operations_access_context_provider` (user/site/org/grants/now và `session_site_ids` từ phiên máy chủ) cùng `OperationsService` và repository PostgreSQL cho `ops`, `iot`, `report`. Thiếu context, service hoặc provider thì API hiện trả 503; không nhận identity/site/role từ header client.
+- P03: P01 cần cung cấp `WorkSummaryProvider`, `IncidentAssigneeProvider` và `ReportDataProvider` qua service chủ sở hữu. Báo cáo phải trả facts BC01–BC08, đơn vị, so sánh và coverage theo kỳ/phạm vi; xác minh người được giao cùng các liên kết order thuộc cơ sở. Khi thiếu provider, dashboard/lập báo cáo/sự cố mới fail closed.
+- P03: P02 cần ghép `ResourcesReadProvider` qua `ResourcesService` cho hồ sơ, binding, assignment, ca, robot và availability. Cần thêm truy vấn service cho vị trí robot đã kiểm chứng kèm map revision/TTL để 03.02 vẽ marker; hiện map chỉ trả vùng/tầng và lý do marker chưa khả dụng.
+- P03: P06 cần cung cấp adapter `InventorySummaryProvider.count_low_stock(site_id)` gọi qua `InventoryService.list_low_stock_alerts`; không đọc inventory repository trực tiếp.
+- P03: Claude/ORG cần cung cấp `FloorMapReadProvider` qua service để trả floor map/zone version theo site, thời điểm và trạng thái hiệu chuẩn. P03 lọc lại scope floor/zone và xóa polygon khi chưa hiệu chuẩn.
+- P03: P07 cần bổ sung quyền có điều kiện `03.export_report` và chốt quyền xem vị trí/robot/nhân viên/liên cơ sở theo vai trò, scope và ca. Export hiện bị từ chối cho mọi vai trò vì ma trận `admin/domain.py` chưa cấp quyền riêng; cần thêm audit adapter ghi cả yêu cầu export bị từ chối và cung cấp quyền tải tệp được kiểm tra lại.

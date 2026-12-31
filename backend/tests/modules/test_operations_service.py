@@ -338,3 +338,106 @@ def test_robot_detail_uses_service_summary_and_site_placement():
     assert detail.robot_id == robot_id
     assert detail.local_code == "R-01"
     assert detail.available is True
+
+
+class ReportProvider:
+    def __init__(self):
+        self.as_of = None
+
+    def build_report(self, site_id, *, from_day, to_day, as_of, scope):
+        self.as_of = as_of
+        return (
+            {"completed": 8, "first_pass_rate": None, "=HYPERLINK(\"x\")": 1},
+            {"completed": 6, "first_pass_rate": None, "=HYPERLINK(\"x\")": 0},
+            {"completed": "tickets", "first_pass_rate": "%", "=HYPERLINK(\"x\")": "count"},
+        )
+
+
+def test_report_job_stores_period_and_scope_and_computes_comparison_without_fake_ratio():
+    from datetime import date
+
+    provider = ReportProvider()
+    service = OperationsService(InMemoryOperationsRepository(), report_data=provider)
+    site_id, user_id, floor_id = uuid4(), uuid4(), uuid4()
+    job = service.create_report(
+        site_id, user_id, from_day=date(2026, 12, 1), to_day=date(2026, 12, 31), as_of=NOW,
+        scope=("floor", floor_id),
+    )
+
+    assert job.scope_kind == "floor"
+    assert job.scope_id == floor_id
+    assert job.differences["completed"] == 2
+    assert job.differences["first_pass_rate"] is None
+    assert job.units["completed"] == "tickets"
+    assert provider.as_of == NOW
+
+
+def test_report_fails_closed_when_provider_returns_incomplete_comparison_or_units():
+    from datetime import date
+
+    class IncompleteReport:
+        def build_report(self, site_id, *, from_day, to_day, as_of, scope):
+            return ({"completed": 8}, {}, {})
+
+    service = OperationsService(InMemoryOperationsRepository(), report_data=IncompleteReport())
+    with pytest.raises(RuntimeError, match="trả thiếu chỉ tiêu"):
+        service.create_report(
+            uuid4(), uuid4(), from_day=date(2026, 12, 1), to_day=date(2026, 12, 31), as_of=NOW,
+        )
+
+
+def test_report_csv_export_neutralizes_formula_cells_and_records_export():
+    from datetime import date
+
+    repo = InMemoryOperationsRepository()
+    service = OperationsService(repo, report_data=ReportProvider())
+    site_id, user_id = uuid4(), uuid4()
+    job = service.create_report(
+        site_id, user_id, from_day=date(2026, 12, 1), to_day=date(2026, 12, 31), as_of=NOW,
+    )
+
+    export = service.export_report(site_id, job.id, user_id, at=NOW)
+
+    assert "'=HYPERLINK" in export.content
+    assert "—" in export.content
+    assert "tickets" in export.content
+    assert len(repo.list_report_exports(job.id)) == 1
+
+
+def test_report_export_fails_closed_when_report_provider_is_missing():
+    from datetime import date
+
+    service = OperationsService(InMemoryOperationsRepository())
+    with pytest.raises(RuntimeError, match="nguồn số liệu báo cáo"):
+        service.create_report(
+            uuid4(), uuid4(), from_day=date(2026, 12, 1), to_day=date(2026, 12, 31), as_of=NOW,
+        )
+
+
+class PartialWorkSummary:
+    def __init__(self, missing_site):
+        self.missing_site = missing_site
+
+    def summarize(self, site_id, *, floor_id, day, shift_id, now):
+        if site_id == self.missing_site:
+            raise RuntimeError("source unavailable")
+        return {"due": 4, "unassigned": 1, "overdue": 0, "closed": 2}
+
+
+def test_multisite_overview_keeps_site_row_when_a_source_is_missing():
+    repo = InMemoryOperationsRepository()
+    site_a, site_b = uuid4(), uuid4()
+    repo.put_fresh_source(FreshnessSource(uuid4(), site_a, "a-feed", "A feed", 60, None,
+                                          NOW - timedelta(seconds=5), NOW - timedelta(seconds=5)))
+    service = OperationsService(
+        repo, work_summary=PartialWorkSummary(site_b), inventory_summary=StockSummary(),
+        robot_summary=RobotSummary(),
+    )
+
+    rows = service.multisite_overview((site_a, site_b), now=NOW)
+
+    assert [row.site_id for row in rows] == [site_a, site_b]
+    assert rows[0].due == 4
+    assert rows[1].due is None
+    assert "orders" in rows[1].missing_sources
+    assert "freshness" in rows[1].missing_sources

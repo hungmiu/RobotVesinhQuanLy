@@ -7,14 +7,14 @@ from datetime import date, datetime
 from typing import Callable
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app.modules.admin.domain import Grant, is_allowed
 
 from .schemas import (
     AlertAckRead, AlertRead, DashboardRead, FreshnessRead, IncidentActionCreate, IncidentActionRead,
-    EmployeeDetailRead, FloorMapRead, IncidentCreate, IncidentRead, RobotDetailRead, SignalCreate,
-    StaffLocationRead,
+    CrossSiteOverviewRead, CrossSiteSiteSummaryRead, EmployeeDetailRead, FloorMapRead, IncidentCreate, IncidentRead,
+    ReportCreate, ReportExportRead, ReportRead, RobotDetailRead, SignalCreate, StaffLocationRead,
 )
 from .service import OperationsDependencyUnavailable, OperationsNotFoundError, OperationsService
 
@@ -29,6 +29,7 @@ class OperationsAccessContext:
     grants: list[Grant]
     now: datetime
     org_id: UUID | None = None
+    session_site_ids: frozenset[UUID] = frozenset()
 
 
 def get_access_context(request: Request) -> OperationsAccessContext:
@@ -49,6 +50,13 @@ def get_operations_service(request: Request) -> OperationsService:
 
 def _allowed(context: OperationsAccessContext, permission: str, resource: tuple[str, UUID] | None = None) -> bool:
     return is_allowed(context.grants, context.user_id, context.site_id, permission, context.now, resource)
+
+
+def _allowed_at(
+    context: OperationsAccessContext, site_id: UUID, permission: str,
+    resource: tuple[str, UUID] | None = None,
+) -> bool:
+    return is_allowed(context.grants, context.user_id, site_id, permission, context.now, resource)
 
 
 def _require_any(context: OperationsAccessContext, permissions: tuple[str, ...]) -> None:
@@ -78,10 +86,16 @@ READ_PERMISSIONS = (
     "03.view_progress", "03.inspect", "03.view_summary", "03.view_report", "03.handle_fault",
     "03.monitor_connection", "03.dispatch", "03.report_fault", "03.report_blocker",
 )
+FRESHNESS_READ_PERMISSIONS = ("03.view_progress", "03.inspect", "03.monitor_connection")
+ALERT_READ_ALL_PERMISSIONS = ("03.view_progress", "03.inspect", "03.handle_fault", "03.monitor_connection", "03.dispatch")
+INCIDENT_READ_PERMISSIONS = ("03.dispatch", "03.inspect", "03.handle_fault")
+MAP_READ_PERMISSIONS = ("03.view_progress", "03.inspect")
+ROBOT_DETAIL_PERMISSIONS = ("03.view_progress", "03.inspect", "03.report_fault", "03.report_blocker")
 ALERT_RECEIVE_PERMISSIONS = (
     "03.inspect", "03.handle_fault", "03.monitor_connection", "03.dispatch", "03.report_fault",
     "03.report_blocker",
 )
+REPORT_READ_PERMISSIONS = ("03.view_report", "03.view_summary", "03.inspect", "03.view_progress")
 
 
 @router.get("/freshness", response_model=list[FreshnessRead])
@@ -89,7 +103,7 @@ def check_freshness(
     context: OperationsAccessContext = Depends(get_access_context),
     service: OperationsService = Depends(get_operations_service),
 ):
-    _require_any(context, READ_PERMISSIONS)
+    _require_any(context, FRESHNESS_READ_PERMISSIONS)
     return _call(lambda: service.check_freshness(context.site_id, now=context.now))
 
 
@@ -101,7 +115,7 @@ def get_dashboard(
     context: OperationsAccessContext = Depends(get_access_context),
     service: OperationsService = Depends(get_operations_service),
 ):
-    _require_any(context, READ_PERMISSIONS)
+    _require_any(context, tuple(p for p in READ_PERMISSIONS if p not in {"03.report_fault", "03.report_blocker"}))
     return _call(lambda: service.dashboard(
         context.site_id, now=context.now, floor_id=floor_id, day=day, shift_id=shift_id,
     ))
@@ -112,8 +126,10 @@ def list_alerts(
     context: OperationsAccessContext = Depends(get_access_context),
     service: OperationsService = Depends(get_operations_service),
 ):
-    _require_any(context, READ_PERMISSIONS)
-    return service.list_alerts(context.site_id)
+    _require_any(context, ALERT_READ_ALL_PERMISSIONS + ("03.report_fault", "03.report_blocker"))
+    if any(_allowed(context, permission) for permission in ALERT_READ_ALL_PERMISSIONS):
+        return service.list_alerts(context.site_id)
+    return service.list_alerts_for_user(context.site_id, context.user_id)
 
 
 @router.post("/signals", response_model=AlertRead, status_code=status.HTTP_201_CREATED)
@@ -145,7 +161,7 @@ def list_incidents(
     context: OperationsAccessContext = Depends(get_access_context),
     service: OperationsService = Depends(get_operations_service),
 ):
-    _require_any(context, READ_PERMISSIONS)
+    _require_any(context, INCIDENT_READ_PERMISSIONS)
     return service.list_incidents(context.site_id)
 
 
@@ -208,7 +224,7 @@ def get_robot_detail(
     context: OperationsAccessContext = Depends(get_access_context),
     service: OperationsService = Depends(get_operations_service),
 ):
-    _require_resource_any(context, READ_PERMISSIONS, ("robot", robot_id))
+    _require_resource_any(context, ROBOT_DETAIL_PERMISSIONS, ("robot", robot_id))
     return _call(lambda: service.robot_detail(context.site_id, robot_id))
 
 
@@ -218,7 +234,7 @@ def get_employee_detail(
     context: OperationsAccessContext = Depends(get_access_context),
     service: OperationsService = Depends(get_operations_service),
 ):
-    _require_any(context, READ_PERMISSIONS)
+    _require_any(context, MAP_READ_PERMISSIONS)
     return _call(lambda: service.employee_detail(
         context.site_id, context.org_id, employee_id, now=context.now,
     ))
@@ -234,7 +250,7 @@ def get_employee_location(
     if location is None:
         raise HTTPException(status_code=404, detail="không có vị trí nhân viên còn hiệu lực")
     resource = ("zone", location.zone_id) if location.zone_id is not None else ("floor", location.floor_id)
-    _require_resource_any(context, READ_PERMISSIONS, resource)
+    _require_resource_any(context, MAP_READ_PERMISSIONS, resource)
     return location
 
 
@@ -246,16 +262,129 @@ def get_floor_map(
 ):
     result = _call(lambda: service.floor_map(context.site_id, floor_id, at=context.now))
     floor_access = any(_allowed(context, permission) or _allowed(context, permission, ("floor", floor_id))
-                       for permission in READ_PERMISSIONS)
+                       for permission in MAP_READ_PERMISSIONS)
     if floor_access:
         return result
     visible_zones = tuple(zone for zone in result.zones if any(
-        _allowed(context, permission, ("zone", zone.zone_id)) for permission in READ_PERMISSIONS
+        _allowed(context, permission, ("zone", zone.zone_id)) for permission in MAP_READ_PERMISSIONS
     ))
     if not visible_zones:
         raise HTTPException(status_code=403, detail="không có quyền xem vùng thuộc tầng này")
     return result.__class__(
         result.site_id, result.floor_id, result.revision, result.calibrated, visible_zones,
         result.markers_available, result.markers_reason,
+    )
+
+
+@router.post("/reports/jobs", response_model=ReportRead, status_code=status.HTTP_201_CREATED)
+def create_report(
+    body: ReportCreate,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    if (body.scope_kind is None) != (body.scope_id is None):
+        raise HTTPException(status_code=422, detail="scope_kind và scope_id phải được truyền cùng nhau")
+    if body.scope_kind is None:
+        _require_any(context, REPORT_READ_PERMISSIONS)
+    else:
+        _require_resource_any(context, REPORT_READ_PERMISSIONS, (body.scope_kind, body.scope_id))
+    return _call(lambda: service.create_report(
+        context.site_id, context.user_id, from_day=body.from_day, to_day=body.to_day,
+        as_of=context.now,
+        scope=(body.scope_kind, body.scope_id) if body.scope_kind and body.scope_id else None,
+    ))
+
+
+@router.get("/reports/jobs/{report_id}", response_model=ReportRead)
+def get_report(
+    report_id: UUID,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    report = _call(lambda: service.get_report(context.site_id, report_id))
+    if report.scope_kind is None or report.scope_id is None:
+        _require_any(context, REPORT_READ_PERMISSIONS)
+    else:
+        _require_resource_any(context, REPORT_READ_PERMISSIONS, (report.scope_kind, report.scope_id))
+    return report
+
+
+@router.post(
+    "/reports/jobs/{report_id}/exports", response_model=ReportExportRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def export_report(
+    report_id: UUID,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    report = _call(lambda: service.get_report(context.site_id, report_id))
+    # A report may be read without export rights. P07 must add this dedicated permission.
+    if report.scope_kind is None or report.scope_id is None:
+        _require_any(context, ("03.export_report",))
+    else:
+        _require_resource_any(context, ("03.export_report",), (report.scope_kind, report.scope_id))
+    export = _call(lambda: service.export_report(
+        context.site_id, report_id, context.user_id, at=context.now, format="csv",
+    ))
+    return ReportExportRead(
+        id=export.id, job_id=export.job_id, format=export.format, requested_at=export.requested_at,
+        content_url=f"/api/operations/reports/exports/{export.id}/content",
+    )
+
+
+@router.get("/reports/exports/{export_id}/content")
+def get_report_export_content(
+    export_id: UUID,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    export = _call(lambda: service.get_report_export(context.site_id, export_id))
+    report = _call(lambda: service.get_report(context.site_id, export.job_id))
+    if report.scope_kind is None or report.scope_id is None:
+        _require_any(context, ("03.export_report",))
+    else:
+        _require_resource_any(context, ("03.export_report",), (report.scope_kind, report.scope_id))
+    return Response(
+        export.content, media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="report-{report.id}.csv"'},
+    )
+
+
+@router.get("/overview/multisite", response_model=CrossSiteOverviewRead)
+def get_multisite_overview(
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    session_sites = set(context.session_site_ids)
+    visible_sites = tuple(sorted((site_id for site_id in session_sites if any(
+        _allowed_at(context, site_id, permission)
+        for permission in MAP_READ_PERMISSIONS + ("03.view_summary", "03.view_report")
+    )), key=str))
+    if not visible_sites:
+        raise HTTPException(status_code=403, detail="không có cơ sở trong grant và phiên hiện tại")
+    sites = _call(lambda: service.multisite_overview(visible_sites, now=context.now))
+    metric_names = ("due", "open_alerts", "stale_sources", "low_stock", "faulty_robots")
+    complete_sites = [row for row in sites if not row.missing_sources]
+    totals = {
+        name: (sum(value for row in complete_sites if (value := getattr(row, name)) is not None)
+               if any(getattr(row, name) is not None for row in complete_sites) else None)
+        for name in metric_names
+    }
+    coverage_by_metric = {
+        name: sum(getattr(row, name) is not None for row in sites) for name in metric_names
+    }
+    return CrossSiteOverviewRead(
+        sampled_at=context.now,
+        assigned_site_count=len(visible_sites),
+        complete_site_count=len(complete_sites),
+        coverage_ratio=len(complete_sites) / len(visible_sites),
+        totals=totals,
+        coverage_by_metric=coverage_by_metric,
+        sites=[CrossSiteSiteSummaryRead(
+            site_id=row.site_id, sampled_at=row.sampled_at, due=row.due,
+            open_alerts=row.open_alerts, stale_sources=row.stale_sources, low_stock=row.low_stock,
+            faulty_robots=row.faulty_robots, missing_sources=list(row.missing_sources),
+        ) for row in sites],
     )
 

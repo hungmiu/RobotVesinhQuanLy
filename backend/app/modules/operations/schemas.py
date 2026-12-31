@@ -140,3 +140,54 @@ class FloorMapRead(BaseModel):
     markers_available: bool
     markers_reason: str | None
 
+
+class ReportCreate(BaseModel):
+    from_day: date
+    to_day: date
+    scope_kind: str | None = Field(default=None, pattern="^(floor|zone|robot)$")
+    scope_id: UUID | None = None
+
+
+class ReportRead(BaseModel):
+    id: UUID
+    site_id: UUID
+    creator_id: UUID
+    from_day: date
+    to_day: date
+    as_of: datetime
+    scope_kind: str | None
+    scope_id: UUID | None
+    actual: dict[str, int | float | None]
+    comparison: dict[str, int | float | None]
+    differences: dict[str, int | float | None]
+    units: dict[str, str]
+
+
+class ReportExportRead(BaseModel):
+    id: UUID
+    job_id: UUID
+    format: str
+    requested_at: datetime
+    content_url: str
+
+
+class CrossSiteSiteSummaryRead(BaseModel):
+    site_id: UUID
+    sampled_at: datetime
+    due: int | None
+    open_alerts: int | None
+    stale_sources: int | None
+    low_stock: int | None
+    faulty_robots: int | None
+    missing_sources: list[str]
+
+
+class CrossSiteOverviewRead(BaseModel):
+    sampled_at: datetime
+    assigned_site_count: int
+    complete_site_count: int
+    coverage_ratio: float
+    totals: dict[str, int | None]
+    coverage_by_metric: dict[str, int]
+    sites: list[CrossSiteSiteSummaryRead]
+

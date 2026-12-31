@@ -9,3 +9,8 @@
 - [P02/A1] Ai nhập và ai duyệt diện tích được chấp nhận (ví dụ GS xác nhận 80 m² khi các lượt thô 60 + 25 m² chồng lấn)? Chưa tự cộng số đo robot.
 - [P02/A5a] TTL tối đa của vị trí có cấu hình chung hay theo từng nguồn/cơ sở? Hiện đặt trần an toàn tạm thời 5 phút từ lúc nhận.
 - [P02/A4] Hãng/API robot hỗ trợ action nào và mapping từng action ra sao? Tạm thời chỉ nhận `start`, `pause`, `resume`, `stop` và yêu cầu verifier xác nhận trước khi gọi adapter.
+
+- [P03] `T10_Use_case_chi_tiet_7_phan_he_V-CLEAN_1.txt` chỉ có UC 03.01–03.05; không có UC 03.06–03.10. Phần còn lại được triển khai theo lớp thiết kế và công thức BC01–BC08 trong `T10_Thiet_ke_44UC_React_Python_PostgreSQL.txt`. Cần xác nhận đây là nguồn đặc tả đầy đủ cho các UC còn thiếu.
+- [P03/03.06, 03.09] Ma trận quyền hiện có `03.inspect`, `03.view_progress` và `03.view_report`, nhưng không có quyền riêng xem vị trí nhân viên hoặc xuất tệp. Vị trí hiện giới hạn QL/GS theo scope tầng/vùng; endpoint export yêu cầu `03.export_report` và vì vậy từ chối cho tới khi P07 thêm quyền cùng phân vai. Cần chốt quyền vị trí và quyền export cho từng vai trò, gồm KH/HD.
+- [P03/03.08] Thiết kế liệt kê tám báo cáo BC01–BC08 và công thức, nhưng chưa có service nguồn sở hữu dữ liệu để tính facts, đơn vị, phiên bản công thức và dòng truy ngược. P03 hiện yêu cầu `ReportDataProvider` trả số liệu đã đối chiếu; không tự suy ra số từ repository của phân hệ khác.
+- [P03/03.10] Ma trận quyền hiện không mô tả quyền tổng hợp liên cơ sở cho VH chỉ xem các robot được giao. P03 tạm chỉ tổng hợp cơ sở có quyền site-wide trong grant và phiên; cần quyền/resource contract để tổng hợp chính xác một tập robot qua nhiều cơ sở.

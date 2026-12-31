@@ -1,5 +1,5 @@
-from datetime import datetime, timedelta, timezone
 from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -13,12 +13,16 @@ from app.modules.operations.router import (
     OperationsAccessContext,
     get_access_context,
     get_dashboard,
+    get_multisite_overview,
     get_floor_map,
+    create_report,
+    export_report,
     get_robot_detail,
     get_operations_service,
     list_alerts,
 )
 from app.modules.operations.service import OperationsService
+from app.modules.operations.schemas import ReportCreate
 
 
 NOW = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
@@ -124,3 +128,128 @@ def test_zone_scoped_grant_gets_only_its_zone_from_floor_map():
 
     assert [zone.zone_id for zone in result.zones] == [zone_a]
     assert result.zones[0].polygon is None
+
+
+class ReportData:
+    def build_report(self, site_id, *, from_day, to_day, as_of, scope):
+        return ({"closed": 4}, {"closed": 3}, {"closed": "tickets"})
+
+
+def test_report_create_checks_resource_scope_and_export_needs_dedicated_permission():
+    base = make_context(Role.GS)
+    floor_id = uuid4()
+    grant = replace(base.grants[0], scopes=frozenset({("floor", floor_id)}))
+    context = replace(base, grants=[grant])
+    service = OperationsService(InMemoryOperationsRepository(), report_data=ReportData())
+    body = ReportCreate(
+        from_day=date(2026, 12, 1), to_day=date(2026, 12, 31), scope_kind="floor", scope_id=floor_id,
+    )
+
+    report = create_report(body, context=context, service=service)
+
+    assert report.scope_kind == "floor"
+    with pytest.raises(HTTPException) as denied:
+        export_report(report.id, context=context, service=service)
+    assert denied.value.status_code == 403
+
+
+def test_multisite_overview_is_intersection_of_session_and_server_grants():
+    from app.modules.operations.domain import FreshnessSource
+
+    base = make_context(Role.QL)
+    site_a, site_b, site_c = base.site_id, uuid4(), uuid4()
+    grant_b = Grant(
+        base.user_id, site_b, Role.QL, NOW - timedelta(days=1), None, "active", 1,
+        scopes=frozenset({("site", None)}),
+    )
+    context = replace(base, grants=[base.grants[0], grant_b],
+                      session_site_ids=frozenset({site_a, site_b, site_c}))
+
+    class Work:
+        def summarize(self, site_id, *, floor_id, day, shift_id, now):
+            if site_id == site_b:
+                raise RuntimeError("site source offline")
+            return {"due": 2}
+
+    class Inventory:
+        def count_low_stock(self, site_id): return 0
+
+    class Robots:
+        def count_faulty_robots(self, site_id, *, floor_id): return 0
+
+    repo = InMemoryOperationsRepository()
+    repo.put_fresh_source(FreshnessSource(
+        uuid4(), site_a, "feed-a", "A", 60, None, NOW - timedelta(seconds=5), NOW - timedelta(seconds=5),
+    ))
+    service = OperationsService(repo, work_summary=Work(), inventory_summary=Inventory(), robot_summary=Robots())
+
+    overview = get_multisite_overview(context=context, service=service)
+
+    by_site = {row.site_id: row for row in overview.sites}
+    assert set(by_site) == {site_a, site_b}
+    assert by_site[site_b].due is None
+    assert "orders" in by_site[site_b].missing_sources
+    assert overview.assigned_site_count == 2
+    assert overview.complete_site_count == 1
+    assert overview.coverage_ratio == 0.5
+    assert overview.totals["due"] == 2
+    assert overview.coverage_by_metric["due"] == 1
+    assert overview.coverage_by_metric["faulty_robots"] == 2
+
+
+def test_multisite_overview_does_not_add_current_site_outside_server_session():
+    base = make_context(Role.QL)
+    site_a, site_b = base.site_id, uuid4()
+    grant_b = Grant(
+        base.user_id, site_b, Role.QL, NOW - timedelta(days=1), None, "active", 1,
+        scopes=frozenset({("site", None)}),
+    )
+    context = replace(base, grants=[base.grants[0], grant_b], session_site_ids=frozenset({site_b}))
+
+    class Work:
+        def summarize(self, site_id, *, floor_id, day, shift_id, now):
+            return {"due": 0}
+
+    class Inventory:
+        def count_low_stock(self, site_id): return 0
+
+    class Robots:
+        def count_faulty_robots(self, site_id, *, floor_id): return 0
+
+    service = OperationsService(
+        InMemoryOperationsRepository(), work_summary=Work(), inventory_summary=Inventory(),
+        robot_summary=Robots(),
+    )
+
+    overview = get_multisite_overview(context=context, service=service)
+
+    assert [row.site_id for row in overview.sites] == [site_b]
+    assert overview.assigned_site_count == 1
+
+
+def test_field_reporter_sees_only_alerts_addressed_to_their_user():
+    context = make_context(Role.VH)
+    repo = InMemoryOperationsRepository()
+    service = OperationsService(repo)
+    own_rule = AlertRule(uuid4(), context.site_id, "own", "fault", "high", 30, frozenset({context.user_id}))
+    other_rule = AlertRule(uuid4(), context.site_id, "other", "fault", "high", 30, frozenset({uuid4()}))
+    repo.put_rule(own_rule)
+    repo.put_rule(other_rule)
+    service.publish_signal(
+        context.site_id, own_rule.id, event_key="vh-own", fingerprint="own", summary="assigned", at=NOW,
+    )
+    service.publish_signal(
+        context.site_id, other_rule.id, event_key="vh-other", fingerprint="other", summary="not assigned", at=NOW,
+    )
+
+    rows = list_alerts(context=context, service=service)
+
+    assert [row.fingerprint for row in rows] == ["own"]
+
+
+def test_field_reporter_cannot_read_site_dashboard():
+    context = make_context(Role.VH)
+    with pytest.raises(HTTPException) as denied:
+        get_dashboard(floor_id=None, day=None, shift_id=None,
+                      context=context, service=OperationsService(InMemoryOperationsRepository()))
+    assert denied.value.status_code == 403

@@ -159,7 +159,45 @@ class ReportComparison:
     id: UUID
     site_id: UUID
     as_of: datetime
-    metrics: dict[str, int | float]
+    metrics: dict[str, int | float | None]
+
+
+@dataclass(frozen=True)
+class ReportJob:
+    id: UUID
+    site_id: UUID
+    creator_id: UUID
+    from_day: date
+    to_day: date
+    as_of: datetime
+    scope_kind: str | None
+    scope_id: UUID | None
+    actual: dict[str, int | float | None]
+    comparison: dict[str, int | float | None]
+    differences: dict[str, int | float | None]
+    units: dict[str, str]
+
+
+@dataclass(frozen=True)
+class ReportExport:
+    id: UUID
+    job_id: UUID
+    requester_id: UUID
+    format: str
+    requested_at: datetime
+    content: str
+
+
+@dataclass(frozen=True)
+class CrossSiteSiteSummary:
+    site_id: UUID
+    sampled_at: datetime
+    due: int | None
+    open_alerts: int | None
+    stale_sources: int | None
+    low_stock: int | None
+    faulty_robots: int | None
+    missing_sources: tuple[str, ...]
 
 
 @dataclass(frozen=True)

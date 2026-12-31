@@ -7,7 +7,10 @@ from threading import RLock
 from typing import Protocol
 from uuid import UUID
 
-from .domain import Alert, AlertRule, FreshnessCheck, FreshnessSource, Incident, IncidentAction, Receipt, Signal
+from .domain import (
+    Alert, AlertRule, FreshnessCheck, FreshnessSource, Incident, IncidentAction,
+    Receipt, ReportExport, ReportJob, Signal,
+)
 
 
 class OperationsRepository(Protocol):
@@ -34,6 +37,12 @@ class OperationsRepository(Protocol):
     def put_incident(self, incident: Incident) -> None: ...
     def add_incident_action(self, action: IncidentAction) -> None: ...
     def list_incident_actions(self, site_id: UUID, incident_id: UUID) -> list[IncidentAction]: ...
+    def get_report(self, site_id: UUID, report_id: UUID) -> ReportJob | None: ...
+    def list_reports(self, site_id: UUID) -> list[ReportJob]: ...
+    def put_report(self, report: ReportJob) -> None: ...
+    def add_report_export(self, export: ReportExport) -> None: ...
+    def list_report_exports(self, report_id: UUID) -> list[ReportExport]: ...
+    def get_report_export(self, site_id: UUID, export_id: UUID) -> ReportExport | None: ...
 
 
 class InMemoryOperationsRepository:
@@ -47,6 +56,8 @@ class InMemoryOperationsRepository:
         self.receipts: dict[tuple[UUID, UUID, UUID], Receipt] = {}
         self.incidents: dict[tuple[UUID, UUID], Incident] = {}
         self.incident_actions: list[IncidentAction] = []
+        self.reports: dict[tuple[UUID, UUID], ReportJob] = {}
+        self.report_exports: list[ReportExport] = []
 
     def transaction(self) -> AbstractContextManager[None]:
         return self._lock
@@ -122,3 +133,24 @@ class InMemoryOperationsRepository:
     def list_incident_actions(self, site_id: UUID, incident_id: UUID) -> list[IncidentAction]:
         return [action for action in self.incident_actions
                 if action.site_id == site_id and action.incident_id == incident_id]
+
+    def get_report(self, site_id: UUID, report_id: UUID) -> ReportJob | None:
+        return self.reports.get((site_id, report_id))
+
+    def list_reports(self, site_id: UUID) -> list[ReportJob]:
+        return [row for (owner_site, _), row in self.reports.items() if owner_site == site_id]
+
+    def put_report(self, report: ReportJob) -> None:
+        self.reports[(report.site_id, report.id)] = report
+
+    def add_report_export(self, export: ReportExport) -> None:
+        self.report_exports.append(export)
+
+    def list_report_exports(self, report_id: UUID) -> list[ReportExport]:
+        return [row for row in self.report_exports if row.job_id == report_id]
+
+    def get_report_export(self, site_id: UUID, export_id: UUID) -> ReportExport | None:
+        row = next((item for item in self.report_exports if item.id == export_id), None)
+        if row is None or self.get_report(site_id, row.job_id) is None:
+            return None
+        return row

@@ -25,3 +25,6 @@ Nguồn: `docs/spec/T10_Thiet_ke_44UC_React_Python_PostgreSQL.txt` (chỉ có tr
 
 ## Chạy cục bộ
 `docker compose up -d db`; `cd backend && pip install -e .[dev] && pytest && uvicorn app.main:app --reload`.
+
+Danh sách 44 UC theo mô-đun: `docs/UC_LIST.md`. Vai trò: 10 vai trò cơ sở; PD và CC là tư cách ủy quyền theo giao dịch, không tính là vai trò.
+Xác thực và kiểm quyền API: thực hiện ở P07 (`modules/admin`), không nằm trong khung T0-2.

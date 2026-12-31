@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 $branch = "codex/$TaskId"
 $ErrorActionPreference = 'Continue'   # git ghi thông báo ra stderr; kiểm tra bằng $LASTEXITCODE
 git -C $CodexDir fetch origin *> $null
+if ($LASTEXITCODE -ne 0) { throw 'git fetch origin that bai: khong tao nhanh tu base cu' }
 git -C $CodexDir rev-parse --verify origin/main *> $null
 $base = if ($LASTEXITCODE -eq 0) { 'origin/main' } else { 'main' }
 git -C $CodexDir rev-parse --verify $branch *> $null

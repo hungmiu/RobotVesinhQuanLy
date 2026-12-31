@@ -5,7 +5,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | ID | Việc | Chủ | Trạng thái |
 |---|---|---|---|
 | T0-1 | Đọc spec, viết `docs/ARCHITECTURE.md` + quyết định stack, danh sách UC theo phân hệ | claude | review |
-| T0-2 | Khung backend FastAPI (core, auth, DB session, health) + pytest + Docker Compose Postgres | claude | review |
+| T0-2 | Khung backend FastAPI (core, DB session, health). Auth/kiểm quyền API chuyển sang P07 + pytest + Docker Compose Postgres | claude | review |
 | T0-3 | Khung frontend Vite React TS, điều hướng theo phân hệ, auth shell | codex | todo |
 | T0-4 | Migration 96 bảng theo từ điển dữ liệu (chia theo schema org/iam/clean/fleet/…) | claude | todo |
 

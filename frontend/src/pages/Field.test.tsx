@@ -25,15 +25,24 @@ const mockStorage = {
   clear() { this.values.clear(); },
 };
 
-function mockApi() {
+function mockApi(options: {
+  packageValue?: typeof packageBody;
+  errors?: Record<string, { status: number; code: string; message: string }>;
+} = {}) {
   const calls: { url: string; init?: RequestInit }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, init });
-    let body: unknown = packageBody;
+    const failure = Object.entries(options.errors ?? {}).find(([suffix]) => url.endsWith(suffix))?.[1];
+    if (failure) {
+      const body = JSON.stringify({ code: failure.code, message: failure.message });
+      return { ok: false, status: failure.status, json: async () => JSON.parse(body), text: async () => body } as Response;
+    }
+    const currentPackage = options.packageValue ?? packageBody;
+    let body: unknown = currentPackage;
     if (url.endsWith("/response")) {
       const request = JSON.parse(String(init?.body));
-      body = { ...packageBody.assignments[0], state: request.decision, ver: 4, response_note: request.reason };
+      body = { ...currentPackage.assignments[0], state: request.decision, ver: 4, response_note: request.reason };
     }
     return { ok: true, json: async () => body, text: async () => "" } as Response;
   }));
@@ -64,4 +73,47 @@ test("route /field loads the worker's downloaded assignment and can accept it", 
 
   expect(await screen.findByLabelText("Mã QR khu vực")).toBeInTheDocument();
   await waitFor(() => expect(calls.some((call) => call.url.endsWith("/assignments/assignment-a/response"))).toBe(true));
+});
+
+test("a business QR 403 keeps all offline drafts and their photo payloads", async () => {
+  const acceptedPackage = {
+    ...packageBody,
+    assignments: [{ ...packageBody.assignments[0], state: "accepted" }],
+  };
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage(acceptedPackage);
+  for (let index = 0; index < 5; index += 1) {
+    queue.enqueue({
+      op_id: `draft-${index}`, assignment_id: "assignment-a", base_ver: 3, kind: "evidence",
+      payload: { content_base64: "private-photo" }, happened_at: "2026-12-31T09:00:00Z",
+    });
+  }
+  mockApi({ packageValue: acceptedPackage, errors: {
+    "/checkins": { status: 403, code: "qr_wrong_zone", message: "QR thuộc vùng khác." },
+  } });
+  renderField();
+
+  await userEvent.type(await screen.findByLabelText("Mã QR khu vực"), "QR-WRONG");
+  await userEvent.click(screen.getByRole("button", { name: "Xác nhận khu vực" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("QR thuộc vùng khác");
+  expect(new FieldOfflineQueue(mockStorage).getSnapshot().operations).toHaveLength(5);
+  expect(JSON.parse(mockStorage.getItem("vclean.field.offline.queue.v1") ?? "{}").operations[0].payload)
+    .toEqual({ content_base64: "private-photo" });
+});
+
+test("an access_revoked response clears the local offline queue", async () => {
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage(packageBody);
+  queue.enqueue({
+    op_id: "private-draft", assignment_id: "assignment-a", base_ver: 3, kind: "evidence",
+    payload: { content_base64: "private-photo" }, happened_at: "2026-12-31T09:00:00Z",
+  });
+  mockApi({ errors: {
+    "/offline/package": { status: 403, code: "access_revoked", message: "Quyền đã bị thu hồi." },
+  } });
+  renderField();
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("đã được xóa");
+  expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
 });

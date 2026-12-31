@@ -28,7 +28,9 @@ class FieldNotFoundError(LookupError):
 
 
 class FieldForbiddenError(PermissionError):
-    pass
+    def __init__(self, message: str, *, code: str = "access_revoked") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class FieldConflictError(ValueError):
@@ -176,14 +178,14 @@ class FieldService:
             raise FieldDependencyUnavailable("verified device is not available in access context")
         checkpoint = self.repository.get_checkpoint_by_code(context.site_id, checkpoint_code)
         if checkpoint is None:
-            raise FieldForbiddenError("QR không thuộc cơ sở của phần việc")
+            raise FieldForbiddenError("QR không thuộc cơ sở của phần việc", code="qr_not_found")
         if checkpoint.zone_id != assignment.zone_id:
-            raise FieldForbiddenError("QR thuộc vùng ngoài phần việc được giao")
+            raise FieldForbiddenError("QR thuộc vùng ngoài phần việc được giao", code="qr_wrong_zone")
         at = happened_at or context.now
         if at.utcoffset() is None or checkpoint.valid_from.utcoffset() is None or checkpoint.valid_to.utcoffset() is None:
             raise ValueError("thời điểm xác nhận phải có múi giờ")
         if checkpoint.state != "active" or not checkpoint.valid_from <= at < checkpoint.valid_to:
-            raise FieldForbiddenError("mã QR không còn hiệu lực")
+            raise FieldForbiddenError("mã QR không còn hiệu lực", code="qr_expired")
         checkin = FieldCheckin(
             id=uuid4(), site_id=context.site_id, assignment_id=assignment.id,
             checkpoint_id=checkpoint.id, actor_user_id=context.user_id, device_id=context.device_id,
@@ -325,6 +327,7 @@ class FieldService:
                     old_receipt.result.get("current_ver") if isinstance(old_receipt.result.get("current_ver"), int) else None,
                     old_receipt.result.get("result") if isinstance(old_receipt.result.get("result"), dict) else None,
                     replayed=True,
+                    code=old_receipt.result.get("code") if isinstance(old_receipt.result.get("code"), str) else None,
                 )
             return self._apply_sync_operation(context, client_id, operation, body_hash, receipt_key)
 
@@ -413,7 +416,7 @@ class FieldService:
             raise
         except FieldForbiddenError as exc:
             return self._save_sync_result(
-                context, client_id, operation, body_hash, receipt_key, "rejected", reason=str(exc),
+                context, client_id, operation, body_hash, receipt_key, "rejected", reason=str(exc), code=exc.code,
             )
         except FieldNotFoundError as exc:
             return self._save_sync_result(
@@ -434,15 +437,15 @@ class FieldService:
         self, context: FieldAccessContext, client_id: UUID, operation: OfflineOperation,
         body_hash: str, receipt_key: tuple[UUID, UUID, UUID, UUID], state: str, *,
         reason: str | None = None, current_ver: int | None = None,
-        result: dict[str, object] | None = None,
+        result: dict[str, object] | None = None, code: str | None = None,
     ) -> SyncResult:
-        response = SyncResult(operation.op_id, state, reason, current_ver, result, replayed=False)
+        response = SyncResult(operation.op_id, state, reason, current_ver, result, replayed=False, code=code)
         receipt = SyncReceipt(
             site_id=context.site_id, actor_id=context.user_id, client_id=client_id, op_id=operation.op_id,
             assignment_id=operation.assignment_id, base_ver=operation.base_ver, kind=operation.kind,
             body_hash=body_hash, happened_at=operation.happened_at, received_at=context.now,
             state=state,
-            result={"reason": reason, "current_ver": current_ver, "result": result},
+            result={"reason": reason, "current_ver": current_ver, "result": result, "code": code},
         )
         self.repository.put_sync_receipt(receipt_key, receipt)
         return response

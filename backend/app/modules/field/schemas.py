@@ -105,6 +105,7 @@ class SyncResultRead(BaseModel):
     current_ver: int | None
     result: dict[str, object] | None
     replayed: bool
+    code: str | None = None
 
 
 class OfflineSyncRead(BaseModel):

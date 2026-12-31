@@ -140,6 +140,7 @@ class SyncResult:
     current_ver: int | None = None
     result: dict[str, object] | None = None
     replayed: bool = False
+    code: str | None = None
 
 
 @dataclass(frozen=True)

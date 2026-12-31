@@ -154,6 +154,26 @@ def test_checkin_requires_accepted_assignment_matching_qr_site_and_zone(field_fi
     assert checkin.at == NOW
 
 
+def test_checkin_distinguishes_wrong_zone_qr_from_revoked_access(field_fixture):
+    f = field_fixture
+    context = make_context(f["actor"], f["site"], f["zone"], device_id=uuid4())
+    assigned = FieldAssignment(**{**f["assignment"].__dict__, "state": "accepted"})
+    f["work"].assignments[(f["site"], assigned.id)] = assigned
+    f["repo"].put_checkpoint(Checkpoint(
+        id=uuid4(), site_id=f["site"], zone_id=f["other_zone"], code="QR-WRONG",
+        valid_from=NOW - timedelta(days=1), valid_to=NOW + timedelta(days=1), state="active",
+    ))
+
+    with pytest.raises(FieldForbiddenError) as wrong_zone:
+        f["service"].check_in(context, assigned.id, checkpoint_code="QR-WRONG")
+    revoked_context = make_context(f["actor"], f["site"], f["other_zone"], device_id=context.device_id)
+    with pytest.raises(FieldForbiddenError) as revoked:
+        f["service"].check_in(revoked_context, assigned.id, checkpoint_code="QR-WRONG")
+
+    assert wrong_zone.value.code == "qr_wrong_zone"
+    assert revoked.value.code == "access_revoked"
+
+
 def test_checkin_fails_closed_without_verified_device_in_access_context(field_fixture):
     f = field_fixture
     assigned = FieldAssignment(**{**f["assignment"].__dict__, "state": "accepted"})

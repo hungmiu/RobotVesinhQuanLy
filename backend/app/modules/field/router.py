@@ -65,7 +65,16 @@ def get_access_context(request: Request) -> FieldAccessContext:
     )
     if provider is None:
         raise HTTPException(status_code=503, detail="field auth context is not configured")
-    return provider(request)
+    try:
+        return provider(request)
+    except HTTPException as exc:
+        if exc.status_code not in {401, 403}:
+            raise
+        message = exc.detail if isinstance(exc.detail, str) else "field access is no longer active"
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": "access_revoked", "message": message},
+        ) from exc
 
 
 def get_field_service(request: Request) -> FieldService:
@@ -181,9 +190,11 @@ def sync_offline_operations(
         except HTTPException as exc:
             if exc.status_code == 503:
                 raise
+            message = exc.detail.get("message") if isinstance(exc.detail, dict) else str(exc.detail)
             results.append(SyncResultRead(
-                op_id=item.op_id, state="rejected", reason=str(exc.detail), current_ver=None,
-                result=None, replayed=False,
+                op_id=item.op_id, state="rejected", reason=message if isinstance(message, str) else None,
+                current_ver=None, result=None, replayed=False,
+                code="access_revoked" if exc.status_code in {401, 403} else None,
             ))
             continue
         operation = OfflineOperation(

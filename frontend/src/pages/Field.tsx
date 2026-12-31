@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 
-import { ApiError, api } from "../api";
+import { ApiError, apiErrorFromResponse, api } from "../api";
 import { useAuth } from "../auth";
 import { FieldOfflineQueue, type FieldAssignment, type OfflineOperation, type OfflinePackage, type QueueSnapshot } from "../lib/fieldOfflineQueue";
 
@@ -185,7 +185,7 @@ export default function Field() {
           headers: { "Content-Type": file.type, "Idempotency-Key": idempotencyKey },
           body: file,
         });
-        if (!response.ok) throw new ApiError(response.status, (await response.text()) || `HTTP ${response.status}`);
+        if (!response.ok) throw apiErrorFromResponse(response.status, await response.text());
         const stored = await response.json() as Evidence;
         setMessage(`Đã gửi ảnh ${stored.digest.slice(0, 12)} · ${stored.size_bytes} byte.`);
       } else {

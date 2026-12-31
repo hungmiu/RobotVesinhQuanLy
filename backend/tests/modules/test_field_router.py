@@ -36,6 +36,20 @@ def test_access_context_comes_from_server_provider_not_client_headers():
     assert get_access_context(request) is trusted
 
 
+def test_auth_provider_forbidden_error_has_access_revoked_code():
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        field_access_context_provider=lambda _request: (_ for _ in ()).throw(
+            HTTPException(status_code=403, detail="grant expired"),
+        ),
+    )))
+
+    with pytest.raises(HTTPException) as error:
+        get_access_context(request)
+
+    assert error.value.status_code == 403
+    assert error.value.detail["code"] == "access_revoked"
+
+
 def test_forbidden_http_error_exposes_machine_readable_code():
     with pytest.raises(HTTPException) as error:
         _call(lambda: (_ for _ in ()).throw(FieldForbiddenError("QR sai vùng", code="qr_wrong_zone")))
@@ -89,4 +103,31 @@ def test_offline_sync_defers_one_provider_failure_and_keeps_other_results():
 
     assert [result.state for result in response.results] == ["accepted", "deferred", "accepted"]
     assert response.results[1].code == "dependency_unavailable"
+
+
+def test_auth_expiry_during_sync_batch_marks_later_operation_access_revoked():
+    contexts = iter([object(), HTTPException(status_code=401, detail="expired")])
+
+    def provide(_request):
+        value = next(contexts)
+        if isinstance(value, HTTPException):
+            raise value
+        return value
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(field_access_context_provider=provide)))
+    body = OfflineSyncCreate(client_id=uuid4(), operations=[
+        OfflineOperationCreate(
+            op_id=uuid4(), assignment_id=uuid4(), base_ver=1, kind="checkin",
+            happened_at=datetime(2026, 12, 31, 9, tzinfo=timezone.utc),
+        ) for _ in range(2)
+    ])
+
+    class Service:
+        def sync_operation(self, _context, *, client_id, operation):
+            return SyncResult(operation.op_id, "accepted")
+
+    response = sync_offline_operations(body, request, Service())
+
+    assert [result.state for result in response.results] == ["accepted", "rejected"]
+    assert response.results[1].code == "access_revoked"
 

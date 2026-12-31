@@ -82,3 +82,14 @@ def test_client_cannot_inject_role_by_header():
 def test_unconfigured_app_fails_closed():
     r = TestClient(create_app()).get("/api/inventory/balances")
     assert r.status_code == 503
+
+
+def test_forged_role_headers_do_not_change_identity_with_valid_token():
+    client, _ = build()
+    h = {"Authorization": "Bearer tok", "X-Site-Id": str(SITE_A), "X-Role": "QT", "X-User": str(uuid4())}
+    r = client.get("/api/inventory/balances", headers=h)
+    assert r.status_code == 200  # vẫn là phiên của USER (TK); header giả bị bỏ qua
+    # TK không có 06.catalog: nếu header X-Role=QT có tác dụng thì tạo vật tư sẽ lọt, ở đây phải bị từ chối
+    r2 = client.post("/api/inventory/materials", headers=h,
+                     json={"code": "X", "name": "X", "base_unit": "L"})
+    assert r2.status_code == 403

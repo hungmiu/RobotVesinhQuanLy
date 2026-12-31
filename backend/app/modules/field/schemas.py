@@ -39,3 +39,39 @@ class CheckinRead(BaseModel):
     at: datetime
     ver: int
 
+
+class EvidenceRead(BaseModel):
+    id: UUID
+    assignment_id: UUID
+    zone_id: UUID
+    file_id: UUID
+    kind: str
+    captured_at: datetime
+    uploaded_by_id: UUID
+    digest: str
+    size_bytes: int
+    mime: str
+    idempotency_key: UUID
+    state: str
+    ver: int
+
+
+class InspectionCreate(BaseModel):
+    verdict: Literal["passed", "failed"]
+    checklist: dict[str, object]
+
+
+class InspectionRead(BaseModel):
+    id: UUID
+    order_id: UUID
+    attempt: int
+    inspector_id: UUID
+    verdict: str
+    checklist: dict[str, object]
+    at: datetime
+
+
+class InspectionOutcomeRead(BaseModel):
+    inspection: InspectionRead
+    first_inspection: InspectionRead
+

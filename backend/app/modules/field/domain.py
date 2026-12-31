@@ -75,6 +75,7 @@ class FieldEvidence:
     digest: str
     size_bytes: int
     mime: str
+    idempotency_key: UUID
     state: str = "ready"
     ver: int = 1
 
@@ -89,6 +90,20 @@ class FieldInspection:
     verdict: str
     checklist: dict[str, object]
     at: datetime
+
+
+@dataclass(frozen=True)
+class InspectionOutcome:
+    inspection: FieldInspection
+    first_inspection: FieldInspection
+
+
+@dataclass(frozen=True)
+class StoredFile:
+    id: UUID
+    mime: str
+    size_bytes: int
+    digest: str
 
 
 @dataclass(frozen=True)

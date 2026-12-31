@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 from datetime import datetime
 from typing import Protocol
 from uuid import UUID, uuid4
 
 from app.modules.admin.domain import SITE_WIDE, is_allowed
 
-from .domain import Checkpoint, FieldAccessContext, FieldAssignment, FieldCheckin
+from .domain import (
+    FieldAccessContext, FieldAssignment, FieldCheckin, FieldEvidence, FieldInspection,
+    InspectionOutcome, StoredFile,
+)
 from .repository import FieldRepository
 
 
@@ -41,12 +45,35 @@ class WorkProvider(Protocol):
         self, site_id: UUID, assignment_id: UUID, *, actor_id: UUID, decision: str,
         reason: str | None, expected_ver: int, at: datetime,
     ) -> FieldAssignment: ...
+    def was_performer(self, site_id: UUID, order_id: UUID, user_id: UUID) -> bool: ...
+    def record_inspection(
+        self, site_id: UUID, assignment_id: UUID, *, inspector_id: UUID, verdict: str,
+        checklist: dict[str, object], at: datetime,
+    ) -> FieldInspection: ...
+    def list_inspections(self, site_id: UUID, order_id: UUID) -> list[FieldInspection]: ...
+    def is_ready_for_inspection(self, site_id: UUID, order_id: UUID) -> bool: ...
+
+
+class FileStore(Protocol):
+    """Internal file service. It accepts bytes and never reads a client path or URL."""
+
+    def put_file(
+        self, site_id: UUID, org_id: UUID, *, purpose: str, content: bytes, mime: str,
+        digest: str, size_bytes: int, idempotency_key: UUID,
+    ) -> StoredFile: ...
 
 
 class FieldService:
-    def __init__(self, repository: FieldRepository, *, work: WorkProvider | None = None) -> None:
+    def __init__(
+        self, repository: FieldRepository, *, work: WorkProvider | None = None,
+        file_store: FileStore | None = None, max_image_bytes: int = 10_000_000,
+    ) -> None:
+        if max_image_bytes <= 0:
+            raise ValueError("giới hạn ảnh phải lớn hơn 0")
         self.repository = repository
         self.work = work
+        self.file_store = file_store
+        self.max_image_bytes = max_image_bytes
 
     def _require_session_site(self, context: FieldAccessContext) -> None:
         if context.site_id not in context.session_site_ids:
@@ -162,4 +189,104 @@ class FieldService:
         with self.repository.transaction():
             self.repository.put_checkin(checkin)
         return checkin
+
+    def submit_evidence(
+        self, context: FieldAccessContext, assignment_id: UUID, *, content: bytes,
+        content_type: str, kind: str, captured_at: datetime, idempotency_key: UUID,
+    ) -> FieldEvidence:
+        self._require_session_site(context)
+        if not self._has_site_or_zone_grant(context, WORKER_PERMISSION):
+            raise FieldForbiddenError("không có quyền gửi bằng chứng hiện trường")
+        assignment = self._get_assignment(context, assignment_id)
+        self._require_resource(context, WORKER_PERMISSION, assignment.zone_id)
+        if not self._is_worker(assignment, context.user_id):
+            raise FieldForbiddenError("bằng chứng phải thuộc phần việc của người gửi hoặc tổ")
+        if assignment.state not in {"accepted", "active"}:
+            raise FieldConflictError("cần nhận phần việc trước khi gửi bằng chứng")
+        if self.file_store is None:
+            raise FieldDependencyUnavailable("internal file store is not configured")
+        if context.org_id is None:
+            raise FieldDependencyUnavailable("organization context is not configured for file storage")
+        if not content or len(content) > self.max_image_bytes:
+            raise ValueError("dung lượng ảnh rỗng hoặc vượt giới hạn")
+        if captured_at.utcoffset() is None:
+            raise ValueError("thời điểm chụp phải có múi giờ")
+        if not kind.strip() or len(kind) > 64:
+            raise ValueError("loại bằng chứng không hợp lệ")
+        mime = _sniff_image_mime(content)
+        claimed_mime = content_type.split(";", 1)[0].strip().lower()
+        if mime is None or claimed_mime != mime:
+            raise ValueError("chỉ nhận ảnh JPEG, PNG hoặc WebP khớp nội dung")
+        digest = sha256(content).hexdigest()
+        with self.repository.transaction():
+            existing = self.repository.find_evidence_idempotent(
+                context.site_id, context.user_id, idempotency_key,
+            )
+            if existing is not None:
+                if (existing.assignment_id, existing.kind, existing.digest, existing.captured_at) != (
+                    assignment_id, kind, digest, captured_at,
+                ):
+                    raise FieldConflictError("khóa idempotency đã được dùng cho nội dung khác")
+                return existing
+            try:
+                stored = self.file_store.put_file(
+                    context.site_id, context.org_id, purpose="mobile_evidence", content=content,
+                    mime=mime, digest=digest, size_bytes=len(content), idempotency_key=idempotency_key,
+                )
+            except FieldDependencyUnavailable:
+                raise
+            except Exception as exc:
+                raise FieldDependencyUnavailable("internal file store could not persist evidence") from exc
+            if (stored.mime, stored.size_bytes, stored.digest) != (mime, len(content), digest):
+                raise FieldDependencyUnavailable("internal file store returned mismatched file metadata")
+            evidence = FieldEvidence(
+                id=uuid4(), site_id=context.site_id, assignment_id=assignment.id, zone_id=assignment.zone_id,
+                file_id=stored.id, kind=kind, captured_at=captured_at, uploaded_by_id=context.user_id,
+                digest=digest, size_bytes=len(content), mime=mime, idempotency_key=idempotency_key,
+            )
+            self.repository.put_evidence(evidence)
+        return evidence
+
+    def inspect_assignment(
+        self, context: FieldAccessContext, assignment_id: UUID, *, verdict: str,
+        checklist: dict[str, object],
+    ) -> InspectionOutcome:
+        if verdict not in {"passed", "failed"}:
+            raise ValueError("kết quả kiểm tra không hợp lệ")
+        if not checklist:
+            raise ValueError("cần có tiêu chí kiểm tra")
+        self._require_session_site(context)
+        if not self._has_site_or_zone_grant(context, INSPECT_PERMISSION):
+            raise FieldForbiddenError("không có quyền kiểm tra tại chỗ")
+        provider = self._work_provider()
+        assignment = self._get_assignment(context, assignment_id)
+        self._require_resource(context, INSPECT_PERMISSION, assignment.zone_id)
+        if (
+            not hasattr(provider, "was_performer") or not hasattr(provider, "record_inspection")
+            or not hasattr(provider, "list_inspections") or not hasattr(provider, "is_ready_for_inspection")
+        ):
+            raise FieldDependencyUnavailable("cleaning inspection provider is not configured")
+        if provider.was_performer(context.site_id, assignment.order_id, context.user_id):
+            raise FieldForbiddenError("người đã thực hiện phần việc không được tự kiểm tra")
+        if not provider.is_ready_for_inspection(context.site_id, assignment.order_id):
+            raise FieldConflictError("bằng chứng bắt buộc chưa đồng bộ đầy đủ để kiểm tra")
+        current = provider.record_inspection(
+            context.site_id, assignment.id, inspector_id=context.user_id, verdict=verdict,
+            checklist=checklist, at=context.now,
+        )
+        history = provider.list_inspections(context.site_id, assignment.order_id)
+        if not history or current not in history or current.inspector_id != context.user_id:
+            raise FieldDependencyUnavailable("cleaning inspection service returned incomplete history")
+        first = min(history, key=lambda row: row.attempt)
+        return InspectionOutcome(inspection=current, first_inspection=first)
+
+
+def _sniff_image_mime(content: bytes) -> str | None:
+    if content.startswith(b"\xff\xd8\xff") and content.endswith(b"\xff\xd9"):
+        return "image/jpeg"
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 

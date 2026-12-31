@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Callable
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
 from .domain import FieldAccessContext
-from .schemas import AssignmentRead, AssignmentResponse, CheckinCreate, CheckinRead
+from .schemas import (
+    AssignmentRead, AssignmentResponse, CheckinCreate, CheckinRead, EvidenceRead, InspectionCreate,
+    InspectionOutcomeRead,
+)
 from .service import (
     FieldConflictError, FieldDependencyUnavailable, FieldForbiddenError, FieldNotFoundError, FieldService,
 )
@@ -77,5 +81,42 @@ def check_in(
 ):
     return _call(lambda: service.check_in(
         context, assignment_id, checkpoint_code=body.checkpoint_code, happened_at=body.happened_at,
+    ))
+
+
+@router.post("/assignments/{assignment_id}/evidence", response_model=EvidenceRead, status_code=201)
+async def submit_evidence(
+    assignment_id: UUID,
+    request: Request,
+    kind: str = Query(min_length=1, max_length=64),
+    captured_at: datetime = Query(),
+    idempotency_key: UUID = Header(alias="Idempotency-Key"),
+    context: FieldAccessContext = Depends(get_access_context),
+    service: FieldService = Depends(get_field_service),
+):
+    content_length = request.headers.get("content-length")
+    if content_length is not None and content_length.isdecimal() and int(content_length) > service.max_image_bytes:
+        raise HTTPException(status_code=413, detail="dung lượng ảnh vượt giới hạn")
+    content = bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content) > service.max_image_bytes:
+            raise HTTPException(status_code=413, detail="dung lượng ảnh vượt giới hạn")
+    content_type = request.headers.get("content-type", "")
+    return _call(lambda: service.submit_evidence(
+        context, assignment_id, content=bytes(content), content_type=content_type, kind=kind,
+        captured_at=captured_at, idempotency_key=idempotency_key,
+    ))
+
+
+@router.post("/assignments/{assignment_id}/inspection", response_model=InspectionOutcomeRead)
+def inspect_assignment(
+    assignment_id: UUID,
+    body: InspectionCreate,
+    context: FieldAccessContext = Depends(get_access_context),
+    service: FieldService = Depends(get_field_service),
+):
+    return _call(lambda: service.inspect_assignment(
+        context, assignment_id, verdict=body.verdict, checklist=body.checklist,
     ))
 

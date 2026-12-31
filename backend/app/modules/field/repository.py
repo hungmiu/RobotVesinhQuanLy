@@ -17,6 +17,7 @@ class FieldRepository(Protocol):
     def put_checkin(self, checkin: FieldCheckin) -> None: ...
     def list_checkins(self, site_id: UUID, assignment_id: UUID) -> list[FieldCheckin]: ...
     def put_evidence(self, evidence: FieldEvidence) -> None: ...
+    def find_evidence_idempotent(self, site_id: UUID, actor_id: UUID, key: UUID) -> FieldEvidence | None: ...
     def list_evidence(self, site_id: UUID, assignment_id: UUID) -> list[FieldEvidence]: ...
     def put_inspection(self, inspection: FieldInspection) -> None: ...
     def list_inspections(self, site_id: UUID, order_id: UUID) -> list[FieldInspection]: ...
@@ -34,6 +35,7 @@ class InMemoryFieldRepository:
         self.checkpoints: dict[tuple[UUID, UUID], Checkpoint] = {}
         self.checkins: dict[tuple[UUID, UUID], FieldCheckin] = {}
         self.evidence: dict[tuple[UUID, UUID], FieldEvidence] = {}
+        self.evidence_idempotency: dict[tuple[UUID, UUID, UUID], FieldEvidence] = {}
         self.inspections: dict[tuple[UUID, UUID], FieldInspection] = {}
         self.sync_receipts: dict[tuple[UUID, UUID, UUID, UUID], SyncReceipt] = {}
         self.assignment_happened_at: dict[tuple[UUID, UUID], object] = {}
@@ -57,6 +59,10 @@ class InMemoryFieldRepository:
 
     def put_evidence(self, evidence: FieldEvidence) -> None:
         self.evidence[(evidence.site_id, evidence.id)] = evidence
+        self.evidence_idempotency[(evidence.site_id, evidence.uploaded_by_id, evidence.idempotency_key)] = evidence
+
+    def find_evidence_idempotent(self, site_id: UUID, actor_id: UUID, key: UUID) -> FieldEvidence | None:
+        return self.evidence_idempotency.get((site_id, actor_id, key))
 
     def list_evidence(self, site_id: UUID, assignment_id: UUID) -> list[FieldEvidence]:
         return [row for (owner_site, _), row in self.evidence.items()

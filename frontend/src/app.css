@@ -1,9 +1,9 @@
-* {
+.field-page,
+.field-page * {
   box-sizing: border-box;
 }
 
-body {
-  margin: 0;
+.field-page {
   color: #17211d;
   background: #f6f8f6;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;

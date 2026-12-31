@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
@@ -12,6 +13,9 @@ class InventoryRepository(Protocol):
     def list_balances(self, site_id: UUID, warehouse_id: UUID | None = None) -> list[Balance]: ...
     def get_balance(self, site_id: UUID, warehouse_id: UUID, lot_id: UUID) -> Balance | None: ...
     def put_balance(self, balance: Balance) -> None: ...
+    def get_minimum(self, site_id: UUID, warehouse_id: UUID, material_id: UUID) -> Decimal | None: ...
+    def list_minimums(self, site_id: UUID, warehouse_id: UUID | None = None) -> list[tuple[UUID, UUID, Decimal]]: ...
+    def put_minimum(self, site_id: UUID, warehouse_id: UUID, material_id: UUID, minimum: Decimal) -> None: ...
 
     def get_warehouse(self, warehouse_id: UUID) -> Warehouse | None: ...
     def list_warehouses(self, site_id: UUID) -> list[Warehouse]: ...
@@ -45,6 +49,7 @@ class InMemoryInventoryRepository:
 
     def __init__(self) -> None:
         self.balances: dict[tuple[UUID, UUID, UUID], Balance] = {}
+        self.minimums: dict[tuple[UUID, UUID, UUID], Decimal] = {}
         self.warehouses: dict[UUID, Warehouse] = {}
         self.materials: dict[UUID, Material] = {}
         self.lots: dict[UUID, Lot] = {}
@@ -64,6 +69,19 @@ class InMemoryInventoryRepository:
 
     def put_balance(self, balance: Balance) -> None:
         self.balances[(balance.site_id, balance.warehouse_id, balance.lot_id)] = balance
+
+    def get_minimum(self, site_id: UUID, warehouse_id: UUID, material_id: UUID) -> Decimal | None:
+        return self.minimums.get((site_id, warehouse_id, material_id))
+
+    def list_minimums(self, site_id: UUID, warehouse_id: UUID | None = None) -> list[tuple[UUID, UUID, Decimal]]:
+        return [
+            (owner_warehouse, material_id, minimum)
+            for (owner_site, owner_warehouse, material_id), minimum in self.minimums.items()
+            if owner_site == site_id and (warehouse_id is None or owner_warehouse == warehouse_id)
+        ]
+
+    def put_minimum(self, site_id: UUID, warehouse_id: UUID, material_id: UUID, minimum: Decimal) -> None:
+        self.minimums[(site_id, warehouse_id, material_id)] = minimum
 
     def get_warehouse(self, warehouse_id: UUID) -> Warehouse | None:
         return self.warehouses.get(warehouse_id)

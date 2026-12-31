@@ -203,8 +203,8 @@ def test_stale_count_can_be_rejected_but_never_approved(inventory):
     )
     service.post_document(site, receipt.id, today=date(2026, 1, 1))
 
-    with pytest.raises(ValueError, match="số dư đã đổi"):
-        service.decide_count(site_id=site, count_id=count.id, reviewer_id=uuid4(), approve=True)
+    stale = service.decide_count(site_id=site, count_id=count.id, reviewer_id=uuid4(), approve=True)
+    assert stale.state.value == "stale"
     assert repo.get_count(site, count.id).state.value == "stale"
     with pytest.raises(ValueError, match="cần đối chiếu lại"):
         service.decide_count(site_id=site, count_id=count.id, reviewer_id=uuid4(), approve=True)
@@ -215,11 +215,46 @@ def test_stale_count_can_be_rejected_but_never_approved(inventory):
     assert rejected.state.value == "rejected"
 
 
+def test_expired_lot_stock_does_not_hide_grouped_low_stock_alert(inventory):
+    repo, service, site, _, warehouse, _, material, lot = inventory
+    valid_second = Lot(uuid4(), material.id, "LOT-VALID", date(2026, 2, 1))
+    expired = Lot(uuid4(), material.id, "LOT-EXPIRED", date(2020, 1, 1))
+    unused = Lot(uuid4(), material.id, "LOT-UNUSED", None)
+    for new_lot in (valid_second, expired, unused):
+        repo.put_lot(new_lot)
+    repo.put_balance(Balance(site, warehouse.id, valid_second.id, Decimal("10"), version=4))
+    repo.put_balance(Balance(site, warehouse.id, expired.id, Decimal("50"), version=8))
+    balances_before = dict(repo.balances)
+
+    minimum = service.set_minimum(
+        site_id=site, warehouse_id=warehouse.id, material_id=material.id,
+        minimum=Decimal("30"), today=date(2026, 1, 1),
+    )
+
+    alerts = service.list_low_stock_alerts(site, today=date(2026, 1, 1))
+    assert minimum.available == Decimal("20")
+    assert minimum.lot_count == 2
+    assert minimum.low_stock is True
+    assert len(alerts) == 1
+    assert alerts[0].available == Decimal("20")
+    assert alerts[0].lot_count == 2
+    assert repo.get_minimum(site, warehouse.id, material.id) == Decimal("30")
+    assert repo.balances == balances_before
+    assert len(repo.balances) == 3
+    assert repo.get_balance(site, warehouse.id, lot.id).on_hand == Decimal("10")
+    assert repo.get_balance(site, warehouse.id, lot.id).version == 1
+    assert repo.get_balance(site, warehouse.id, valid_second.id).on_hand == Decimal("10")
+    assert repo.get_balance(site, warehouse.id, valid_second.id).version == 4
+    assert repo.get_balance(site, warehouse.id, expired.id).on_hand == Decimal("50")
+    assert repo.get_balance(site, warehouse.id, expired.id).version == 8
+
+
 def test_minimum_stock_is_set_by_warehouse_and_material_and_alerts_group_lots(inventory):
     repo, service, site, _, warehouse, _, material, lot = inventory
     second_lot = Lot(uuid4(), material.id, "LOT-B", None)
     repo.put_lot(second_lot)
     repo.put_balance(Balance(site, warehouse.id, second_lot.id, Decimal("2")))
+    balances_before = dict(repo.balances)
 
     service.set_minimum(site_id=site, warehouse_id=warehouse.id, material_id=material.id,
                         minimum=Decimal("15"))
@@ -227,13 +262,17 @@ def test_minimum_stock_is_set_by_warehouse_and_material_and_alerts_group_lots(in
     first_balance = repo.get_balance(site, warehouse.id, lot.id)
     second_balance = repo.get_balance(site, warehouse.id, second_lot.id)
     alerts = service.list_low_stock_alerts(site)
-    assert first_balance.minimum == second_balance.minimum == Decimal("15")
+    assert repo.get_minimum(site, warehouse.id, material.id) == Decimal("15")
+    assert repo.balances == balances_before
+    assert first_balance.minimum == Decimal("3")
+    assert second_balance.minimum == Decimal("0")
     assert len(alerts) == 1
     assert alerts[0].warehouse_id == warehouse.id
     assert alerts[0].material_id == material.id
     assert alerts[0].available == Decimal("12")
     assert alerts[0].lot_count == 2
-    assert all(row.low_stock for row in service.list_balances(site, warehouse.id))
+    positions = service.list_balances(site, warehouse.id)
+    assert all(row.low_stock and row.balance.minimum == Decimal("15") for row in positions)
 
 
 def test_count_approval_is_independent_and_replenishment_is_not_stock(inventory):

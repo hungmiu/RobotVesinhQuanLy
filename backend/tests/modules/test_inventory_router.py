@@ -239,7 +239,7 @@ def test_partial_transfer_receipt_and_return_and_consumption_routes():
     assert returned.state == "posted"
 
 
-def test_consumption_reporter_must_be_issue_recipient_or_explicit_supervisor():
+def test_consumption_reporter_must_be_issue_recipient_or_assigned_team_or_robot():
     owner_context, service, warehouse, _ = configured_access(Role.VH, frozenset({"06.report_usage"}))
     lot_id = service.repository.list_balances(owner_context.site_id)[0].lot_id
     material = service.repository.get_material(service.repository.get_lot(lot_id).material_id)
@@ -267,11 +267,89 @@ def test_consumption_reporter_must_be_issue_recipient_or_explicit_supervisor():
         )],
         owner_context.now, owner_context.org_id,
     )
-    supervised = create_consumption(
-        ConsumptionCreate(issue_line_id=issue.lines[0].id, used=Decimal("5"), held=Decimal("0"), source="supervised"),
-        context=supervisor, service=service,
+    with pytest.raises(HTTPException) as supervisor_error:
+        create_consumption(
+            ConsumptionCreate(issue_line_id=issue.lines[0].id, used=Decimal("5"), held=Decimal("0"), source="supervised"),
+            context=supervisor, service=service,
+        )
+    assert supervisor_error.value.status_code == 403
+
+
+def test_ql_cannot_report_consumption_even_when_named_as_issue_recipient():
+    stock_context, service, warehouse, _ = configured_access(Role.TK, frozenset({"06.post_ledger"}))
+    repo = service.repository
+    lot_id = repo.list_balances(stock_context.site_id)[0].lot_id
+    material = repo.get_material(repo.get_lot(lot_id).material_id)
+    manager_id = uuid4()
+    issue = service.create_document(
+        site_id=stock_context.site_id, warehouse_id=warehouse.id, code="OUT-QL", kind=DocumentKind.ISSUE,
+        actor_id=uuid4(), lot_id=lot_id, quantity=Decimal("1"), unit=material.base_unit,
+        recipient_id=manager_id,
     )
-    assert supervised.status == "verified"
+    service.post_document(stock_context.site_id, issue.id, today=date(2026, 1, 1))
+    manager_grant = Grant(
+        manager_id, stock_context.site_id, Role.QL,
+        stock_context.now - timedelta(days=1), None, "active", 1,
+        frozenset({("warehouse", warehouse.id)}), frozenset({"06.approve_diff"}), frozenset(),
+    )
+    manager = InventoryAccessContext(
+        manager_id, stock_context.site_id, [manager_grant], stock_context.now, stock_context.org_id
+    )
+
+    with pytest.raises(HTTPException) as error:
+        create_consumption(
+            ConsumptionCreate(issue_line_id=issue.lines[0].id, used=Decimal("1"), held=Decimal("0"), source="manager"),
+            context=manager, service=service,
+        )
+    assert error.value.status_code == 403
+
+
+def test_consumption_allows_issue_team_member_and_technician_assigned_to_robot():
+    stock_context, service, warehouse, _ = configured_access(Role.TK, frozenset({"06.post_ledger"}))
+    repo = service.repository
+    lot_id = repo.list_balances(stock_context.site_id)[0].lot_id
+    material = repo.get_material(repo.get_lot(lot_id).material_id)
+    team_id, robot_id = uuid4(), uuid4()
+    team_issue = service.create_document(
+        site_id=stock_context.site_id, warehouse_id=warehouse.id, code="OUT-TEAM", kind=DocumentKind.ISSUE,
+        actor_id=uuid4(), lot_id=lot_id, quantity=Decimal("2"), unit=material.base_unit,
+        team_id=team_id,
+    )
+    robot_issue = service.create_document(
+        site_id=stock_context.site_id, warehouse_id=warehouse.id, code="OUT-ROBOT", kind=DocumentKind.ISSUE,
+        actor_id=uuid4(), lot_id=lot_id, quantity=Decimal("2"), unit=material.base_unit,
+        robot_id=robot_id,
+    )
+    service.post_document(stock_context.site_id, team_issue.id, today=date(2026, 1, 1))
+    service.post_document(stock_context.site_id, robot_issue.id, today=date(2026, 1, 1))
+
+    team_member_id = uuid4()
+    team_grant = Grant(
+        team_member_id, stock_context.site_id, Role.VS,
+        stock_context.now - timedelta(days=1), None, "active", 1,
+        frozenset({("warehouse", warehouse.id), ("team", team_id)}),
+        frozenset({"06.report_usage"}), frozenset(),
+    )
+    team_member = InventoryAccessContext(team_member_id, stock_context.site_id, [team_grant], stock_context.now, stock_context.org_id)
+    team_usage = create_consumption(
+        ConsumptionCreate(issue_line_id=team_issue.lines[0].id, used=Decimal("1"), held=Decimal("1"), source="team"),
+        context=team_member, service=service,
+    )
+    assert team_usage.status == "verified"
+
+    technician_id = uuid4()
+    technician_grant = Grant(
+        technician_id, stock_context.site_id, Role.KT,
+        stock_context.now - timedelta(days=1), None, "active", 1,
+        frozenset({("warehouse", warehouse.id), ("robot", robot_id)}),
+        frozenset({"06.record_replacement"}), frozenset(),
+    )
+    technician = InventoryAccessContext(technician_id, stock_context.site_id, [technician_grant], stock_context.now, stock_context.org_id)
+    robot_usage = create_consumption(
+        ConsumptionCreate(issue_line_id=robot_issue.lines[0].id, used=Decimal("1"), held=Decimal("1"), source="robot"),
+        context=technician, service=service,
+    )
+    assert robot_usage.status == "verified"
 
 
 def test_document_create_rejects_client_supplied_machine_type():

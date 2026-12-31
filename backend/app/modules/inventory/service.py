@@ -130,14 +130,21 @@ class InventoryService:
         self.repository.put_conversion(conversion)
         return conversion
 
-    def list_balances(self, site_id: UUID, warehouse_id: UUID | None = None) -> list[StockPosition]:
+    def list_balances(
+        self, site_id: UUID, warehouse_id: UUID | None = None, *, today: date | None = None
+    ) -> list[StockPosition]:
+        today = today or date.today()
         balances = self.repository.list_balances(site_id, warehouse_id)
         grouped: dict[tuple[UUID, UUID], tuple[Decimal, Decimal]] = {}
         for balance in balances:
-            material_id = self._lot(balance.lot_id).material_id
+            lot = self._lot(balance.lot_id)
+            material_id = lot.material_id
             key = (balance.warehouse_id, material_id)
             current_available, current_minimum = grouped.get(key, (Decimal("0"), Decimal("0")))
-            grouped[key] = (current_available + balance.available, max(current_minimum, balance.minimum))
+            minimum = self.repository.get_minimum(site_id, balance.warehouse_id, material_id)
+            current_minimum = max(current_minimum, minimum if minimum is not None else balance.minimum)
+            available = balance.available if lot.expires_on is None or lot.expires_on >= today else Decimal("0")
+            grouped[key] = (current_available + available, current_minimum)
         positions: list[StockPosition] = []
         for balance in balances:
             warehouse = self._warehouse(balance.warehouse_id)
@@ -145,51 +152,66 @@ class InventoryService:
             material = self._material(lot.material_id)
             group_available, minimum = grouped[(balance.warehouse_id, material.id)]
             positions.append(
-                    StockPosition(balance, material.id, warehouse.code, warehouse.name, material.code, material.name,
+                    StockPosition(replace(balance, minimum=minimum), material.id,
+                              warehouse.code, warehouse.name, material.code, material.name,
                               material.base_unit, lot.code, lot.expires_on,
                               group_available < minimum)
             )
         return positions
 
     def set_minimum(
-        self, *, site_id: UUID, warehouse_id: UUID, material_id: UUID, minimum: Decimal
+        self, *, site_id: UUID, warehouse_id: UUID, material_id: UUID, minimum: Decimal,
+        today: date | None = None,
     ) -> StockMinimum:
+        today = today or date.today()
+        if minimum < Decimal("0"):
+            raise InventoryRuleError("mức tồn tối thiểu không được âm")
         warehouse, material = self._warehouse(warehouse_id), self._material(material_id)
         if warehouse.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
-        lots = self.repository.list_lots(material_id)
-        if not lots:
-            raise InventoryRuleError("vật tư cần có ít nhất một lô để cấu hình tồn tối thiểu")
-        balances: list[Balance] = []
-        for lot in lots:
-            current = self.repository.get_balance(site_id, warehouse_id, lot.id)
-            updated = replace(current or Balance(site_id, warehouse_id, lot.id), minimum=minimum)
-            self.repository.put_balance(updated)
-            balances.append(updated)
-        available = sum((balance.available for balance in balances), Decimal("0"))
+        self.repository.put_minimum(site_id, warehouse_id, material_id, minimum)
+        balances = self.repository.list_balances(site_id, warehouse_id)
+        material_balances = [balance for balance in balances if self._lot(balance.lot_id).material_id == material_id]
+        active_balances = [balance for balance in material_balances
+                           if self._lot(balance.lot_id).expires_on is None
+                           or self._lot(balance.lot_id).expires_on >= today]
+        available = sum((balance.available for balance in active_balances), Decimal("0"))
         return StockMinimum(
             site_id, warehouse_id, warehouse.code, warehouse.name, material.id,
             material.code, material.name, material.base_unit,
-            minimum, available, len(balances), available < minimum,
+            minimum, available, len(active_balances), available < minimum,
         )
 
     def list_low_stock_alerts(
-        self, site_id: UUID, warehouse_id: UUID | None = None
+        self, site_id: UUID, warehouse_id: UUID | None = None, *, today: date | None = None
     ) -> list[LowStockAlert]:
+        today = today or date.today()
+        all_positions = self.list_balances(site_id, warehouse_id, today=today)
         groups: dict[tuple[UUID, UUID], list[StockPosition]] = {}
-        for position in self.list_balances(site_id, warehouse_id):
-            groups.setdefault((position.balance.warehouse_id, position.material_id), []).append(position)
+        legacy_minimums: dict[tuple[UUID, UUID], Decimal] = {}
+        for position in all_positions:
+            key = (position.balance.warehouse_id, position.material_id)
+            legacy_minimums[key] = max(legacy_minimums.get(key, Decimal("0")), position.balance.minimum)
+            if position.expires_on is None or position.expires_on >= today:
+                groups.setdefault(key, []).append(position)
+        configured_minimums = {
+            (owner_warehouse, material_id): minimum
+            for owner_warehouse, material_id, minimum in self.repository.list_minimums(site_id, warehouse_id)
+        }
         alerts: list[LowStockAlert] = []
-        for (group_warehouse_id, material_id), positions in groups.items():
-            if not positions[0].low_stock:
+        for group_warehouse_id, material_id in legacy_minimums.keys() | configured_minimums.keys():
+            positions = groups.get((group_warehouse_id, material_id), [])
+            minimum = configured_minimums.get(
+                (group_warehouse_id, material_id), legacy_minimums.get((group_warehouse_id, material_id), Decimal("0"))
+            )
+            available = sum((position.balance.available for position in positions), Decimal("0"))
+            if available >= minimum:
                 continue
-            first = positions[0]
+            material = self._material(material_id)
             warehouse = self._warehouse(group_warehouse_id)
             alerts.append(LowStockAlert(
                 site_id, group_warehouse_id, warehouse.code, warehouse.name, material_id,
-                first.material_code, first.material_name,
-                first.base_unit, max(position.balance.minimum for position in positions),
-                sum((position.balance.available for position in positions), Decimal("0")), len(positions),
+                material.code, material.name, material.base_unit, minimum, available, len(positions),
             ))
         return alerts
 
@@ -381,6 +403,10 @@ class InventoryService:
         document, _ = self._issue_line(site_id, issue_line_id)
         return document.recipient_id
 
+    def issue_assignment(self, site_id: UUID, issue_line_id: UUID) -> tuple[UUID | None, UUID | None]:
+        document, _ = self._issue_line(site_id, issue_line_id)
+        return document.team_id, document.robot_id
+
     def create_count(self, *, site_id: UUID, warehouse_id: UUID, lot_id: UUID, actual: Decimal, counted_by: UUID) -> Count:
         warehouse = self._warehouse(warehouse_id)
         if warehouse.site_id != site_id:
@@ -402,8 +428,9 @@ class InventoryService:
         if approve and count.state is CountState.PENDING and (
             current.version != count.balance_version or current.on_hand != count.expected
         ):
-            self.repository.put_count(site_id, replace(count, state=CountState.STALE))
-            raise InventoryRuleError("số dư đã đổi sau mốc kiểm kê; cần đối chiếu lại")
+            stale = replace(count, state=CountState.STALE)
+            self.repository.put_count(site_id, stale)
+            return stale
         next_balance, decided = approve_count(current, count, reviewer_id, approve=approve, reason=reason)
         if approve:
             if count.difference != Decimal("0"):
@@ -486,8 +513,11 @@ class InventoryService:
         if current is not None:
             return current
         material_id = self._lot(lot_id).material_id
-        minimum = max((balance.minimum for balance in self.repository.list_balances(site_id, warehouse_id)
-                       if self._lot(balance.lot_id).material_id == material_id), default=Decimal("0"))
+        configured = self.repository.get_minimum(site_id, warehouse_id, material_id)
+        minimum = configured if configured is not None else max(
+            (balance.minimum for balance in self.repository.list_balances(site_id, warehouse_id)
+             if self._lot(balance.lot_id).material_id == material_id), default=Decimal("0")
+        )
         return Balance(site_id, warehouse_id, lot_id, minimum=minimum)
 
     def _issue_line(self, site_id: UUID, issue_line_id: UUID) -> tuple[StockDocument, DocumentLine]:

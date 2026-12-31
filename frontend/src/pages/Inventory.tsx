@@ -62,6 +62,7 @@ export default function Inventory() {
   const [code, setCode] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [actual, setActual] = useState("");
+  const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
   const [replenishmentQuantity, setReplenishmentQuantity] = useState("");
   const [minimumQuantity, setMinimumQuantity] = useState("");
 
@@ -159,14 +160,37 @@ export default function Inventory() {
     setError("");
     setMessage("");
     try {
-      await api<Count>(`/inventory/counts/${countId}/decision`, {
+      const result = await api<Count>(`/inventory/counts/${countId}/decision`, {
         method: "POST",
         body: JSON.stringify({ approve: true }),
       });
-      setMessage("Đã duyệt kiểm kê độc lập và ghi chứng từ điều chỉnh.");
+      setMessage(result.state === "stale"
+        ? "Phiếu kiểm kê đã cũ; hãy kiểm kê lại."
+        : "Đã duyệt kiểm kê độc lập và ghi chứng từ điều chỉnh.");
       await Promise.all([reload(), reloadCounts()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Không duyệt được kiểm kê.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function rejectCount(countId: string) {
+    const reason = rejectionReasons[countId]?.trim();
+    if (!reason) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await api<Count>(`/inventory/counts/${countId}/decision`, {
+        method: "POST",
+        body: JSON.stringify({ approve: false, reason }),
+      });
+      setMessage("Đã từ chối phiếu kiểm kê.");
+      setRejectionReasons((current) => ({ ...current, [countId]: "" }));
+      await Promise.all([reload(), reloadCounts()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không từ chối được kiểm kê.");
     } finally {
       setBusy(false);
     }
@@ -328,10 +352,28 @@ export default function Inventory() {
               {counts.map((count) => (
                 <li key={count.id}>
                   {count.id}: sổ {count.expected}, đếm {count.actual}, lệch {count.difference} · {count.state}
+                  {count.state === "stale" && <p>Phiếu cũ; hãy kiểm kê lại trước khi duyệt.</p>}
                   {count.decision_reason && ` · ${count.decision_reason}`}
                   {role === "QL" && count.state === "pending" && (
                     <button disabled={busy} onClick={() => void approveCount(count.id)}>Duyệt điều chỉnh</button>
                   )}
+                  {role === "QL" && (count.state === "pending" || count.state === "stale") && <>
+                    <label>
+                      Lý do từ chối {count.id}
+                      <input
+                        required
+                        value={rejectionReasons[count.id] ?? ""}
+                        onChange={(event) => setRejectionReasons((current) => ({
+                          ...current,
+                          [count.id]: event.target.value,
+                        }))}
+                      />
+                    </label>
+                    <button
+                      disabled={busy || !rejectionReasons[count.id]?.trim()}
+                      onClick={() => void rejectCount(count.id)}
+                    >Từ chối</button>
+                  </>}
                 </li>
               ))}
             </ul>

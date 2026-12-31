@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
-from app.modules.admin.domain import Grant, is_allowed
+from app.modules.admin.domain import Grant, Role, is_allowed
 
 from .domain import Conversion, Material, Lot
 from .schemas import (
@@ -76,6 +76,19 @@ def get_inventory_service(request: Request) -> InventoryService:
 def _allowed(context: InventoryAccessContext, permission: str, warehouse_id: UUID | None = None) -> bool:
     resource = ("warehouse", warehouse_id) if warehouse_id is not None else None
     return is_allowed(context.grants, context.user_id, context.site_id, permission, context.now, resource)
+
+
+def _allowed_for_roles(
+    context: InventoryAccessContext,
+    permission: str,
+    resource_kind: str,
+    resource_id: UUID,
+    roles: frozenset[Role],
+) -> bool:
+    grants = [grant for grant in context.grants if grant.role in roles]
+    return is_allowed(
+        grants, context.user_id, context.site_id, permission, context.now, (resource_kind, resource_id)
+    )
 
 
 def _require(context: InventoryAccessContext, permission: str, warehouse_id: UUID | None = None) -> None:
@@ -302,10 +315,25 @@ def create_consumption(
 ):
     warehouse_id = _call(lambda: service.issue_warehouse(context.site_id, body.issue_line_id))
     recipient_id = _call(lambda: service.issue_recipient(context.site_id, body.issue_line_id))
-    is_supervisor = _allowed(context, "06.approve_diff", warehouse_id)
-    if not is_supervisor and recipient_id != context.user_id:
-        raise HTTPException(status_code=403, detail="chỉ người nhận cấp phát hoặc giám sát được báo tiêu hao")
-    _require_any(context, ("06.report_usage", "06.record_replacement", "06.approve_diff"), warehouse_id)
+    team_id, robot_id = _call(lambda: service.issue_assignment(context.site_id, body.issue_line_id))
+    can_report_at_warehouse = (
+        _allowed(context, "06.report_usage", warehouse_id)
+        or _allowed(context, "06.record_replacement", warehouse_id)
+    )
+    is_recipient = recipient_id == context.user_id and (
+        _allowed_for_roles(context, "06.report_usage", "warehouse", warehouse_id, frozenset({Role.VH, Role.VS}))
+        or _allowed_for_roles(context, "06.record_replacement", "warehouse", warehouse_id, frozenset({Role.KT}))
+    )
+    is_team_member = team_id is not None and all((
+        _allowed_for_roles(context, "06.report_usage", "warehouse", warehouse_id, frozenset({Role.VH, Role.VS})),
+        _allowed_for_roles(context, "06.report_usage", "team", team_id, frozenset({Role.VH, Role.VS})),
+    ))
+    is_assigned_technician = robot_id is not None and all((
+        _allowed_for_roles(context, "06.record_replacement", "warehouse", warehouse_id, frozenset({Role.KT})),
+        _allowed_for_roles(context, "06.record_replacement", "robot", robot_id, frozenset({Role.KT})),
+    ))
+    if not can_report_at_warehouse or not (is_recipient or is_team_member or is_assigned_technician):
+        raise HTTPException(status_code=403, detail="chỉ người nhận, thành viên tổ hoặc kỹ thuật viên gắn máy được khai tiêu hao")
     return _call(lambda: service.record_usage(
         site_id=context.site_id, issue_line_id=body.issue_line_id, used=body.used,
         held=body.held, source=body.source, recorded_by=context.user_id,

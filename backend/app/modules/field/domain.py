@@ -59,6 +59,7 @@ class FieldCheckin:
     device_id: UUID
     method: str
     at: datetime
+    received_at: datetime
     ver: int = 1
 
 

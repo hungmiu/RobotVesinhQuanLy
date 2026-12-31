@@ -163,7 +163,11 @@ class FieldService:
 
     def check_in(
         self, context: FieldAccessContext, assignment_id: UUID, *, checkpoint_code: str,
-        happened_at: datetime | None = None,
+    ) -> FieldCheckin:
+        return self._check_in_at(context, assignment_id, checkpoint_code=checkpoint_code, at=context.now)
+
+    def _check_in_at(
+        self, context: FieldAccessContext, assignment_id: UUID, *, checkpoint_code: str, at: datetime,
     ) -> FieldCheckin:
         self._require_session_site(context)
         if not self._has_site_or_zone_grant(context, WORKER_PERMISSION):
@@ -181,7 +185,6 @@ class FieldService:
             raise FieldForbiddenError("QR không thuộc cơ sở của phần việc", code="qr_not_found")
         if checkpoint.zone_id != assignment.zone_id:
             raise FieldForbiddenError("QR thuộc vùng ngoài phần việc được giao", code="qr_wrong_zone")
-        at = happened_at or context.now
         if at.utcoffset() is None or checkpoint.valid_from.utcoffset() is None or checkpoint.valid_to.utcoffset() is None:
             raise ValueError("thời điểm xác nhận phải có múi giờ")
         if checkpoint.state != "active" or not checkpoint.valid_from <= at < checkpoint.valid_to:
@@ -189,7 +192,7 @@ class FieldService:
         checkin = FieldCheckin(
             id=uuid4(), site_id=context.site_id, assignment_id=assignment.id,
             checkpoint_id=checkpoint.id, actor_user_id=context.user_id, device_id=context.device_id,
-            method="qr", at=at,
+            method="qr", at=at, received_at=context.now,
         )
         with self.repository.transaction():
             self.repository.put_checkin(checkin)
@@ -293,6 +296,7 @@ class FieldService:
             for assignment in assignments:
                 self.repository.put_downloaded_assignment(
                     context.site_id, context.user_id, context.device_id, assignment.id, assignment.ver,
+                    generated_at=context.now,
                 )
         return OfflinePackage(context.site_id, context.user_id, context.device_id, context.now, tuple(assignments))
 
@@ -360,6 +364,11 @@ class FieldService:
                 )
             if operation.happened_at > context.now + timedelta(minutes=5):
                 raise ValueError("operation time is too far in the future")
+            downloaded_at = self.repository.get_downloaded_assignment_at(
+                context.site_id, context.user_id, client_id, operation.assignment_id,
+            )
+            if downloaded_at is not None and operation.happened_at < downloaded_at:
+                raise ValueError("operation time predates the downloaded package")
             last_happened_at = self.repository.last_happened_at(context.site_id, assignment.id)
             if last_happened_at is not None and operation.happened_at < last_happened_at:
                 raise ValueError("operation time is older than an already recorded operation")
@@ -378,8 +387,8 @@ class FieldService:
                 checkpoint_code = operation.payload.get("checkpoint_code")
                 if not isinstance(checkpoint_code, str):
                     raise ValueError("checkpoint_code is required")
-                checkin = self.check_in(
-                    context, assignment.id, checkpoint_code=checkpoint_code, happened_at=operation.happened_at,
+                checkin = self._check_in_at(
+                    context, assignment.id, checkpoint_code=checkpoint_code, at=operation.happened_at,
                 )
                 result_data = {"checkin_id": str(checkin.id), "checkpoint_id": str(checkin.checkpoint_id)}
             elif operation.kind == "evidence":

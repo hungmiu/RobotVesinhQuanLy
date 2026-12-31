@@ -160,8 +160,56 @@ def test_offline_sync_rejects_older_measured_time_and_retains_first_result():
 
     assert first.state == "accepted"
     assert second.state == "rejected"
-    assert "older" in second.reason
+    assert "predates" in second.reason
     assert len(repo.list_checkins(context.site_id, assignment.id)) == 1
+
+
+def test_offline_checkin_rejects_time_before_download_and_far_future_but_accepts_valid_time():
+    repo, work, service, context, assignment, device_id = setup_offline()
+    accepted = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})
+    work.assignments[(context.site_id, assignment.id)] = accepted
+    repo.put_checkpoint(Checkpoint(
+        uuid4(), context.site_id, assignment.zone_id, "QR-TIME", NOW - timedelta(minutes=1),
+        NOW + timedelta(minutes=1), "active",
+    ))
+    service.offline_package(context)
+    stale = service.sync_operation(context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW - timedelta(seconds=1), payload={"checkpoint_code": "QR-TIME"},
+    ))
+    future = service.sync_operation(context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW + timedelta(minutes=6), payload={"checkpoint_code": "QR-TIME"},
+    ))
+    valid = service.sync_operation(context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW, payload={"checkpoint_code": "QR-TIME"},
+    ))
+
+    assert stale.state == "rejected"
+    assert "download" in (stale.reason or "")
+    assert future.state == "rejected"
+    assert "future" in (future.reason or "")
+    assert valid.state == "accepted"
+    assert repo.list_checkins(context.site_id, assignment.id)[0].at == NOW
+    assert repo.list_checkins(context.site_id, assignment.id)[0].received_at == NOW
+
+
+def test_offline_checkin_does_not_use_far_future_time_to_make_qr_valid():
+    repo, work, service, context, assignment, device_id = setup_offline()
+    accepted = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})
+    work.assignments[(context.site_id, assignment.id)] = accepted
+    repo.put_checkpoint(Checkpoint(
+        uuid4(), context.site_id, assignment.zone_id, "QR-FUTURE", NOW + timedelta(days=1),
+        NOW + timedelta(days=2), "active",
+    ))
+    service.offline_package(context)
+
+    result = service.sync_operation(context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW + timedelta(days=1, minutes=1),
+        payload={"checkpoint_code": "QR-FUTURE"},
+    ))
+
+    assert result.state == "rejected"
+    assert result.reason and "future" in result.reason
+    assert repo.list_checkins(context.site_id, assignment.id) == []
 
 
 def test_device_cannot_sync_an_assignment_that_was_not_in_its_downloaded_scope():

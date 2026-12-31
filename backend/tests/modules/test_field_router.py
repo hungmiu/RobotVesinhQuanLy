@@ -4,6 +4,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.modules.field.router import _call, get_access_context, get_field_service
+from app.modules.field.schemas import CheckinCreate
 from app.modules.field.service import FieldForbiddenError
 
 
@@ -36,4 +37,12 @@ def test_forbidden_http_error_exposes_machine_readable_code():
 
     assert error.value.status_code == 403
     assert error.value.detail == {"code": "qr_wrong_zone", "message": "QR sai vùng"}
+
+
+@pytest.mark.parametrize("client_time", ["2025-12-31T09:00:00Z", "2027-12-31T09:00:00Z"])
+def test_direct_checkin_request_ignores_client_controlled_happened_at(client_time):
+    body = CheckinCreate.model_validate({"checkpoint_code": "QR-A", "happened_at": client_time})
+
+    assert "happened_at" not in CheckinCreate.model_fields
+    assert not hasattr(body, "happened_at")
 

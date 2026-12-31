@@ -187,3 +187,19 @@ def test_checkin_fails_closed_without_verified_device_in_access_context(field_fi
     with pytest.raises(Exception, match="device"):
         f["service"].check_in(make_context(f["actor"], f["site"], f["zone"]), assigned.id, checkpoint_code="QR-A")
 
+
+def test_direct_checkin_always_uses_server_time_and_records_server_receipt(field_fixture):
+    f = field_fixture
+    context = make_context(f["actor"], f["site"], f["zone"], device_id=uuid4())
+    assigned = FieldAssignment(**{**f["assignment"].__dict__, "state": "accepted"})
+    f["work"].assignments[(f["site"], assigned.id)] = assigned
+    f["repo"].put_checkpoint(Checkpoint(
+        id=uuid4(), site_id=f["site"], zone_id=f["zone"], code="QR-SERVER-TIME",
+        valid_from=NOW - timedelta(minutes=1), valid_to=NOW + timedelta(minutes=1), state="active",
+    ))
+
+    checkin = f["service"].check_in(context, assigned.id, checkpoint_code="QR-SERVER-TIME")
+
+    assert checkin.at == NOW
+    assert checkin.received_at == NOW
+

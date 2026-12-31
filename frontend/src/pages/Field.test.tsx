@@ -102,6 +102,22 @@ test("a business QR 403 keeps all offline drafts and their photo payloads", asyn
     .toEqual({ content_base64: "private-photo" });
 });
 
+test("direct QR check-in sends no client supplied event time", async () => {
+  const acceptedPackage = {
+    ...packageBody,
+    assignments: [{ ...packageBody.assignments[0], state: "accepted" }],
+  };
+  const calls = mockApi({ packageValue: acceptedPackage });
+  renderField();
+
+  await userEvent.type(await screen.findByLabelText("Mã QR khu vực"), "QR-A");
+  await userEvent.click(screen.getByRole("button", { name: "Xác nhận khu vực" }));
+
+  const checkin = calls.find((call) => call.url.endsWith("/checkins"));
+  expect(checkin).toBeDefined();
+  expect(JSON.parse(String(checkin?.init?.body))).toEqual({ checkpoint_code: "QR-A" });
+});
+
 test("an access_revoked response clears the local offline queue", async () => {
   const queue = new FieldOfflineQueue(mockStorage);
   queue.installPackage(packageBody);

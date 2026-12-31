@@ -155,7 +155,7 @@ export default function Field() {
     try {
       if (online) {
         const result = await api<Checkin>(`/field/assignments/${assignment.id}/checkins`, {
-          method: "POST", body: JSON.stringify({ checkpoint_code: checkpointCode, happened_at: new Date().toISOString() }),
+          method: "POST", body: JSON.stringify({ checkpoint_code: checkpointCode }),
         });
         setMessage(`Đã xác nhận khu vực lúc ${new Date(result.at).toLocaleTimeString()}.`);
       } else {

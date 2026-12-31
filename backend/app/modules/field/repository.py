@@ -28,8 +28,12 @@ class FieldRepository(Protocol):
     def set_last_happened_at(self, site_id: UUID, assignment_id: UUID, happened_at: datetime) -> None: ...
     def put_downloaded_assignment(
         self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID, ver: int,
+        generated_at: datetime | None = None,
     ) -> None: ...
     def get_downloaded_assignment(self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID) -> int | None: ...
+    def get_downloaded_assignment_at(
+        self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID,
+    ) -> datetime | None: ...
 
 
 class InMemoryFieldRepository:
@@ -44,7 +48,7 @@ class InMemoryFieldRepository:
         self.inspections: dict[tuple[UUID, UUID], FieldInspection] = {}
         self.sync_receipts: dict[tuple[UUID, UUID, UUID, UUID], SyncReceipt] = {}
         self.assignment_happened_at: dict[tuple[UUID, UUID], datetime] = {}
-        self.downloaded_assignments: dict[tuple[UUID, UUID, UUID, UUID], int] = {}
+        self.downloaded_assignments: dict[tuple[UUID, UUID, UUID, UUID], tuple[int, datetime | None]] = {}
 
     def transaction(self) -> AbstractContextManager[None]:
         return self._lock
@@ -99,11 +103,21 @@ class InMemoryFieldRepository:
 
     def put_downloaded_assignment(
         self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID, ver: int,
+        generated_at: datetime | None = None,
     ) -> None:
-        self.downloaded_assignments[(site_id, actor_id, client_id, assignment_id)] = ver
+        key = (site_id, actor_id, client_id, assignment_id)
+        previous = self.downloaded_assignments.get(key)
+        self.downloaded_assignments[key] = (ver, generated_at if generated_at is not None else previous[1] if previous else None)
 
     def get_downloaded_assignment(
         self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID,
     ) -> int | None:
-        return self.downloaded_assignments.get((site_id, actor_id, client_id, assignment_id))
+        stored = self.downloaded_assignments.get((site_id, actor_id, client_id, assignment_id))
+        return stored[0] if stored is not None else None
+
+    def get_downloaded_assignment_at(
+        self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID,
+    ) -> datetime | None:
+        stored = self.downloaded_assignments.get((site_id, actor_id, client_id, assignment_id))
+        return stored[1] if stored is not None else None
 

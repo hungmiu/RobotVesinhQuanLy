@@ -79,9 +79,7 @@ def check_in(
     context: FieldAccessContext = Depends(get_access_context),
     service: FieldService = Depends(get_field_service),
 ):
-    return _call(lambda: service.check_in(
-        context, assignment_id, checkpoint_code=body.checkpoint_code, happened_at=body.happened_at,
-    ))
+    return _call(lambda: service.check_in(context, assignment_id, checkpoint_code=body.checkpoint_code))
 
 
 @router.post("/assignments/{assignment_id}/evidence", response_model=EvidenceRead, status_code=201)

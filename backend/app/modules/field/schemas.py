@@ -26,7 +26,6 @@ class AssignmentResponse(BaseModel):
 
 class CheckinCreate(BaseModel):
     checkpoint_code: str = Field(min_length=1, max_length=128)
-    happened_at: datetime | None = None
 
 
 class CheckinRead(BaseModel):
@@ -37,6 +36,7 @@ class CheckinRead(BaseModel):
     device_id: UUID
     method: str
     at: datetime
+    received_at: datetime
     ver: int
 
 

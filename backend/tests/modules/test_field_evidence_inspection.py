@@ -190,6 +190,16 @@ def test_inspection_is_blocked_until_required_evidence_is_ready():
     assert service.work.list_inspections(assignment.site_id, assignment.order_id) == []
 
 
+def test_inspection_is_blocked_while_assigned_work_is_not_finished():
+    service, assignment, _, reviewer = setup_field()
+    service.work.inspection_ready = False
+
+    with pytest.raises(ValueError, match="chưa đồng bộ"):
+        service.inspect_assignment(reviewer, assignment.id, verdict="passed", checklist={"floor": True})
+
+    assert service.work.list_inspections(assignment.site_id, assignment.order_id) == []
+
+
 def test_reusing_photo_idempotency_key_for_different_content_is_conflict():
     store = FakeFileStore()
     service, assignment, worker, _ = setup_field(file_store=store)

@@ -12,10 +12,16 @@ DROPS = [("iam.approvals", "ck_approvals_maker_ne_reviewer"), ("contract.contrac
          ("org.zone_versions", "ck_zone_versions_area"), ("iot.sources", "ck_sources_period")]
 
 
+def statements() -> list[str]:
+    """Tách file SQL thành từng câu lệnh; bỏ dòng chú thích nhưng KHÔNG bỏ câu lệnh đi kèm chú thích."""
+    text = SQL.read_text(encoding="utf-8")
+    lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("--")]
+    return [s.strip() for s in "\n".join(lines).split(";") if s.strip()]
+
+
 def upgrade() -> None:
-    for stmt in SQL.read_text(encoding="utf-8").split(";\n"):
-        if stmt.strip() and not stmt.lstrip().startswith("--"):
-            op.execute(stmt)
+    for stmt in statements():
+        op.execute(stmt)
 
 
 def downgrade() -> None:

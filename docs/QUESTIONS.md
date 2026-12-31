@@ -9,3 +9,6 @@
 - [P02/A1] Ai nhập và ai duyệt diện tích được chấp nhận (ví dụ GS xác nhận 80 m² khi các lượt thô 60 + 25 m² chồng lấn)? Chưa tự cộng số đo robot.
 - [P02/A5a] TTL tối đa của vị trí có cấu hình chung hay theo từng nguồn/cơ sở? Hiện đặt trần an toàn tạm thời 5 phút từ lúc nhận.
 - [P02/A4] Hãng/API robot hỗ trợ action nào và mapping từng action ra sao? Tạm thời chỉ nhận `start`, `pause`, `resume`, `stop` và yêu cầu verifier xác nhận trước khi gọi adapter.
+
+- [P07/PostgreSQL] `iam.sessions` trong từ điển không có cột nhận diện phiên. Đã thêm `token_hash` (SHA-256 của token, không lưu token thô) bằng migration 0004. Cơ sở hợp lệ của phiên suy ra từ grants đang hiệu lực (thu hồi grant có hiệu lực ngay trên phiên mở). `org_id` tra qua `org.sites.group_id -> site_groups.org_id` vì phiên/người dùng không có org. Cần xác nhận mô hình này, và cách phát token (đăng nhập, OIDC) chưa làm.
+- [P07/dev] Postgres đóng gói trong `pgserver` không có contrib `btree_gist`. Migration 0001 có công tắc `VCLEAN_SKIP_EXTENSIONS=1` chỉ cho dev/test; staging và production phải có `btree_gist` (cần cho các ràng buộc EXCLUDE chống trùng lịch, chưa thêm).

@@ -22,7 +22,7 @@ class AuthError(Exception):
 @dataclass(frozen=True)
 class SessionRecord:
     session: Session
-    org_id: UUID
+    org_id: UUID | None = None  # chỉ dùng cho bản in-memory; bản PostgreSQL tra theo cơ sở (org_for_site)
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,8 @@ class AuthRepository(Protocol):
 
     def grants_for(self, user_id: UUID) -> list[Grant]: ...
 
+    def org_for_site(self, site_id: UUID) -> UUID | None: ...
+
 
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -50,9 +52,13 @@ class InMemoryAuthRepository:
     def __init__(self) -> None:
         self._sessions: dict[str, SessionRecord] = {}
         self._grants: list[Grant] = []
+        self._site_orgs: dict[UUID, UUID] = {}
 
     def add_session(self, token: str, record: SessionRecord) -> None:
         self._sessions[hash_token(token)] = record
+        if record.org_id is not None:
+            for site in record.session.site_ids:
+                self._site_orgs[site] = record.org_id
 
     def add_grant(self, grant: Grant) -> None:
         self._grants.append(grant)
@@ -62,6 +68,9 @@ class InMemoryAuthRepository:
 
     def grants_for(self, user_id: UUID) -> list[Grant]:
         return [g for g in self._grants if g.user_id == user_id]
+
+    def org_for_site(self, site_id: UUID) -> UUID | None:
+        return self._site_orgs.get(site_id)
 
 
 def resolve_access(repo: AuthRepository, authorization: str | None, site_header: str | None,
@@ -77,4 +86,7 @@ def resolve_access(repo: AuthRepository, authorization: str | None, site_header:
         raise AuthError(400, "thiếu hoặc sai X-Site-Id") from None
     if not session_valid(record.session, now, site_id):
         raise AuthError(403, "phiên không có quyền ở cơ sở này")
-    return AccessContext(record.session.user_id, record.org_id, site_id, repo.grants_for(record.session.user_id), now)
+    org_id = repo.org_for_site(site_id)
+    if org_id is None:
+        raise AuthError(403, "cơ sở không thuộc tổ chức nào")
+    return AccessContext(record.session.user_id, org_id, site_id, repo.grants_for(record.session.user_id), now)

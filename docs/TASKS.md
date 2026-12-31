@@ -12,7 +12,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 ## Giai đoạn 1 — Theo phân hệ (mỗi UC là một task `P<phân hệ>-<UC>`)
 | ID | Phân hệ | Chủ | Trạng thái |
 |---|---|---|---|
-| P07 | Máy chủ nội bộ + IAM/phân quyền (07.01–07.06) | claude | doing (claude): domain phân quyền xong, còn service/router/DB |
+| P07 | Máy chủ nội bộ + IAM/phân quyền (07.01–07.06) | claude | doing (claude): domain phân quyền, auth phiên, kho phiên/grants trên PostgreSQL (đã chạy trên DB thật) xong; còn phát token/đăng nhập, quản lý tài khoản/grant (API), 07.01/03-06, đăng ký router resources/operations trong main.py |
 | P01 | Dịch vụ vệ sinh (01.01–01.05) | claude | todo |
 | P05 | Hợp đồng (05.01–05.05) | claude | todo |
 | P02 | Robot & nhân viên (02.01–02.08) | codex | done trên develop (review chéo + sửa vòng 1); chưa có: đăng ký router main.py, 02.05 ảnh bằng chứng, 02.06 telemetry, 02.08 xóa TTL nền |

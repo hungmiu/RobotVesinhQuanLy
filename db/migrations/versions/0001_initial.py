@@ -1,4 +1,5 @@
 """Schema ban đầu: 11 schema, 96 bảng (sinh từ tools/gen_schema.py)."""
+import os
 from pathlib import Path
 
 from alembic import op
@@ -11,9 +12,14 @@ SCHEMAS = ["clean", "contract", "fleet", "iam", "iot", "mobile", "ops", "org", "
 
 
 def upgrade() -> None:
+    # Chỉ cho môi trường dev dùng Postgres không có contrib (btree_gist): không dùng ở staging/production.
+    skip_ext = os.environ.get("VCLEAN_SKIP_EXTENSIONS") == "1"
     for stmt in SQL.read_text(encoding="utf-8").split(";\n"):
-        if stmt.strip():
-            op.execute(stmt)
+        if not stmt.strip():
+            continue
+        if skip_ext and "CREATE EXTENSION" in stmt:
+            continue
+        op.execute(stmt)
 
 
 def downgrade() -> None:

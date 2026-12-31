@@ -33,3 +33,10 @@ def test_checks_sql_parses_and_targets_existing_tables():
     for table in re.findall(r"ALTER TABLE (\w+\.\w+) ADD", checks):
         assert f"CREATE TABLE {table} (" in SQL, table
     assert "ck_approvals_maker_ne_reviewer" in checks  # tự duyệt bị chặn ở DB
+
+
+def test_machine_type_column_targets_existing_table():
+    sql = (Path(__file__).resolve().parents[2] / "db" / "schema" / "0003_machine_type.sql").read_text(encoding="utf-8")
+    assert len(pglast.parse_sql(sql)) == 1
+    assert "CREATE TABLE fleet.models (" in SQL
+    assert '"machine_type"' not in SQL  # chưa có trong 0001: được thêm bởi 0003

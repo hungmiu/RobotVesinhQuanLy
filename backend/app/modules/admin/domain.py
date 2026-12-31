@@ -36,12 +36,15 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.KT: frozenset({"02.maintain_robot", "03.handle_fault", "06.record_replacement"}),
     Role.TK: frozenset({"06.post_ledger"}),
     Role.QT: frozenset({"01.configure_zone", "02.catalog", "03.configure", "06.catalog",
-                        "07.manage_grants"}),
+                        "07.manage_grants", "07.approve_grant"}),
     Role.HT: frozenset({"03.monitor_connection", "07.operate_server"}),
 }
 
 # Quyền có dấu * trong ma trận: chỉ hiệu lực khi Grant.explicit chứa mã quyền.
-CONDITIONAL = frozenset({"02.run_robot", "03.view_report", "06.approve_diff"})
+# 07.approve_grant: tư cách PD (phê duyệt theo thẩm quyền) phải được cấp rõ, không mặc nhiên của QT.
+CONDITIONAL = frozenset({"02.run_robot", "03.view_report", "06.approve_diff", "07.approve_grant"})
+
+SITE_WIDE: tuple[str, UUID | None] = ("site", None)  # phạm vi toàn cơ sở phải ghi rõ (grant_scopes)
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,7 @@ class Grant:
     valid_to: datetime | None
     state: str  # pending | active | revoked
     policy_ver: int
+    scopes: frozenset[tuple[str, UUID | None]] = frozenset()  # (scope_kind, id): floor|zone|robot|warehouse|contract|site
     explicit: frozenset[str] = frozenset()
     denied: frozenset[str] = frozenset()  # luôn thắng quyền cho phép trong cùng phạm vi
 
@@ -71,13 +75,16 @@ class AuthzError(Exception):
     pass
 
 
-def decide(approval: Approval, reviewer_id: UUID, decision: str, reason: str | None = None) -> None:
+def decide(approval: Approval, reviewer_id: UUID, decision: str, reason: str | None = None, *,
+           reviewer_grants: list[Grant], site_id: UUID, now: datetime) -> None:
     if decision not in ("approved", "rejected"):
         raise AuthzError("decision không hợp lệ")
     if reviewer_id == approval.maker_id:
         raise AuthzError("người duyệt không được là người lập")
     if reviewer_id == approval.beneficiary_id:
         raise AuthzError("người duyệt không được là người hưởng quyền")
+    if not is_allowed(reviewer_grants, reviewer_id, site_id, "07.approve_grant", now):
+        raise AuthzError("người duyệt không có thẩm quyền phê duyệt tại cơ sở này")
     if approval.decision is not None:
         raise AuthzError("yêu cầu đã được quyết định")
     if decision == "rejected" and not reason:
@@ -100,13 +107,19 @@ def revoke(grant: Grant) -> Grant:
     return replace(grant, state="revoked", policy_ver=grant.policy_ver + 1)
 
 
-def is_allowed(grants: list[Grant], user_id: UUID, site_id: UUID, permission: str, now: datetime) -> bool:
-    """Chỉ gộp quyền trong cùng một phân công; khác cơ sở thì không bao giờ khớp."""
+def is_allowed(grants: list[Grant], user_id: UUID, site_id: UUID, permission: str, now: datetime,
+               resource: tuple[str, UUID] | None = None) -> bool:
+    """Chỉ gộp quyền trong cùng một phân công; khác cơ sở thì không bao giờ khớp.
+
+    resource=(scope_kind, id): tài nguyên cụ thể. Không truyền = thao tác cấp cơ sở, cần phạm vi toàn cơ sở.
+    """
     allowed = False
     for g in grants:
         if g.user_id != user_id or g.site_id != site_id or g.state != "active":
             continue
         if g.valid_from > now or (g.valid_to is not None and g.valid_to <= now):
+            continue
+        if SITE_WIDE not in g.scopes and (resource is None or resource not in g.scopes):
             continue
         if permission in g.denied:
             return False
@@ -126,15 +139,25 @@ class Session:
     site_ids: set[UUID] = field(default_factory=set)
 
 
-def session_valid(s: Session, now: datetime) -> bool:
+def session_valid(s: Session, now: datetime, site_id: UUID | None = None) -> bool:
+    if site_id is not None and site_id not in s.site_ids:
+        return False
     return s.revoked_at is None and s.expires_at > now
 
 
-def revoke_user_sessions(sessions: list[Session], user_id: UUID, now: datetime) -> int:
-    """Khóa tài khoản/thu hồi quyền: hủy toàn bộ phiên đang mở của người đó."""
+def revoke_user_sessions(sessions: list[Session], user_id: UUID, now: datetime, site_id: UUID | None = None) -> int:
+    """Khóa tài khoản (site_id=None): hủy mọi phiên. Thu hồi quyền một cơ sở: chỉ gỡ cơ sở đó khỏi phiên,
+    phiên chỉ còn cơ sở đó thì hủy hẳn; phiên và quyền ở cơ sở khác giữ nguyên."""
     n = 0
     for s in sessions:
-        if s.user_id == user_id and s.revoked_at is None:
+        if s.user_id != user_id or s.revoked_at is not None:
+            continue
+        if site_id is None:
             s.revoked_at = now
             n += 1
+        elif site_id in s.site_ids:
+            s.site_ids.discard(site_id)
+            n += 1
+            if not s.site_ids:
+                s.revoked_at = now
     return n

@@ -12,7 +12,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 ## Giai đoạn 1 — Theo phân hệ (mỗi UC là một task `P<phân hệ>-<UC>`)
 | ID | Phân hệ | Chủ | Trạng thái |
 |---|---|---|---|
-| P07 | Máy chủ nội bộ + IAM/phân quyền (07.01–07.06) | claude | todo |
+| P07 | Máy chủ nội bộ + IAM/phân quyền (07.01–07.06) | claude | doing (claude): domain phân quyền xong, còn service/router/DB |
 | P01 | Dịch vụ vệ sinh (01.01–01.05) | claude | todo |
 | P05 | Hợp đồng (05.01–05.05) | claude | todo |
 | P02 | Robot & nhân viên (02.01–02.08) | codex | todo |

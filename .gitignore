@@ -7,3 +7,5 @@ node_modules/
 .codex-runs/
 dist/
 docs/spec/
+__pycache__/
+.pytest_cache/

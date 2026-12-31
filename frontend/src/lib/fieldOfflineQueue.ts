@@ -141,6 +141,7 @@ export class FieldOfflineQueue {
         status: result.state === "accepted" ? "sent" : result.state,
         reason: result.reason,
         current_ver: result.current_ver,
+        payload: {},
       };
     });
     this.persist();
@@ -158,7 +159,12 @@ export class FieldOfflineQueue {
   clearSensitiveData(): void {
     this.snapshot = {
       package: null,
-      operations: this.snapshot.operations.map((operation) => ({ ...operation, payload: {} })),
+      operations: this.snapshot.operations.map((operation) => ({
+        ...operation,
+        status: operation.status === "pending" ? "rejected" : operation.status,
+        reason: operation.status === "pending" ? "Bản nháp đã bị xóa để bảo vệ dữ liệu nhạy cảm." : operation.reason,
+        payload: {},
+      })),
     };
     this.persist();
   }
@@ -179,8 +185,36 @@ export class FieldOfflineQueue {
   }
 
   private persist(): void {
-    this.storage.setItem(this.key, JSON.stringify(this.snapshot));
+    try {
+      this.storage.setItem(this.key, JSON.stringify(this.snapshot));
+    } catch (error) {
+      if (!isQuotaExceededError(error)) throw error;
+      const safeMessage = "Thiết bị hết dung lượng, ảnh chưa được lưu.";
+      this.snapshot = {
+        package: this.snapshot.package,
+        operations: this.snapshot.operations.map((operation) => operation.kind === "evidence" && operation.status === "pending"
+          ? { ...operation, status: "rejected", reason: safeMessage, payload: {} }
+          : operation),
+      };
+      try {
+        this.storage.setItem(this.key, JSON.stringify(this.snapshot));
+      } catch {
+        try {
+          this.storage.removeItem(this.key);
+        } catch {
+          // The storage is full or unavailable; discard the in-memory copy too.
+        }
+        this.snapshot = emptySnapshot();
+      }
+      throw new Error(safeMessage);
+    }
   }
+}
+
+function isQuotaExceededError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const value = error as { name?: unknown; code?: unknown };
+  return value.name === "QuotaExceededError" || value.code === 22 || value.code === 1014;
 }
 
 function isQueuedOperation(value: unknown): value is QueuedOperation {

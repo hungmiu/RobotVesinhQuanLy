@@ -261,6 +261,7 @@ export default function Field() {
       setError("Quyền truy cập đã thay đổi. Dữ liệu hiện trường đã lưu trên thiết bị đã được xóa.");
       return;
     }
+    setSnapshot(queue.getSnapshot());
     setError(err instanceof Error ? err.message : fallback);
   }
 

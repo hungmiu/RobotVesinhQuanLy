@@ -161,4 +161,51 @@ describe("FieldOfflineQueue", () => {
     expect(queue.getSnapshot().operations[0].payload).toEqual({});
     expect(queue.getSnapshot().operations[0].status).toBe("rejected");
   });
+
+  it("marks pending operations rejected when clearing sensitive data", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue({ ...operation("pending-private-photo", "evidence"), payload: { content_base64: "photo" } });
+    queue.clearSensitiveData();
+
+    expect(queue.pending()).toEqual([]);
+    expect(queue.getSnapshot().operations[0].status).toBe("rejected");
+    expect(queue.getSnapshot().operations[0].payload).toEqual({});
+  });
+
+  it("drops operation payloads as soon as the server returns a final receipt", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue({ ...operation("uploaded-photo", "evidence"), payload: { content_base64: "photo" } });
+    queue.mergeResults([
+      { op_id: "uploaded-photo", state: "accepted", reason: null, current_ver: null, replayed: false },
+    ]);
+
+    expect(queue.getSnapshot().operations[0].status).toBe("sent");
+    expect(queue.getSnapshot().operations[0].payload).toEqual({});
+  });
+
+  it("handles localStorage quota failures and never leaves a photo pending", () => {
+    class QuotaStorage extends MockStorage {
+      failNextWrite = false;
+      setItem(key: string, value: string) {
+        if (this.failNextWrite) {
+          this.failNextWrite = false;
+          throw new DOMException("storage full", "QuotaExceededError");
+        }
+        super.setItem(key, value);
+      }
+    }
+    const storage = new QuotaStorage();
+    const queue = new FieldOfflineQueue(storage, "field-test");
+    queue.installPackage(downloaded);
+    storage.failNextWrite = true;
+
+    expect(() => queue.enqueue({
+      ...operation("quota-photo", "evidence"), payload: { content_base64: "private-photo" },
+    })).toThrow("hết dung lượng");
+    expect(queue.pending()).toEqual([]);
+    expect(queue.getSnapshot().operations[0].payload).toEqual({});
+    expect(storage.values.get("field-test")).not.toContain("private-photo");
+  });
 });

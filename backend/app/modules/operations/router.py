@@ -71,6 +71,26 @@ def _require_resource_any(
         raise HTTPException(status_code=403, detail="không có quyền xem tài nguyên này tại cơ sở")
 
 
+def _require_any_in_scopes(
+    context: OperationsAccessContext, permissions: tuple[str, ...], scope_kinds: tuple[str, ...],
+) -> bool:
+    """Authorize before lookup; return whether access is site-wide.
+
+    A scoped grant may proceed to lookup only so the exact resource scope can be
+    checked afterward. Missing resources for such callers stay indistinguishable
+    from resources outside their scope (403).
+    """
+    if any(_allowed(context, permission) for permission in permissions):
+        return True
+    for grant in context.grants:
+        for scope_kind, scope_id in grant.scopes:
+            if scope_kind in scope_kinds and scope_id is not None and any(
+                _allowed(context, permission, (scope_kind, scope_id)) for permission in permissions
+            ):
+                return False
+    raise HTTPException(status_code=403, detail="không có quyền xem tài nguyên này tại cơ sở")
+
+
 def _call(operation):
     try:
         return operation()
@@ -128,8 +148,10 @@ def list_alerts(
 ):
     _require_any(context, ALERT_READ_ALL_PERMISSIONS + ("03.report_fault", "03.report_blocker"))
     if any(_allowed(context, permission) for permission in ALERT_READ_ALL_PERMISSIONS):
-        return service.list_alerts(context.site_id)
-    return service.list_alerts_for_user(context.site_id, context.user_id)
+        alerts = service.list_alerts(context.site_id)
+    else:
+        alerts = service.list_alerts_for_user(context.site_id, context.user_id)
+    return [AlertRead(**alert.__dict__, ack_overdue=alert.ack_due <= context.now) for alert in alerts]
 
 
 @router.post("/signals", response_model=AlertRead, status_code=status.HTTP_201_CREATED)
@@ -153,7 +175,9 @@ def acknowledge_alert(
 ):
     _require_any(context, ALERT_RECEIVE_PERMISSIONS)
     result = _call(lambda: service.acknowledge_alert(context.site_id, alert_id, context.user_id, now=context.now))
-    return AlertAckRead(**result.__dict__, received_at=context.now)
+    return AlertAckRead(
+        **result.__dict__, received_at=context.now, ack_overdue=result.ack_due <= context.now,
+    )
 
 
 @router.get("/incidents", response_model=list[IncidentRead])
@@ -173,10 +197,9 @@ def create_incident(
 ):
     _require_any(context, ("03.dispatch",))
     return _call(lambda: service.create_incident(
-        context.site_id, code=body.code, kind=body.kind, assignee_id=body.assignee_id,
+        context.site_id, code=body.code, kind=body.kind.value, assignee_id=body.assignee_id,
         due_at=body.due_at, created_at=context.now,
-        requires_confirmation=body.kind in {"cleaning", "hygiene"}, alert_id=body.alert_id,
-        order_id=body.order_id, placement_id=body.placement_id,
+        alert_id=body.alert_id, order_id=body.order_id, placement_id=body.placement_id,
     ))
 
 
@@ -246,8 +269,11 @@ def get_employee_location(
     context: OperationsAccessContext = Depends(get_access_context),
     service: OperationsService = Depends(get_operations_service),
 ):
+    site_wide_access = _require_any_in_scopes(context, MAP_READ_PERMISSIONS, ("floor", "zone"))
     location = _call(lambda: service.employee_location(context.site_id, employee_id, now=context.now))
     if location is None:
+        if not site_wide_access:
+            raise HTTPException(status_code=403, detail="không có quyền xem vị trí này tại cơ sở")
         raise HTTPException(status_code=404, detail="không có vị trí nhân viên còn hiệu lực")
     resource = ("zone", location.zone_id) if location.zone_id is not None else ("floor", location.floor_id)
     _require_resource_any(context, MAP_READ_PERMISSIONS, resource)
@@ -318,7 +344,13 @@ def export_report(
     context: OperationsAccessContext = Depends(get_access_context),
     service: OperationsService = Depends(get_operations_service),
 ):
-    report = _call(lambda: service.get_report(context.site_id, report_id))
+    site_wide_access = _require_any_in_scopes(context, ("03.export_report",), ("floor", "zone", "robot"))
+    try:
+        report = service.get_report(context.site_id, report_id)
+    except OperationsNotFoundError as exc:
+        if not site_wide_access:
+            raise HTTPException(status_code=403, detail="không có quyền xuất báo cáo này") from exc
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     # A report may be read without export rights. P07 must add this dedicated permission.
     if report.scope_kind is None or report.scope_id is None:
         _require_any(context, ("03.export_report",))
@@ -339,8 +371,19 @@ def get_report_export_content(
     context: OperationsAccessContext = Depends(get_access_context),
     service: OperationsService = Depends(get_operations_service),
 ):
-    export = _call(lambda: service.get_report_export(context.site_id, export_id))
-    report = _call(lambda: service.get_report(context.site_id, export.job_id))
+    site_wide_access = _require_any_in_scopes(context, ("03.export_report",), ("floor", "zone", "robot"))
+    try:
+        export = service.get_report_export(context.site_id, export_id)
+    except OperationsNotFoundError as exc:
+        if not site_wide_access:
+            raise HTTPException(status_code=403, detail="không có quyền tải báo cáo này") from exc
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    try:
+        report = service.get_report(context.site_id, export.job_id)
+    except OperationsNotFoundError as exc:
+        if not site_wide_access:
+            raise HTTPException(status_code=403, detail="không có quyền tải báo cáo này") from exc
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     if report.scope_kind is None or report.scope_id is None:
         _require_any(context, ("03.export_report",))
     else:

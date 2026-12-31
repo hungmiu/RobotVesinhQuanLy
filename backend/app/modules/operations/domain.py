@@ -4,11 +4,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
+from enum import StrEnum
 from uuid import UUID
 
 
 class OperationsRuleError(ValueError):
     pass
+
+
+class IncidentKind(StrEnum):
+    CLEANING = "cleaning"
+    HYGIENE = "hygiene"
+    DEVICE = "device"
+
+    @classmethod
+    def _missing_(cls, value: object):
+        if isinstance(value, str):
+            normalized = value.strip().casefold()
+            return next((member for member in cls if member.value == normalized), None)
+        return None
 
 
 def _aware(value: datetime, name: str) -> None:
@@ -80,6 +94,8 @@ class AlertRule:
     def __post_init__(self) -> None:
         if self.ack_seconds <= 0:
             raise OperationsRuleError("hạn xác nhận phải lớn hơn 0")
+        if self.enabled and not self.recipients:
+            raise OperationsRuleError("quy tắc đang bật phải có ít nhất một người nhận")
 
 
 @dataclass(frozen=True)

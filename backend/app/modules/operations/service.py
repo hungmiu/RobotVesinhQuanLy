@@ -10,7 +10,7 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from .domain import (
-    Alert, AlertRule, CrossSiteSiteSummary, DashboardSnapshot, EmployeeDetail, FloorMap,
+    Alert, AlertRule, CrossSiteSiteSummary, DashboardSnapshot, EmployeeDetail, FloorMap, IncidentKind,
     FloorMapSource, Freshness, FreshnessCheck, FreshnessSource, Incident, IncidentAction,
     Receipt, ReportExport, ReportJob, RobotDetail, Signal, StaffLocation, ZoneMap,
 )
@@ -118,18 +118,22 @@ class OperationsService:
 
     def create_incident(
         self, site_id: UUID, *, code: str, kind: str, assignee_id: UUID, due_at: datetime,
-        created_at: datetime, requires_confirmation: bool = False, alert_id: UUID | None = None,
+        created_at: datetime, alert_id: UUID | None = None,
         order_id: UUID | None = None, placement_id: UUID | None = None,
     ) -> Incident:
         self._aware(created_at, "thời điểm lập sự cố")
         self._aware(due_at, "hạn sự cố")
         self._required(code, "mã sự cố")
         self._required(kind, "loại sự cố")
+        try:
+            normalized_kind = IncidentKind(kind).value
+        except ValueError as exc:
+            raise OperationsConflictError("loại sự cố không thuộc danh mục") from exc
         if due_at <= created_at:
             raise OperationsConflictError("hạn sự cố phải sau thời điểm lập")
         if self.incident_assignees is None:
             raise OperationsDependencyUnavailable("chưa cấu hình dịch vụ xác minh người được giao sự cố")
-        if not self.incident_assignees.is_eligible_assignee(site_id, assignee_id, kind=kind):
+        if not self.incident_assignees.is_eligible_assignee(site_id, assignee_id, kind=normalized_kind):
             raise OperationsConflictError("người được giao không đủ điều kiện tại cơ sở")
         if any((alert_id, order_id, placement_id)) and not self.incident_assignees.is_valid_target(
             site_id, alert_id=alert_id, order_id=order_id, placement_id=placement_id,
@@ -138,8 +142,9 @@ class OperationsService:
         if any(row.site_id == site_id and row.code == code for row in self.repository.list_incidents(site_id)):
             raise OperationsConflictError("mã sự cố đã tồn tại tại cơ sở")
         incident = Incident(
-            uuid4(), site_id, code, kind, assignee_id, due_at, alert_id=alert_id, order_id=order_id,
-            placement_id=placement_id, requires_confirmation=requires_confirmation,
+            uuid4(), site_id, code, normalized_kind, assignee_id, due_at,
+            alert_id=alert_id, order_id=order_id, placement_id=placement_id,
+            requires_confirmation=normalized_kind in {IncidentKind.CLEANING, IncidentKind.HYGIENE},
         )
         self.repository.put_incident(incident)
         return incident
@@ -154,6 +159,8 @@ class OperationsService:
         incident = self._incident(site_id, incident_id)
         if incident.state == "closed":
             raise OperationsConflictError("sự cố đã đóng")
+        if action == "resolved" and incident.state != "assigned":
+            raise OperationsConflictError("chỉ sự cố ở trạng thái assigned mới được ghi nhận đã xử lý")
         if actor_id != incident.assignee_id:
             raise OperationsConflictError("chỉ người được giao mới được ghi xử lý sự cố")
         record = IncidentAction(uuid4(), site_id, incident_id, actor_id, at, action, note, file_id)
@@ -165,6 +172,8 @@ class OperationsService:
     def confirm_incident(self, site_id: UUID, incident_id: UUID, *, confirmer_id: UUID, at: datetime) -> Incident:
         self._aware(at, "thời điểm xác nhận")
         incident = self._incident(site_id, incident_id)
+        if not incident.requires_confirmation:
+            raise OperationsConflictError("loại sự cố này không yêu cầu xác nhận")
         if incident.assignee_id == confirmer_id:
             raise OperationsConflictError("người xử lý không được xác nhận kết quả sự cố của mình")
         if incident.state != "resolved":

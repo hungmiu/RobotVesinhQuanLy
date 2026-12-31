@@ -11,10 +11,13 @@ from app.modules.operations.domain import AlertRule
 from app.modules.operations.repository import InMemoryOperationsRepository
 from app.modules.operations.router import (
     OperationsAccessContext,
+    create_incident,
     get_access_context,
     get_dashboard,
     get_multisite_overview,
+    get_employee_location,
     get_floor_map,
+    get_report_export_content,
     create_report,
     export_report,
     get_robot_detail,
@@ -53,7 +56,7 @@ def test_router_uses_server_context_and_scopes_results_to_server_site():
     context = make_context(Role.GS)
     repo = InMemoryOperationsRepository()
     service = OperationsService(repo)
-    rule = AlertRule(uuid4(), context.site_id, "robot", "robot", "high", 30, frozenset())
+    rule = AlertRule(uuid4(), context.site_id, "robot", "robot", "high", 30, frozenset({context.user_id}))
     repo.put_rule(rule)
     service.publish_signal(
         context.site_id, rule.id, event_key="e1", fingerprint="fault", summary="local fault", at=NOW,
@@ -253,3 +256,110 @@ def test_field_reporter_cannot_read_site_dashboard():
         get_dashboard(floor_id=None, day=None, shift_id=None,
                       context=context, service=OperationsService(InMemoryOperationsRepository()))
     assert denied.value.status_code == 403
+
+
+def test_incident_kind_schema_normalizes_case_and_rejects_unknown_values():
+    from pydantic import ValidationError
+
+    from app.modules.operations.schemas import IncidentCreate
+
+    body = IncidentCreate.model_validate({
+        "code": "INC-CASE", "kind": "CLEANING", "assignee_id": str(uuid4()),
+        "due_at": (NOW + timedelta(hours=1)).isoformat(),
+    })
+    assert body.kind.value == "cleaning"
+
+    with pytest.raises(ValidationError):
+        IncidentCreate.model_validate({
+            "code": "INC-UNKNOWN", "kind": "made-up", "assignee_id": str(uuid4()),
+            "due_at": (NOW + timedelta(hours=1)).isoformat(),
+        })
+
+
+def test_incident_route_derives_confirmation_from_normalized_kind():
+    context = make_context(Role.QL)
+
+    class Assignees:
+        def is_eligible_assignee(self, site_id, user_id, *, kind):
+            return True
+
+    service = OperationsService(InMemoryOperationsRepository(), incident_assignees=Assignees())
+    from app.modules.operations.schemas import IncidentCreate
+    body = IncidentCreate(
+        code="INC-ROUTE", kind="CLEANING", assignee_id=uuid4(), due_at=NOW + timedelta(hours=1),
+    )
+
+    incident = create_incident(body, context=context, service=service)
+
+    assert incident.kind == "cleaning"
+    assert incident.requires_confirmation is True
+
+
+def test_alert_list_marks_acknowledgement_deadlines_that_have_passed():
+    context = make_context(Role.GS)
+    repo = InMemoryOperationsRepository()
+    rule = AlertRule(uuid4(), context.site_id, "late", "fault", "high", 30, frozenset({context.user_id}))
+    repo.put_rule(rule)
+    service = OperationsService(repo)
+    service.publish_signal(
+        context.site_id, rule.id, event_key="late-event", fingerprint="late", summary="Late ack",
+        at=context.now - timedelta(minutes=1),
+    )
+
+    [alert] = list_alerts(context=context, service=service)
+
+    assert alert.ack_overdue is True
+
+
+def test_employee_location_checks_permission_before_query_and_hides_missing_for_scoped_user():
+    context = make_context(Role.TK)
+
+    class MustNotLookup:
+        def employee_location(self, site_id, employee_id, *, now):
+            raise AssertionError("location lookup ran before access check")
+
+    with pytest.raises(HTTPException) as denied:
+        get_employee_location(uuid4(), context=context, service=MustNotLookup())
+
+    assert denied.value.status_code == 403
+
+
+def test_employee_location_returns_403_for_an_out_of_scope_floor():
+    base = make_context(Role.GS)
+    allowed_floor, hidden_floor, employee_id = uuid4(), uuid4(), uuid4()
+    grant = replace(base.grants[0], scopes=frozenset({("floor", allowed_floor)}))
+    context = replace(base, grants=[grant])
+
+    class LocationService:
+        def employee_location(self, site_id, employee_id, *, now):
+            from app.modules.operations.domain import StaffLocation
+            return StaffLocation(site_id, employee_id, hidden_floor, None, now, now + timedelta(minutes=1))
+
+    with pytest.raises(HTTPException) as denied:
+        get_employee_location(employee_id, context=context, service=LocationService())
+
+    assert denied.value.status_code == 403
+
+
+def test_report_export_denial_happens_before_report_or_export_lookup():
+    context = make_context(Role.GS)
+
+    class MustNotLookup:
+        lookups = 0
+
+        def get_report(self, site_id, report_id):
+            self.lookups += 1
+            raise AssertionError("report lookup ran before export permission check")
+
+        def get_report_export(self, site_id, export_id):
+            self.lookups += 1
+            raise AssertionError("export lookup ran before export permission check")
+
+    service = MustNotLookup()
+    with pytest.raises(HTTPException) as report_denied:
+        export_report(uuid4(), context=context, service=service)
+    assert report_denied.value.status_code == 403
+    with pytest.raises(HTTPException) as export_denied:
+        get_report_export_content(uuid4(), context=context, service=service)
+    assert export_denied.value.status_code == 403
+    assert service.lookups == 0

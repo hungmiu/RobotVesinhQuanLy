@@ -178,6 +178,18 @@ def test_repeated_signal_is_deduplicated_by_event_key_and_open_alert_fingerprint
     assert repo.list_receipts(site_id, first.id) == [(next(iter(rule.recipients)), "pending")]
 
 
+def test_enabled_alert_rule_requires_at_least_one_recipient():
+    from app.modules.operations.domain import OperationsRuleError
+
+    with pytest.raises(OperationsRuleError, match="người nhận"):
+        AlertRule(uuid4(), uuid4(), "no-recipient", "fault", "high", 30, frozenset())
+
+    disabled = AlertRule(uuid4(), uuid4(), "disabled", "fault", "high", 30, frozenset(), enabled=False)
+    assert disabled.enabled is False
+    with pytest.raises(OperationsRuleError, match="người nhận"):
+        replace(disabled, enabled=True)
+
+
 def test_acknowledgement_requires_recipient_and_preserves_ack_deadline():
     _repo, service, site_id, rule, _source = make_service()
     alert = service.publish_signal(
@@ -210,7 +222,7 @@ def test_incident_handler_cannot_confirm_or_close_own_incident():
     handler, reviewer = uuid4(), uuid4()
     incident = service.create_incident(
         site_id, code="INC-1", kind="cleaning", assignee_id=handler,
-        due_at=NOW + timedelta(hours=1), created_at=NOW, requires_confirmation=True,
+        due_at=NOW + timedelta(hours=1), created_at=NOW,
     )
     service.record_incident_action(
         site_id, incident.id, actor_id=handler, action="resolved", note="Đã xử lý tại chỗ", at=NOW,
@@ -227,13 +239,51 @@ def test_incident_handler_cannot_confirm_or_close_own_incident():
     assert closed.state == "closed"
 
 
+def test_resolved_action_cannot_reopen_a_confirmed_incident():
+    repo, _service, site_id, _rule, _source = make_service()
+    service = OperationsService(repo, incident_assignees=EligibleAssignee())
+    handler, reviewer = uuid4(), uuid4()
+    incident = service.create_incident(
+        site_id, code="INC-REOPEN", kind="cleaning", assignee_id=handler,
+        due_at=NOW + timedelta(hours=1), created_at=NOW,
+    )
+    service.record_incident_action(
+        site_id, incident.id, actor_id=handler, action="resolved", note="Done", at=NOW,
+    )
+    service.confirm_incident(site_id, incident.id, confirmer_id=reviewer, at=NOW)
+
+    with pytest.raises(ValueError, match="trạng thái assigned"):
+        service.record_incident_action(
+            site_id, incident.id, actor_id=handler, action="resolved", note="Again", at=NOW,
+        )
+
+    assert service._incident(site_id, incident.id).state == "confirmed"
+    assert len(repo.list_incident_actions(site_id, incident.id)) == 1
+
+
+def test_confirm_incident_is_rejected_when_kind_does_not_require_confirmation():
+    _repo, _service, site_id, _rule, _source = make_service()
+    service = OperationsService(_repo, incident_assignees=EligibleAssignee())
+    handler = uuid4()
+    incident = service.create_incident(
+        site_id, code="INC-NO-CONFIRM", kind="device", assignee_id=handler,
+        due_at=NOW + timedelta(hours=1), created_at=NOW,
+    )
+    service.record_incident_action(
+        site_id, incident.id, actor_id=handler, action="resolved", note="Done", at=NOW,
+    )
+
+    with pytest.raises(ValueError, match="không yêu cầu xác nhận"):
+        service.confirm_incident(site_id, incident.id, confirmer_id=uuid4(), at=NOW)
+
+
 def test_incident_requiring_review_cannot_close_before_an_independent_confirmation():
     repo, _service, site_id, _rule, _source = make_service()
     service = OperationsService(repo, incident_assignees=EligibleAssignee())
     handler = uuid4()
     incident = service.create_incident(
-        site_id, code="INC-2", kind="device", assignee_id=handler,
-        due_at=NOW + timedelta(hours=1), created_at=NOW, requires_confirmation=True,
+        site_id, code="INC-2", kind="hygiene", assignee_id=handler,
+        due_at=NOW + timedelta(hours=1), created_at=NOW,
     )
 
     with pytest.raises(ValueError, match="chưa được xác nhận"):
@@ -243,6 +293,25 @@ def test_incident_requiring_review_cannot_close_before_an_independent_confirmati
 class EligibleAssignee:
     def is_eligible_assignee(self, site_id, user_id, *, kind):
         return True
+
+
+def test_incident_kind_is_normalized_and_confirmation_is_derived_from_catalog():
+    _repo, _service, site_id, _rule, _source = make_service()
+    service = OperationsService(_repo, incident_assignees=EligibleAssignee())
+
+    incident = service.create_incident(
+        site_id, code="INC-KIND", kind="CLEANING", assignee_id=uuid4(),
+        due_at=NOW + timedelta(hours=1), created_at=NOW,
+    )
+
+    assert incident.kind == "cleaning"
+    assert incident.requires_confirmation is True
+
+    with pytest.raises(ValueError, match="loại sự cố"):
+        service.create_incident(
+            site_id, code="INC-UNKNOWN", kind="client-defined", assignee_id=uuid4(),
+            due_at=NOW + timedelta(hours=1), created_at=NOW,
+        )
 
 
 def test_incident_creation_fails_closed_without_assignee_service():

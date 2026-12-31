@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from .domain import IncidentKind
+
 
 class FreshnessRead(BaseModel):
     source_id: UUID
@@ -38,6 +40,7 @@ class AlertRead(BaseModel):
     state: str
     ack_due: datetime
     owner_id: UUID | None
+    ack_overdue: bool
 
 
 class AlertAckRead(AlertRead):
@@ -56,7 +59,7 @@ class DashboardRead(BaseModel):
 
 class IncidentCreate(BaseModel):
     code: str = Field(min_length=1, max_length=80)
-    kind: str = Field(min_length=1, max_length=80)
+    kind: IncidentKind
     assignee_id: UUID
     due_at: datetime
     alert_id: UUID | None = None
@@ -74,7 +77,7 @@ class IncidentRead(BaseModel):
     id: UUID
     site_id: UUID
     code: str
-    kind: str
+    kind: IncidentKind
     assignee_id: UUID
     due_at: datetime
     state: str

@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from inspect import getsource, iscoroutinefunction
 from uuid import uuid4
 
 import pytest
@@ -8,6 +9,7 @@ from app.modules.admin.domain import Grant, Role
 from app.modules.field.domain import (
     FieldAccessContext, FieldAssignment, FieldInspection, InspectionOutcome, StoredFile,
 )
+from app.modules.field import router as field_router
 from app.modules.field.repository import InMemoryFieldRepository
 from app.modules.field.service import FieldDependencyUnavailable, FieldForbiddenError, FieldService
 
@@ -114,6 +116,11 @@ def test_photo_upload_derives_hash_size_and_mime_from_bytes_and_attaches_to_assi
     )
     assert retry.id == evidence.id
     assert len(store.saved) == 1
+
+
+def test_evidence_service_method_is_synchronous_for_threadpool_dispatch():
+    assert iscoroutinefunction(FieldService.submit_evidence) is False
+    assert "run_in_threadpool" in getsource(field_router.submit_evidence)
 
 
 @pytest.mark.parametrize(

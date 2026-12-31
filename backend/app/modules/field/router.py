@@ -8,6 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
 
 from .domain import FieldAccessContext, OfflineOperation, SyncResult
 from .schemas import (
@@ -138,7 +139,7 @@ async def submit_evidence(
         if len(content) > service.max_image_bytes:
             raise HTTPException(status_code=413, detail="dung lượng ảnh vượt giới hạn")
     content_type = request.headers.get("content-type", "")
-    return _call(lambda: service.submit_evidence(
+    return await run_in_threadpool(_call, lambda: service.submit_evidence(
         context, assignment_id, content=bytes(content), content_type=content_type, kind=kind,
         captured_at=captured_at, idempotency_key=idempotency_key,
     ))

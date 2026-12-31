@@ -7,7 +7,7 @@ from threading import RLock
 from typing import Protocol
 from uuid import UUID
 
-from .domain import Alert, AlertRule, FreshnessCheck, FreshnessSource, Receipt, Signal
+from .domain import Alert, AlertRule, FreshnessCheck, FreshnessSource, Incident, IncidentAction, Receipt, Signal
 
 
 class OperationsRepository(Protocol):
@@ -29,6 +29,11 @@ class OperationsRepository(Protocol):
     def put_receipt(self, receipt: Receipt) -> None: ...
     def get_receipt(self, site_id: UUID, alert_id: UUID, recipient_id: UUID) -> Receipt | None: ...
     def list_receipts(self, site_id: UUID, alert_id: UUID) -> list[tuple[UUID, str]]: ...
+    def get_incident(self, site_id: UUID, incident_id: UUID) -> Incident | None: ...
+    def list_incidents(self, site_id: UUID) -> list[Incident]: ...
+    def put_incident(self, incident: Incident) -> None: ...
+    def add_incident_action(self, action: IncidentAction) -> None: ...
+    def list_incident_actions(self, site_id: UUID, incident_id: UUID) -> list[IncidentAction]: ...
 
 
 class InMemoryOperationsRepository:
@@ -40,6 +45,8 @@ class InMemoryOperationsRepository:
         self.alerts: dict[tuple[UUID, UUID], Alert] = {}
         self.signals: dict[tuple[UUID, UUID], Signal] = {}
         self.receipts: dict[tuple[UUID, UUID, UUID], Receipt] = {}
+        self.incidents: dict[tuple[UUID, UUID], Incident] = {}
+        self.incident_actions: list[IncidentAction] = []
 
     def transaction(self) -> AbstractContextManager[None]:
         return self._lock
@@ -99,3 +106,19 @@ class InMemoryOperationsRepository:
     def list_receipts(self, site_id: UUID, alert_id: UUID) -> list[tuple[UUID, str]]:
         return [(row.recipient_id, row.state) for (owner_site, owner_alert, _), row in self.receipts.items()
                 if owner_site == site_id and owner_alert == alert_id]
+
+    def get_incident(self, site_id: UUID, incident_id: UUID) -> Incident | None:
+        return self.incidents.get((site_id, incident_id))
+
+    def list_incidents(self, site_id: UUID) -> list[Incident]:
+        return [row for (owner_site, _), row in self.incidents.items() if owner_site == site_id]
+
+    def put_incident(self, incident: Incident) -> None:
+        self.incidents[(incident.site_id, incident.id)] = incident
+
+    def add_incident_action(self, action: IncidentAction) -> None:
+        self.incident_actions.append(action)
+
+    def list_incident_actions(self, site_id: UUID, incident_id: UUID) -> list[IncidentAction]:
+        return [action for action in self.incident_actions
+                if action.site_id == site_id and action.incident_id == incident_id]

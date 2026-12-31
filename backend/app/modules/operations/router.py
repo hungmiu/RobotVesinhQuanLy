@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Callable
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.modules.admin.domain import Grant, is_allowed
 
-from .schemas import AlertAckRead, AlertRead, FreshnessRead, SignalCreate
-from .service import OperationsNotFoundError, OperationsService
+from .schemas import (
+    AlertAckRead, AlertRead, DashboardRead, FreshnessRead, IncidentActionCreate, IncidentActionRead,
+    IncidentCreate, IncidentRead, SignalCreate,
+)
+from .service import OperationsDependencyUnavailable, OperationsNotFoundError, OperationsService
 
 
 router = APIRouter(prefix="/api/operations", tags=["operations"])
@@ -57,6 +60,8 @@ def _call(operation):
         return operation()
     except OperationsNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OperationsDependencyUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -78,6 +83,20 @@ def check_freshness(
 ):
     _require_any(context, READ_PERMISSIONS)
     return _call(lambda: service.check_freshness(context.site_id, now=context.now))
+
+
+@router.get("/dashboard", response_model=DashboardRead)
+def get_dashboard(
+    floor_id: UUID | None = Query(default=None),
+    day: date | None = Query(default=None),
+    shift_id: UUID | None = Query(default=None),
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    _require_any(context, READ_PERMISSIONS)
+    return _call(lambda: service.dashboard(
+        context.site_id, now=context.now, floor_id=floor_id, day=day, shift_id=shift_id,
+    ))
 
 
 @router.get("/alerts", response_model=list[AlertRead])
@@ -111,4 +130,66 @@ def acknowledge_alert(
     _require_any(context, ALERT_RECEIVE_PERMISSIONS)
     result = _call(lambda: service.acknowledge_alert(context.site_id, alert_id, context.user_id, now=context.now))
     return AlertAckRead(**result.__dict__, received_at=context.now)
+
+
+@router.get("/incidents", response_model=list[IncidentRead])
+def list_incidents(
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    _require_any(context, READ_PERMISSIONS)
+    return service.list_incidents(context.site_id)
+
+
+@router.post("/incidents", response_model=IncidentRead, status_code=status.HTTP_201_CREATED)
+def create_incident(
+    body: IncidentCreate,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    _require_any(context, ("03.dispatch",))
+    return _call(lambda: service.create_incident(
+        context.site_id, code=body.code, kind=body.kind, assignee_id=body.assignee_id,
+        due_at=body.due_at, created_at=context.now,
+        requires_confirmation=body.kind in {"cleaning", "hygiene"}, alert_id=body.alert_id,
+        order_id=body.order_id, placement_id=body.placement_id,
+    ))
+
+
+@router.post("/incidents/{incident_id}/actions", response_model=IncidentActionRead)
+def record_incident_action(
+    incident_id: UUID,
+    body: IncidentActionCreate,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    _require_any(context, ("03.handle_fault", "03.report_fault", "03.report_blocker"))
+    return _call(lambda: service.record_incident_action(
+        context.site_id, incident_id, actor_id=context.user_id, action=body.action,
+        note=body.note, file_id=body.file_id, at=context.now,
+    ))
+
+
+@router.post("/incidents/{incident_id}/confirm", response_model=IncidentRead)
+def confirm_incident(
+    incident_id: UUID,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    _require_any(context, ("03.inspect",))
+    return _call(lambda: service.confirm_incident(
+        context.site_id, incident_id, confirmer_id=context.user_id, at=context.now,
+    ))
+
+
+@router.post("/incidents/{incident_id}/close", response_model=IncidentRead)
+def close_incident(
+    incident_id: UUID,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    _require_any(context, ("03.dispatch",))
+    return _call(lambda: service.close_incident(
+        context.site_id, incident_id, actor_id=context.user_id, at=context.now,
+    ))
 

@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from typing import Protocol
 from uuid import UUID, uuid4
 
-from .domain import Alert, AlertRule, Freshness, FreshnessCheck, FreshnessSource, Receipt, Signal
+from .domain import (
+    Alert, AlertRule, DashboardSnapshot, Freshness, FreshnessCheck, FreshnessSource,
+    Incident, IncidentAction, Receipt, Signal,
+)
 from .repository import OperationsRepository
 
 
@@ -18,9 +22,141 @@ class OperationsConflictError(ValueError):
     pass
 
 
+class OperationsDependencyUnavailable(RuntimeError):
+    pass
+
+
+class WorkSummaryProvider(Protocol):
+    def summarize(
+        self, site_id: UUID, *, floor_id: UUID | None, day: date | None, shift_id: UUID | None,
+        now: datetime,
+    ) -> dict[str, int]: ...
+
+
+class InventorySummaryProvider(Protocol):
+    def count_low_stock(self, site_id: UUID) -> int: ...
+
+
+class RobotSummaryProvider(Protocol):
+    def count_faulty_robots(self, site_id: UUID, *, floor_id: UUID | None) -> int: ...
+
+
+class IncidentAssigneeProvider(Protocol):
+    def is_eligible_assignee(self, site_id: UUID, user_id: UUID, *, kind: str) -> bool: ...
+    def is_valid_target(
+        self, site_id: UUID, *, alert_id: UUID | None, order_id: UUID | None,
+        placement_id: UUID | None,
+    ) -> bool: ...
+
+
 class OperationsService:
-    def __init__(self, repository: OperationsRepository) -> None:
+    def __init__(
+        self, repository: OperationsRepository, *, work_summary: WorkSummaryProvider | None = None,
+        inventory_summary: InventorySummaryProvider | None = None,
+        robot_summary: RobotSummaryProvider | None = None,
+        incident_assignees: IncidentAssigneeProvider | None = None,
+    ) -> None:
         self.repository = repository
+        self.work_summary = work_summary
+        self.inventory_summary = inventory_summary
+        self.robot_summary = robot_summary
+        self.incident_assignees = incident_assignees
+
+    def dashboard(
+        self, site_id: UUID, *, now: datetime, floor_id: UUID | None, day: date | None,
+        shift_id: UUID | None,
+    ) -> DashboardSnapshot:
+        providers = (self.work_summary, self.inventory_summary, self.robot_summary)
+        if any(provider is None for provider in providers):
+            raise OperationsDependencyUnavailable("chưa cấu hình đủ nguồn tiến độ, vật tư và trạng thái robot")
+        work = self.work_summary.summarize(
+            site_id, floor_id=floor_id, day=day, shift_id=shift_id, now=now,
+        )
+        low_stock = self.inventory_summary.count_low_stock(site_id)
+        faulty_robots = self.robot_summary.count_faulty_robots(site_id, floor_id=floor_id)
+        freshness = self.check_freshness(site_id, now=now)
+        open_alerts = sum(alert.state in {"open", "acknowledged"} for alert in self.repository.list_alerts(site_id))
+        return DashboardSnapshot(
+            site_id, now, work, open_alerts, sum(row.state == "stale" for row in freshness),
+            low_stock, faulty_robots,
+        )
+
+    def create_incident(
+        self, site_id: UUID, *, code: str, kind: str, assignee_id: UUID, due_at: datetime,
+        created_at: datetime, requires_confirmation: bool = False, alert_id: UUID | None = None,
+        order_id: UUID | None = None, placement_id: UUID | None = None,
+    ) -> Incident:
+        self._aware(created_at, "thời điểm lập sự cố")
+        self._aware(due_at, "hạn sự cố")
+        self._required(code, "mã sự cố")
+        self._required(kind, "loại sự cố")
+        if due_at <= created_at:
+            raise OperationsConflictError("hạn sự cố phải sau thời điểm lập")
+        if self.incident_assignees is None:
+            raise OperationsDependencyUnavailable("chưa cấu hình dịch vụ xác minh người được giao sự cố")
+        if not self.incident_assignees.is_eligible_assignee(site_id, assignee_id, kind=kind):
+            raise OperationsConflictError("người được giao không đủ điều kiện tại cơ sở")
+        if any((alert_id, order_id, placement_id)) and not self.incident_assignees.is_valid_target(
+            site_id, alert_id=alert_id, order_id=order_id, placement_id=placement_id,
+        ):
+            raise OperationsConflictError("tài nguyên liên kết không thuộc cơ sở")
+        if any(row.site_id == site_id and row.code == code for row in self.repository.list_incidents(site_id)):
+            raise OperationsConflictError("mã sự cố đã tồn tại tại cơ sở")
+        incident = Incident(
+            uuid4(), site_id, code, kind, assignee_id, due_at, alert_id=alert_id, order_id=order_id,
+            placement_id=placement_id, requires_confirmation=requires_confirmation,
+        )
+        self.repository.put_incident(incident)
+        return incident
+
+    def record_incident_action(
+        self, site_id: UUID, incident_id: UUID, *, actor_id: UUID, action: str, note: str,
+        at: datetime, file_id: UUID | None = None,
+    ) -> IncidentAction:
+        self._aware(at, "thời điểm xử lý")
+        self._required(action, "thao tác")
+        self._required(note, "ghi chú")
+        incident = self._incident(site_id, incident_id)
+        if incident.state == "closed":
+            raise OperationsConflictError("sự cố đã đóng")
+        if actor_id != incident.assignee_id:
+            raise OperationsConflictError("chỉ người được giao mới được ghi xử lý sự cố")
+        record = IncidentAction(uuid4(), site_id, incident_id, actor_id, at, action, note, file_id)
+        self.repository.add_incident_action(record)
+        if action == "resolved":
+            self.repository.put_incident(replace(incident, state="resolved"))
+        return record
+
+    def confirm_incident(self, site_id: UUID, incident_id: UUID, *, confirmer_id: UUID, at: datetime) -> Incident:
+        self._aware(at, "thời điểm xác nhận")
+        incident = self._incident(site_id, incident_id)
+        if incident.assignee_id == confirmer_id:
+            raise OperationsConflictError("người xử lý không được xác nhận kết quả sự cố của mình")
+        if incident.state != "resolved":
+            raise OperationsConflictError("sự cố chưa được xử lý để xác nhận")
+        if incident.confirmed_by_id is not None:
+            raise OperationsConflictError("sự cố đã được xác nhận")
+        updated = replace(incident, state="confirmed", confirmed_by_id=confirmer_id, confirmed_at=at)
+        self.repository.put_incident(updated)
+        return updated
+
+    def close_incident(self, site_id: UUID, incident_id: UUID, *, actor_id: UUID, at: datetime) -> Incident:
+        self._aware(at, "thời điểm đóng sự cố")
+        incident = self._incident(site_id, incident_id)
+        if incident.assignee_id == actor_id:
+            raise OperationsConflictError("người xử lý không được tự đóng sự cố của mình")
+        if incident.state == "closed":
+            raise OperationsConflictError("sự cố đã đóng")
+        if incident.requires_confirmation and incident.confirmed_by_id is None:
+            raise OperationsConflictError("sự cố chưa được xác nhận độc lập")
+        if not incident.requires_confirmation and incident.state != "resolved":
+            raise OperationsConflictError("sự cố chưa được ghi nhận xử lý")
+        updated = replace(incident, state="closed", closed_by_id=actor_id, closed_at=at)
+        self.repository.put_incident(updated)
+        return updated
+
+    def list_incidents(self, site_id: UUID) -> list[Incident]:
+        return self.repository.list_incidents(site_id)
 
     def check_freshness(self, site_id: UUID, *, now: datetime) -> list[Freshness]:
         self._aware(now, "thời điểm kiểm tra")
@@ -147,6 +283,12 @@ class OperationsService:
         value = self.repository.get_alert(site_id, alert_id)
         if value is None:
             raise OperationsNotFoundError("không tìm thấy cảnh báo tại cơ sở")
+        return value
+
+    def _incident(self, site_id: UUID, incident_id: UUID) -> Incident:
+        value = self.repository.get_incident(site_id, incident_id)
+        if value is None:
+            raise OperationsNotFoundError("không tìm thấy sự cố tại cơ sở")
         return value
 
     @staticmethod

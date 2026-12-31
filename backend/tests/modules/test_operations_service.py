@@ -118,3 +118,90 @@ def test_signal_from_another_site_is_not_visible():
     )
 
     assert repo.list_alerts(uuid4()) == []
+
+
+def test_incident_handler_cannot_confirm_or_close_own_incident():
+    repo, _service, site_id, _rule, _source = make_service()
+    service = OperationsService(repo, incident_assignees=EligibleAssignee())
+    handler, reviewer = uuid4(), uuid4()
+    incident = service.create_incident(
+        site_id, code="INC-1", kind="cleaning", assignee_id=handler,
+        due_at=NOW + timedelta(hours=1), created_at=NOW, requires_confirmation=True,
+    )
+    service.record_incident_action(
+        site_id, incident.id, actor_id=handler, action="resolved", note="Đã xử lý tại chỗ", at=NOW,
+    )
+
+    with pytest.raises(ValueError, match="người xử lý"):
+        service.confirm_incident(site_id, incident.id, confirmer_id=handler, at=NOW)
+    with pytest.raises(ValueError, match="người xử lý"):
+        service.close_incident(site_id, incident.id, actor_id=handler, at=NOW)
+
+    confirmed = service.confirm_incident(site_id, incident.id, confirmer_id=reviewer, at=NOW)
+    closed = service.close_incident(site_id, incident.id, actor_id=uuid4(), at=NOW)
+    assert confirmed.confirmed_by_id == reviewer
+    assert closed.state == "closed"
+
+
+def test_incident_requiring_review_cannot_close_before_an_independent_confirmation():
+    repo, _service, site_id, _rule, _source = make_service()
+    service = OperationsService(repo, incident_assignees=EligibleAssignee())
+    handler = uuid4()
+    incident = service.create_incident(
+        site_id, code="INC-2", kind="device", assignee_id=handler,
+        due_at=NOW + timedelta(hours=1), created_at=NOW, requires_confirmation=True,
+    )
+
+    with pytest.raises(ValueError, match="chưa được xác nhận"):
+        service.close_incident(site_id, incident.id, actor_id=uuid4(), at=NOW)
+
+
+class EligibleAssignee:
+    def is_eligible_assignee(self, site_id, user_id, *, kind):
+        return True
+
+
+def test_incident_creation_fails_closed_without_assignee_service():
+    _repo, service, site_id, _rule, _source = make_service()
+    with pytest.raises(RuntimeError, match="xác minh người được giao"):
+        service.create_incident(
+            site_id, code="INC-3", kind="device", assignee_id=uuid4(),
+            due_at=NOW + timedelta(hours=1), created_at=NOW,
+        )
+
+
+class WorkSummary:
+    def summarize(self, site_id, *, floor_id, day, shift_id, now):
+        return {"due": 8, "unassigned": 2, "overdue": 1, "closed": 5}
+
+
+class StockSummary:
+    def count_low_stock(self, site_id):
+        return 3
+
+
+class RobotSummary:
+    def count_faulty_robots(self, site_id, *, floor_id):
+        return 1
+
+
+def test_dashboard_combines_alert_freshness_work_and_inventory_snapshot():
+    repo, _service, site_id, _rule, _source = make_service()
+    service = OperationsService(
+        repo, work_summary=WorkSummary(), inventory_summary=StockSummary(), robot_summary=RobotSummary(),
+    )
+    snapshot = service.dashboard(site_id, now=NOW, floor_id=None, day=None, shift_id=None)
+
+    assert snapshot.open_alerts == 1
+    assert snapshot.stale_sources == 1
+    assert snapshot.low_stock == 3
+    assert snapshot.faulty_robots == 1
+    assert snapshot.tickets == {"due": 8, "unassigned": 2, "overdue": 1, "closed": 5}
+
+
+def test_dashboard_fails_closed_when_required_owner_service_is_missing():
+    _repo, service, site_id, _rule, _source = make_service()
+    from app.modules.operations.service import OperationsDependencyUnavailable
+
+    with pytest.raises(OperationsDependencyUnavailable):
+        service.dashboard(site_id, now=NOW, floor_id=None, day=None, shift_id=None)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 
@@ -110,4 +110,54 @@ class Receipt:
     recipient_id: UUID
     state: str = "pending"
     received_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Incident:
+    id: UUID
+    site_id: UUID
+    code: str
+    kind: str
+    assignee_id: UUID
+    due_at: datetime
+    state: str = "assigned"
+    alert_id: UUID | None = None
+    order_id: UUID | None = None
+    placement_id: UUID | None = None
+    requires_confirmation: bool = False
+    confirmed_by_id: UUID | None = None
+    confirmed_at: datetime | None = None
+    closed_by_id: UUID | None = None
+    closed_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class IncidentAction:
+    id: UUID
+    site_id: UUID
+    incident_id: UUID
+    actor_id: UUID
+    at: datetime
+    action: str
+    note: str
+    file_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class DashboardSnapshot:
+    site_id: UUID
+    sampled_at: datetime
+    tickets: dict[str, int]
+    open_alerts: int
+    stale_sources: int
+    low_stock: int
+    faulty_robots: int = 0
+
+
+@dataclass(frozen=True)
+class ReportComparison:
+    id: UUID
+    site_id: UUID
+    as_of: datetime
+    metrics: dict[str, int | float]
 

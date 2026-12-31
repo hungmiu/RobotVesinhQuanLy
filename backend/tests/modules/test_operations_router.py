@@ -11,6 +11,7 @@ from app.modules.operations.repository import InMemoryOperationsRepository
 from app.modules.operations.router import (
     OperationsAccessContext,
     get_access_context,
+    get_dashboard,
     get_operations_service,
     list_alerts,
 )
@@ -72,3 +73,13 @@ def test_context_dependency_returns_only_configured_server_provider_result():
         state=SimpleNamespace(operations_access_context_provider=lambda _request: context),
     ))
     assert get_access_context(request) is context
+
+
+def test_dashboard_route_returns_503_if_owner_service_protocols_are_unavailable():
+    context = make_context(Role.GS)
+    with pytest.raises(HTTPException) as unavailable:
+        get_dashboard(
+            floor_id=None, day=None, shift_id=None, context=context,
+            service=OperationsService(InMemoryOperationsRepository()),
+        )
+    assert unavailable.value.status_code == 503

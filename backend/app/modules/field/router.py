@@ -189,9 +189,18 @@ def sync_offline_operations(
             op_id=item.op_id, assignment_id=item.assignment_id, base_ver=item.base_ver,
             kind=item.kind, payload=item.payload, happened_at=item.happened_at,
         )
-        result: SyncResult = _call(lambda: service.sync_operation(
-            context, client_id=body.client_id, operation=operation,
-        ))
+        try:
+            result: SyncResult = _call(lambda: service.sync_operation(
+                context, client_id=body.client_id, operation=operation,
+            ))
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            results.append(SyncResultRead(
+                op_id=item.op_id, state="deferred", reason=str(exc.detail), current_ver=None,
+                result=None, replayed=False, code="dependency_unavailable",
+            ))
+            continue
         results.append(SyncResultRead(**result.__dict__))
     return OfflineSyncRead(client_id=body.client_id, results=results)
 

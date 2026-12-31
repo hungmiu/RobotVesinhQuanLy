@@ -31,10 +31,11 @@ export interface OfflineOperation {
 
 export interface SyncResult {
   op_id: string;
-  state: "accepted" | "conflict" | "rejected";
+  state: "accepted" | "conflict" | "rejected" | "deferred";
   reason: string | null;
   current_ver: number | null;
   replayed: boolean;
+  code?: string | null;
 }
 
 export interface QueuedOperation extends OfflineOperation {
@@ -132,6 +133,9 @@ export class FieldOfflineQueue {
     this.snapshot.operations = this.snapshot.operations.map((operation) => {
       const result = byId.get(operation.op_id);
       if (!result) return operation;
+      if (result.state === "deferred") {
+        return { ...operation, reason: result.reason, current_ver: result.current_ver };
+      }
       return {
         ...operation,
         status: result.state === "accepted" ? "sent" : result.state,

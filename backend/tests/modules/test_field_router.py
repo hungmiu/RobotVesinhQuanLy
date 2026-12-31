@@ -1,11 +1,16 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 
-from app.modules.field.router import _call, _check_bounded_body_size, get_access_context, get_field_service
-from app.modules.field.schemas import CheckinCreate
-from app.modules.field.service import FieldForbiddenError
+from app.modules.field.domain import SyncResult
+from app.modules.field.router import (
+    _call, _check_bounded_body_size, get_access_context, get_field_service, sync_offline_operations,
+)
+from app.modules.field.schemas import CheckinCreate, OfflineOperationCreate, OfflineSyncCreate
+from app.modules.field.service import FieldDependencyUnavailable, FieldForbiddenError
 
 
 def test_router_dependencies_fail_closed_when_context_or_service_is_missing():
@@ -59,4 +64,29 @@ def test_offline_sync_caps_chunked_body_without_content_length():
         _check_bounded_body_size(None, 12, max_bytes=10)
 
     assert error.value.status_code == 413
+
+
+def test_offline_sync_defers_one_provider_failure_and_keeps_other_results():
+    first_id, deferred_id, last_id = uuid4(), uuid4(), uuid4()
+
+    class Service:
+        def sync_operation(self, _context, *, client_id, operation):
+            if operation.op_id == deferred_id:
+                raise FieldDependencyUnavailable("cleaning provider temporarily unavailable")
+            return SyncResult(operation.op_id, "accepted")
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        field_access_context_provider=lambda _request: object(),
+    )))
+    body = OfflineSyncCreate(client_id=uuid4(), operations=[
+        OfflineOperationCreate(
+            op_id=op_id, assignment_id=uuid4(), base_ver=1, kind="checkin",
+            happened_at=datetime(2026, 12, 31, 9, tzinfo=timezone.utc),
+        ) for op_id in (first_id, deferred_id, last_id)
+    ])
+
+    response = sync_offline_operations(body, request, Service())
+
+    assert [result.state for result in response.results] == ["accepted", "deferred", "accepted"]
+    assert response.results[1].code == "dependency_unavailable"
 

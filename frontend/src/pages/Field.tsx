@@ -8,7 +8,7 @@ type Checkin = { id: string; assignment_id: string; checkpoint_id: string; at: s
 type Evidence = { id: string; assignment_id: string; digest: string; size_bytes: number; mime: string; state: string };
 type SyncResponse = {
   client_id: string;
-  results: { op_id: string; state: "accepted" | "conflict" | "rejected"; reason: string | null; current_ver: number | null; replayed: boolean; code?: string | null }[];
+  results: { op_id: string; state: "accepted" | "conflict" | "rejected" | "deferred"; reason: string | null; current_ver: number | null; replayed: boolean; code?: string | null }[];
 };
 
 const statusText = { pending: "Chờ gửi", sent: "Đã gửi", conflict: "Xung đột", rejected: "Bị từ chối" } as const;
@@ -228,7 +228,9 @@ export default function Field() {
       setSnapshot(queue.getSnapshot());
       setMessage(accessRevoked
         ? "Quyền hoặc phân công đã thay đổi. Dữ liệu công việc và ảnh cục bộ đã được xóa; chỉ còn biên nhận trạng thái."
-        : `Đã nhận kết quả cho ${response.results.length} thao tác.`);
+        : response.results.some((result) => result.state === "deferred")
+          ? "Một số thao tác tạm hoãn do dịch vụ phụ thuộc chưa sẵn sàng. Các thao tác này vẫn chờ gửi để thử lại."
+          : `Đã nhận kết quả cho ${response.results.length} thao tác.`);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.code === "access_revoked")) {
         queue.clear();

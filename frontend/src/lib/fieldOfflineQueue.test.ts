@@ -85,6 +85,18 @@ describe("FieldOfflineQueue", () => {
     expect(queue.getSnapshot().operations[1].reason).toBe("version changed");
   });
 
+  it("keeps deferred operations pending for a later retry", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue(operation("op-deferred"));
+    queue.mergeResults([
+      { op_id: "op-deferred", state: "deferred", code: "dependency_unavailable", reason: "try again", current_ver: null, replayed: false },
+    ]);
+
+    expect(queue.pending().map((row) => row.op_id)).toEqual(["op-deferred"]);
+    expect(queue.getSnapshot().operations[0].reason).toBe("try again");
+  });
+
   it("resets old account and site data when a different device package is installed", () => {
     const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
     queue.installPackage(downloaded);

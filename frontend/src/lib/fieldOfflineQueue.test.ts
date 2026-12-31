@@ -105,4 +105,18 @@ describe("FieldOfflineQueue", () => {
 
     expect(queue.nextBaseVersion("assignment-a")).toBe(8);
   });
+
+  it("removes work and evidence payloads when the server reports revoked access but keeps status receipts", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue({ ...operation("op-photo", "evidence"), payload: { content_base64: "private-image" } });
+    queue.mergeResults([
+      { op_id: "op-photo", state: "rejected", reason: "worker grant is no longer active", current_ver: null, replayed: false },
+    ]);
+    queue.clearSensitiveData();
+
+    expect(queue.getSnapshot().package).toBeNull();
+    expect(queue.getSnapshot().operations[0].payload).toEqual({});
+    expect(queue.getSnapshot().operations[0].status).toBe("rejected");
+  });
 });

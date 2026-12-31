@@ -124,7 +124,7 @@ export default function Field() {
         setMessage("Đã lưu nháp trên thiết bị. Sẽ gửi khi có kết nối.");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Không lưu được phản hồi.");
+      setActionError(err, "Không lưu được phản hồi.");
     } finally {
       setBusy("");
     }
@@ -149,7 +149,7 @@ export default function Field() {
         setMessage("Đã lưu nháp xác nhận khu vực trên thiết bị.");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Không xác nhận được khu vực.");
+      setActionError(err, "Không xác nhận được khu vực.");
     } finally {
       setBusy("");
     }
@@ -171,7 +171,7 @@ export default function Field() {
           headers: { "Content-Type": file.type, "Idempotency-Key": idempotencyKey },
           body: file,
         });
-        if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
+        if (!response.ok) throw new ApiError(response.status, (await response.text()) || `HTTP ${response.status}`);
         const stored = await response.json() as Evidence;
         setMessage(`Đã gửi ảnh ${stored.digest.slice(0, 12)} · ${stored.size_bytes} byte.`);
       } else {
@@ -185,7 +185,7 @@ export default function Field() {
         setMessage("Ảnh đã lưu trong hàng đợi ngoại tuyến. Máy chủ sẽ kiểm tra lại tệp khi đồng bộ.");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Không lưu được ảnh bằng chứng.");
+      setActionError(err, "Không lưu được ảnh bằng chứng.");
     } finally {
       setBusy("");
     }
@@ -207,8 +207,13 @@ export default function Field() {
         }),
       });
       queue.mergeResults(response.results);
+      const accessRevoked = response.results.some((result) => result.state === "rejected"
+        && /grant|permission|quyền|reassigned|outside the worker/i.test(result.reason ?? ""));
+      if (accessRevoked) queue.clearSensitiveData();
       setSnapshot(queue.getSnapshot());
-      setMessage(`Đã nhận kết quả cho ${response.results.length} thao tác.`);
+      setMessage(accessRevoked
+        ? "Quyền hoặc phân công đã thay đổi. Dữ liệu công việc và ảnh cục bộ đã được xóa; chỉ còn biên nhận trạng thái."
+        : `Đã nhận kết quả cho ${response.results.length} thao tác.`);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         queue.clear();
@@ -228,6 +233,16 @@ export default function Field() {
       assignments: currentPackage.assignments.map((row) => row.id === updated.id ? updated : row),
     });
     saveQueue();
+  }
+
+  function setActionError(err: unknown, fallback: string) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      queue.clear();
+      setSnapshot(queue.getSnapshot());
+      setError("Quyền truy cập đã thay đổi. Dữ liệu hiện trường đã lưu trên thiết bị đã được xóa.");
+      return;
+    }
+    setError(err instanceof Error ? err.message : fallback);
   }
 
   return (

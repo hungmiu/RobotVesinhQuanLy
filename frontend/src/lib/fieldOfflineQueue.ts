@@ -135,6 +135,14 @@ export class FieldOfflineQueue {
     this.storage.removeItem(this.key);
   }
 
+  clearSensitiveData(): void {
+    this.snapshot = {
+      package: null,
+      operations: this.snapshot.operations.map((operation) => ({ ...operation, payload: {} })),
+    };
+    this.persist();
+  }
+
   private readStored(): QueueSnapshot {
     const raw = this.storage.getItem(this.key);
     if (!raw) return emptySnapshot();

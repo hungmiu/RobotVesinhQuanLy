@@ -167,6 +167,22 @@ test("an access_revoked response clears the local offline queue", async () => {
   expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
 });
 
+test("an expired session logs out and clears saved field data", async () => {
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage(packageBody);
+  queue.enqueue({
+    op_id: "expired-session-draft", assignment_id: "assignment-a", base_ver: 3, kind: "checkin",
+    payload: { checkpoint_code: "QR-A" }, happened_at: "2026-12-31T09:00:00Z",
+  });
+  mockApi({ errors: {
+    "/offline/package": { status: 401, code: "session_expired", message: "Session expired." },
+  } });
+  renderField();
+
+  expect(await screen.findByRole("heading", { name: "Đăng nhập (giả lập)" })).toBeInTheDocument();
+  expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
+});
+
 test("logout clears the offline queue before another user can sign in", async () => {
   const queue = new FieldOfflineQueue(mockStorage);
   queue.installPackage(packageBody);

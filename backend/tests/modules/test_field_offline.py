@@ -212,6 +212,68 @@ def test_offline_checkin_does_not_use_far_future_time_to_make_qr_valid():
     assert repo.list_checkins(context.site_id, assignment.id) == []
 
 
+def test_checkin_timestamp_does_not_reject_earlier_evidence_from_same_package():
+    repo, work, service, context, assignment, device_id = setup_offline()
+    accepted = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})
+    work.assignments[(context.site_id, assignment.id)] = accepted
+    repo.put_checkpoint(Checkpoint(
+        uuid4(), context.site_id, assignment.zone_id, "QR-ORDER", NOW - timedelta(minutes=1),
+        NOW + timedelta(minutes=5), "active",
+    ))
+    store = FakeFileStore()
+    service = FieldService(repo, work=work, file_store=store)
+    service.offline_package(context)
+    later_checkin = operation(
+        assignment.id, happened_at=NOW + timedelta(minutes=1), payload={"checkpoint_code": "QR-ORDER"},
+    )
+    earlier_evidence = operation(
+        assignment.id, kind="evidence", happened_at=NOW,
+        payload={
+            "content_base64": base64.b64encode(JPEG).decode("ascii"),
+            "content_type": "image/jpeg", "evidence_kind": "after",
+        },
+    )
+
+    checkin_result = service.sync_operation(context, client_id=device_id, operation=later_checkin)
+    evidence_result = service.sync_operation(context, client_id=device_id, operation=earlier_evidence)
+
+    assert checkin_result.state == "accepted"
+    assert evidence_result.state == "accepted"
+
+
+def test_teammates_have_independent_operation_time_ordering():
+    repo, work, service, context, assignment, device_id = setup_offline()
+    teammate_id = uuid4()
+    context = replace(context, user_id=assignment.owner_user_id)
+    team_assignment = FieldAssignment(**{**assignment.__dict__, "team_user_ids": frozenset({teammate_id}), "state": "accepted"})
+    work.assignments[(context.site_id, assignment.id)] = team_assignment
+    teammate_context = replace(
+        context, user_id=teammate_id,
+        grants=[replace(context.grants[0], user_id=teammate_id)],
+        now=NOW,
+    )
+    repo.put_checkpoint(Checkpoint(
+        uuid4(), context.site_id, assignment.zone_id, "QR-ACTOR-1", NOW - timedelta(minutes=1),
+        NOW + timedelta(minutes=6), "active",
+    ))
+    repo.put_checkpoint(Checkpoint(
+        uuid4(), context.site_id, assignment.zone_id, "QR-ACTOR-2", NOW - timedelta(minutes=1),
+        NOW + timedelta(minutes=6), "active",
+    ))
+    service.offline_package(context)
+    service.offline_package(teammate_context)
+
+    teammate_result = service.sync_operation(teammate_context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW + timedelta(minutes=5), payload={"checkpoint_code": "QR-ACTOR-1"},
+    ))
+    owner_result = service.sync_operation(context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW, payload={"checkpoint_code": "QR-ACTOR-2"},
+    ))
+
+    assert teammate_result.state == "accepted"
+    assert owner_result.state == "accepted", owner_result.reason
+
+
 def test_device_cannot_sync_an_assignment_that_was_not_in_its_downloaded_scope():
     _, work, service, context, assignment, device_id = setup_offline()
     service.offline_package(context)

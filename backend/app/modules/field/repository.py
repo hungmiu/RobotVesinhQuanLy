@@ -24,8 +24,10 @@ class FieldRepository(Protocol):
     def list_inspections(self, site_id: UUID, order_id: UUID) -> list[FieldInspection]: ...
     def find_sync_receipt(self, key: tuple[UUID, UUID, UUID, UUID]) -> SyncReceipt | None: ...
     def put_sync_receipt(self, key: tuple[UUID, UUID, UUID, UUID], receipt: SyncReceipt) -> None: ...
-    def last_happened_at(self, site_id: UUID, assignment_id: UUID) -> datetime | None: ...
-    def set_last_happened_at(self, site_id: UUID, assignment_id: UUID, happened_at: datetime) -> None: ...
+    def last_happened_at(self, site_id: UUID, assignment_id: UUID, actor_id: UUID, kind: str) -> datetime | None: ...
+    def set_last_happened_at(
+        self, site_id: UUID, assignment_id: UUID, actor_id: UUID, kind: str, happened_at: datetime,
+    ) -> None: ...
     def put_downloaded_assignment(
         self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID, ver: int,
         generated_at: datetime | None = None,
@@ -47,7 +49,7 @@ class InMemoryFieldRepository:
         self.evidence_idempotency: dict[tuple[UUID, UUID, UUID], FieldEvidence] = {}
         self.inspections: dict[tuple[UUID, UUID], FieldInspection] = {}
         self.sync_receipts: dict[tuple[UUID, UUID, UUID, UUID], SyncReceipt] = {}
-        self.assignment_happened_at: dict[tuple[UUID, UUID], datetime] = {}
+        self.assignment_happened_at: dict[tuple[UUID, UUID, UUID, str], datetime] = {}
         self.downloaded_assignments: dict[tuple[UUID, UUID, UUID, UUID], tuple[int, datetime | None]] = {}
 
     def transaction(self) -> AbstractContextManager[None]:
@@ -95,11 +97,13 @@ class InMemoryFieldRepository:
     def put_sync_receipt(self, key: tuple[UUID, UUID, UUID, UUID], receipt: SyncReceipt) -> None:
         self.sync_receipts[key] = receipt
 
-    def last_happened_at(self, site_id: UUID, assignment_id: UUID) -> datetime | None:
-        return self.assignment_happened_at.get((site_id, assignment_id))
+    def last_happened_at(self, site_id: UUID, assignment_id: UUID, actor_id: UUID, kind: str) -> datetime | None:
+        return self.assignment_happened_at.get((site_id, assignment_id, actor_id, kind))
 
-    def set_last_happened_at(self, site_id: UUID, assignment_id: UUID, happened_at: datetime) -> None:
-        self.assignment_happened_at[(site_id, assignment_id)] = happened_at
+    def set_last_happened_at(
+        self, site_id: UUID, assignment_id: UUID, actor_id: UUID, kind: str, happened_at: datetime,
+    ) -> None:
+        self.assignment_happened_at[(site_id, assignment_id, actor_id, kind)] = happened_at
 
     def put_downloaded_assignment(
         self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID, ver: int,

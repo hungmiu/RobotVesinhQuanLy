@@ -369,7 +369,9 @@ class FieldService:
             )
             if downloaded_at is not None and operation.happened_at < downloaded_at:
                 raise ValueError("operation time predates the downloaded package")
-            last_happened_at = self.repository.last_happened_at(context.site_id, assignment.id)
+            last_happened_at = self.repository.last_happened_at(
+                context.site_id, assignment.id, context.user_id, operation.kind,
+            )
             if last_happened_at is not None and operation.happened_at < last_happened_at:
                 raise ValueError("operation time is older than an already recorded operation")
             result_data: dict[str, object]
@@ -413,7 +415,9 @@ class FieldService:
                 }
             else:
                 raise ValueError("unsupported offline operation kind")
-            self.repository.set_last_happened_at(context.site_id, assignment.id, operation.happened_at)
+            self.repository.set_last_happened_at(
+                context.site_id, assignment.id, context.user_id, operation.kind, operation.happened_at,
+            )
             self.repository.put_downloaded_assignment(
                 context.site_id, context.user_id, client_id, assignment.id, current_ver,
             )

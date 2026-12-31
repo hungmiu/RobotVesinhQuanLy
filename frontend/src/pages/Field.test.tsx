@@ -40,6 +40,15 @@ function mockApi(options: {
     }
     const currentPackage = options.packageValue ?? packageBody;
     let body: unknown = currentPackage;
+    if (url.endsWith("/offline/sync")) {
+      const request = JSON.parse(String(init?.body)) as { client_id: string; operations: { op_id: string }[] };
+      body = {
+        client_id: request.client_id,
+        results: request.operations.map((operation) => ({
+          op_id: operation.op_id, state: "accepted", reason: null, current_ver: 3, replayed: false,
+        })),
+      };
+    }
     if (url.endsWith("/response")) {
       const request = JSON.parse(String(init?.body));
       body = { ...currentPackage.assignments[0], state: request.decision, ver: 4, response_note: request.reason };
@@ -116,6 +125,30 @@ test("direct QR check-in sends no client supplied event time", async () => {
   const checkin = calls.find((call) => call.url.endsWith("/checkins"));
   expect(checkin).toBeDefined();
   expect(JSON.parse(String(checkin?.init?.body))).toEqual({ checkpoint_code: "QR-A" });
+});
+
+test("sync sends queued operations in happened_at order", async () => {
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage(packageBody);
+  queue.enqueue({
+    op_id: "later-checkin", assignment_id: "assignment-a", base_ver: 3, kind: "checkin",
+    payload: { checkpoint_code: "QR-A" }, happened_at: "2026-12-31T09:02:00Z",
+  });
+  queue.enqueue({
+    op_id: "earlier-evidence", assignment_id: "assignment-a", base_ver: 3, kind: "evidence",
+    payload: { content_base64: "photo", content_type: "image/jpeg", evidence_kind: "after" },
+    happened_at: "2026-12-31T09:01:00Z",
+  });
+  const calls = mockApi();
+  renderField();
+
+  await screen.findByRole("heading", { name: "Dọn sảnh chính" });
+  await userEvent.click(screen.getByRole("button", { name: "Đồng bộ ngay" }));
+
+  await waitFor(() => expect(calls.some((call) => call.url.endsWith("/offline/sync"))).toBe(true));
+  const request = JSON.parse(String(calls.find((call) => call.url.endsWith("/offline/sync"))?.init?.body));
+  expect(request.operations.map((operation: { op_id: string }) => operation.op_id))
+    .toEqual(["earlier-evidence", "later-checkin"]);
 });
 
 test("an access_revoked response clears the local offline queue", async () => {

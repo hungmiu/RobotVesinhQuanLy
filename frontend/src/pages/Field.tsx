@@ -217,7 +217,9 @@ export default function Field() {
         method: "POST",
         body: JSON.stringify({
           client_id: currentPackage.client_id,
-          operations: pending.map(({ status: _status, reason: _reason, current_ver: _currentVer, ...operation }) => operation),
+          operations: [...pending]
+            .sort((left, right) => Date.parse(left.happened_at) - Date.parse(right.happened_at))
+            .map(({ status: _status, reason: _reason, current_ver: _currentVer, ...operation }) => operation),
         }),
       });
       queue.mergeResults(response.results);

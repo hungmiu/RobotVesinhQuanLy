@@ -289,3 +289,36 @@ def decide_handover(receiver_id: UUID | None, to_shift_members: frozenset[UUID])
     if receiver_id not in to_shift_members:
         return HandoverDecision(False, True, True, "người nhận không thuộc ca mới")
     return HandoverDecision(True, False, False)
+
+
+# ---------- Thực thể lưu trữ (service/repository) ----------
+
+@dataclass(frozen=True)
+class Plan:
+    id: UUID
+    site_id: UUID
+    zone_id: UUID
+    owner_id: UUID
+    cadence: Cadence
+    first_day: date
+    last_day: date
+    exclusions: frozenset[date] = frozenset()
+    state: PlanState = PlanState.DRAFT
+    approver_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class Order:
+    id: UUID
+    site_id: UUID
+    zone_id: UUID
+    source: str
+    state: OrderState
+    start_at: datetime
+    due_at: datetime
+    created_by: UUID
+    plan_id: UUID | None = None
+    assignees: frozenset[UUID] = frozenset()
+    workers: frozenset[UUID] = frozenset()  # mọi người đã cập nhật phần việc (để kiểm tra độc lập)
+    required_evidence: int = 0
+    ver: int = 1

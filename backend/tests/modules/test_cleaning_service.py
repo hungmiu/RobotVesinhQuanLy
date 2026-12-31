@@ -1,0 +1,113 @@
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal as D
+from uuid import uuid4
+
+import pytest
+
+from app.modules.cleaning.domain import Cadence, CleaningRuleError, OrderState, SlotSpec, ZoneVersion
+from app.modules.cleaning.repository import InMemoryCleaningRepository
+from app.modules.cleaning.service import CleaningForbiddenError, CleaningNotFoundError, CleaningService
+
+UTC = timezone.utc
+T0 = datetime(2026, 1, 1, tzinfo=UTC)
+SITE, ZONE = uuid4(), uuid4()
+QL, OWNER, W1, W2, GS = (uuid4() for _ in range(5))
+
+
+def make(hours=()):
+    svc = CleaningService(InMemoryCleaningRepository(), lambda site: "Asia/Ho_Chi_Minh")
+    svc.add_zone_version(ZoneVersion(uuid4(), SITE, ZONE, "Sảnh", D("16"), "tile", T0, hours=hours))
+    return svc
+
+
+def cadence():
+    return Cadence("daily", (time(8, 0),), timedelta(hours=1))
+
+
+def plan(svc, days=3):
+    return svc.create_plan(SITE, ZONE, OWNER, cadence(), date(2026, 6, 1), date(2026, 6, 1) + timedelta(days=days - 1))
+
+
+def test_plan_requires_independent_approval_before_publish():
+    svc = make()
+    p = plan(svc)
+    with pytest.raises(CleaningRuleError):
+        svc.publish_plan(SITE, p.id, QL)  # chưa duyệt
+    with pytest.raises(CleaningRuleError):
+        svc.approve_plan(SITE, p.id, OWNER)  # tự duyệt
+    svc.approve_plan(SITE, p.id, QL)
+    assert svc.publish_plan(SITE, p.id, QL).created == 3
+
+
+def test_republish_is_idempotent_and_hours_conflicts_reported():
+    svc = make(hours=((time(6, 0), time(7, 0)),))
+    p = plan(svc, 2)
+    svc.approve_plan(SITE, p.id, QL)
+    r = svc.publish_plan(SITE, p.id, QL)
+    assert r.created == 0 and len(r.conflicts) == 2
+    svc2 = make()
+    p2 = plan(svc2)
+    svc2.approve_plan(SITE, p2.id, QL)
+    svc2.publish_plan(SITE, p2.id, QL)
+    again = svc2.publish_plan(SITE, p2.id, QL)
+    assert (again.created, again.skipped) == (0, 3) and len(svc2.list_orders(SITE)) == 3
+
+
+def adhoc(svc, evidence=0):
+    slot = SlotSpec(T0 + timedelta(days=10), T0 + timedelta(days=10, hours=1))
+    return svc.create_order(SITE, ZONE, "adhoc", slot, QL, evidence)
+
+
+def test_complaint_needs_verification_before_assignment():
+    svc = make()
+    slot = SlotSpec(T0 + timedelta(days=10), T0 + timedelta(days=10, hours=1))
+    o = svc.create_order(SITE, ZONE, "complaint", slot, QL)
+    assert o.state == OrderState.PENDING_VERIFICATION
+    with pytest.raises(CleaningRuleError):
+        svc.assign(SITE, o.id, frozenset({W1}))
+    svc.verify_complaint(SITE, o.id, True)
+    assert svc.assign(SITE, o.id, frozenset({W1})).state == OrderState.ASSIGNED
+
+
+def test_full_lifecycle_with_independent_inspection_and_rework():
+    svc = make()
+    o = adhoc(svc, evidence=1)
+    item = svc.add_item(SITE, o.id, True)
+    svc.assign(SITE, o.id, frozenset({W1}))
+    with pytest.raises(CleaningForbiddenError):
+        svc.update_progress(SITE, o.id, item.id, W2, 1, D("0.5"))  # không được giao
+    svc.update_progress(SITE, o.id, item.id, W1, 1, D("1"))
+    with pytest.raises(CleaningRuleError):
+        svc.request_inspection(SITE, o.id, W1)  # thiếu ảnh
+    svc.add_evidence(SITE, o.id, item.id, W1)
+    svc.request_inspection(SITE, o.id, W1)
+    with pytest.raises(CleaningRuleError):
+        svc.inspect(SITE, o.id, W1, True)  # người làm tự kiểm
+    with pytest.raises(CleaningRuleError):
+        svc.inspect(SITE, o.id, QL, True)  # người tạo phiếu cũng không được kiểm
+    svc.inspect(SITE, o.id, GS, False, frozenset({item.id}))
+    assert svc.get_order(SITE, o.id).state == OrderState.REWORK
+    item = svc.list_items(SITE, o.id)[0]
+    assert item.rework_open and item.progress == 0
+    svc.update_progress(SITE, o.id, item.id, W1, item.ver, D("1"))
+    assert not svc.list_items(SITE, o.id)[0].rework_open
+    svc.request_inspection(SITE, o.id, W1)
+    assert svc.inspect(SITE, o.id, GS, True).state == OrderState.CLOSED
+
+
+def test_other_site_cannot_see_order():
+    svc = make()
+    o = adhoc(svc)
+    with pytest.raises(CleaningNotFoundError):
+        svc.get_order(uuid4(), o.id)
+
+
+def test_handover_keeps_owner_when_receiver_missing():
+    svc = make()
+    o = adhoc(svc)
+    svc.assign(SITE, o.id, frozenset({W1}))
+    assert svc.handover_summary(SITE)["in_progress"][0].id == o.id
+    same, ok = svc.hand_over(SITE, o.id, None, frozenset({W2}))
+    assert not ok and same.assignees == frozenset({W1})
+    moved, ok = svc.hand_over(SITE, o.id, W2, frozenset({W2}))
+    assert ok and moved.assignees == frozenset({W2})

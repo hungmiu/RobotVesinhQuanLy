@@ -26,4 +26,5 @@ if ($Model) { $cargs += @('-m',$Model) }
 $cargs += $full
 $ErrorActionPreference = 'Continue'
 & codex @cargs
+if (-not (Test-Path $log)) { throw "Codex không tạo báo cáo ($log): xem lỗi ở trên (hết credit / chưa đăng nhập?)" }
 Write-Host "Xong. Nhánh: $branch  Thư mục: $CodexDir  Báo cáo: $log"

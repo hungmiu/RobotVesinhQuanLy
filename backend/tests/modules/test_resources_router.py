@@ -15,13 +15,18 @@ from app.modules.resources.router import (
     create_assignment,
     create_run,
     complete_rework,
+    create_placement,
     get_access_context,
+    list_placements,
     verify_rework,
+    withdraw_placement,
 )
 from app.modules.resources.schemas import (
     AssignmentReassign,
     MaintenanceCreate,
     PositionIngest,
+    PlacementCreate,
+    PlacementWithdraw,
     ReworkCreate,
     ReworkVerify,
     RobotStateUpdate,
@@ -171,6 +176,84 @@ def test_robot_state_endpoint_is_site_scoped_and_technician_only():
     )
     assert updated.state == "offline"
     assert service.robot_availability(context.site_id, robot.id).available is False
+
+
+def test_placement_router_scopes_sites_and_requires_owner_withdrawal():
+    context, service, _, robot, _, _ = setup(Role.QT)
+    site_b = uuid4()
+    placement_b = Placement(
+        uuid4(), site_b, robot.id, "RB-B", "vendor-b", NOW - timedelta(days=1),
+    )
+    service.repository.put_placement(placement_b)
+
+    listed = list_placements(context=context, service=service)
+    assert placement_b.id not in {placement.id for placement in listed}
+
+    with pytest.raises(HTTPException) as withdraw_error:
+        withdraw_placement(
+            placement_b.id,
+            PlacementWithdraw(removed_at=NOW),
+            context=context,
+            service=service,
+        )
+    assert withdraw_error.value.status_code == 404
+    assert service.repository.get_placement(placement_b.id).removed_at is None
+
+    with pytest.raises(HTTPException) as error:
+        create_placement(
+            PlacementCreate(robot_id=robot.id, local_code="RB-A2", vendor_ref="vendor-a2", placed_at=NOW),
+            context=context,
+            service=service,
+        )
+    assert error.value.status_code == 409
+    assert service.repository.get_placement(placement_b.id).removed_at is None
+
+    site_b_context = ResourcesAccessContext(
+        context.user_id,
+        site_b,
+        [Grant(
+            context.user_id, site_b, Role.QT, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW,
+        context.org_id,
+    )
+    withdrawn = withdraw_placement(
+        placement_b.id,
+        PlacementWithdraw(removed_at=NOW),
+        context=site_b_context,
+        service=service,
+    )
+    assert withdrawn.removed_at == NOW
+
+    placed = create_placement(
+        PlacementCreate(
+            robot_id=robot.id, local_code="RB-A2", vendor_ref="vendor-a2", placed_at=NOW + timedelta(seconds=1),
+        ),
+        context=context,
+        service=service,
+    )
+    assert placed.site_id == context.site_id
+
+
+def test_router_rejects_run_write_using_another_sites_placement():
+    context, service, _, robot, _, _ = setup(Role.VH)
+    site_b = uuid4()
+    placement_b = Placement(
+        uuid4(), site_b, robot.id, "RB-B", "vendor-b", NOW - timedelta(days=1),
+    )
+    service.repository.put_placement(placement_b)
+
+    with pytest.raises(HTTPException) as error:
+        create_run(
+            RunCreate(
+                placement_id=placement_b.id, source_id=uuid4(), external_run="R-B",
+                start_at=NOW, end_at=NOW + timedelta(minutes=10), status="complete", warning=False,
+            ),
+            context=context,
+            service=service,
+        )
+    assert error.value.status_code == 404
 
 
 def test_reassign_endpoint_records_handover_and_keeps_obligation():

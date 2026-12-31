@@ -112,7 +112,13 @@ class ResourcesService:
         self._aware(at, "thời điểm bố trí")
         self._robot(robot_id)
         with self.repository.transaction():
-            for old in self.repository.list_all_placements():
+            active_elsewhere = [
+                old for old in self.repository.list_all_placements()
+                if old.robot_id == robot_id and old.removed_at is None and old.site_id != site_id
+            ]
+            if active_elsewhere:
+                raise ResourcesConflictError("robot đang bố trí tại cơ sở khác; cơ sở đó phải rút bố trí trước")
+            for old in self.repository.list_placements(site_id):
                 if old.robot_id == robot_id and old.removed_at is None:
                     if at <= old.placed_at:
                         raise ResourcesConflictError("thời điểm điều chuyển phải sau thời điểm bố trí hiện tại")
@@ -120,6 +126,18 @@ class ResourcesService:
             placement = Placement(uuid4(), site_id, robot_id, local_code, vendor_ref, at)
             self.repository.put_placement(placement)
         return placement
+
+    def withdraw_placement(self, site_id: UUID, placement_id: UUID, *, at: datetime) -> Placement:
+        self._aware(at, "thời điểm rút bố trí")
+        with self.repository.transaction():
+            placement = self._placement(site_id, placement_id)
+            if placement.removed_at is not None:
+                raise ResourcesConflictError("bố trí robot đã được rút")
+            if at <= placement.placed_at:
+                raise ResourcesConflictError("thời điểm rút phải sau thời điểm bố trí")
+            updated = replace(placement, removed_at=at)
+            self.repository.put_placement(updated)
+        return updated
 
     def add_shift(self, shift: Shift) -> Shift:
         with self.repository.transaction():

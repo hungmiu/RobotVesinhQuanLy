@@ -171,15 +171,41 @@ def test_resource_codes_are_unique_and_relocation_keeps_placement_history(resour
         service.add_employee(Employee(uuid4(), employee.org_id, employee.code, "Trùng mã"))
 
     new_site = uuid4()
+    with pytest.raises(ResourcesConflictError, match="cơ sở khác"):
+        service.place_robot(
+            site_id=new_site, robot_id=robot.id, local_code="RB-NEW", vendor_ref="vendor-new",
+            at=NOW + timedelta(days=1),
+        )
+    assert repo.get_placement(placement.id).removed_at is None
+
+    withdrawn = service.withdraw_placement(site, placement.id, at=NOW + timedelta(days=1))
     moved = service.place_robot(
         site_id=new_site, robot_id=robot.id, local_code="RB-NEW", vendor_ref="vendor-new",
-        at=NOW + timedelta(days=1),
+        at=NOW + timedelta(days=1, seconds=1),
     )
     assert moved.site_id == new_site
-    assert repo.get_placement(placement.id).removed_at == moved.placed_at
+    assert withdrawn.removed_at == NOW + timedelta(days=1)
+    assert repo.get_placement(placement.id).removed_at == withdrawn.removed_at
     assert service.machine_type_for_robot(new_site, robot.id) == "scrubber"
     with pytest.raises(LookupError):
         service.machine_type_for_robot(site, robot.id)
+
+
+def test_place_robot_does_not_close_another_sites_open_placement(resources):
+    repo, service, site_a, _, robot, placement_a, _ = resources
+    site_b = uuid4()
+    placement_b = Placement(
+        uuid4(), site_b, robot.id, "RB-B", "vendor-b", NOW - timedelta(days=2),
+    )
+    repo.put_placement(placement_b)
+
+    with pytest.raises(ResourcesConflictError, match="cơ sở khác"):
+        service.place_robot(
+            site_id=site_a, robot_id=robot.id, local_code="RB-A2", vendor_ref="vendor-a2", at=NOW,
+        )
+
+    assert repo.get_placement(placement_a.id).removed_at is None
+    assert repo.get_placement(placement_b.id).removed_at is None
 
 
 def test_reconciled_runs_count_the_obligation_only_once(resources):

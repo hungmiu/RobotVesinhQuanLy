@@ -28,6 +28,7 @@ from .schemas import (
     MaintenanceTest,
     PlacementCreate,
     PlacementRead,
+    PlacementWithdraw,
     PositionIngest,
     PositionRead,
     RobotCreate,
@@ -186,6 +187,17 @@ def create_placement(
         site_id=context.site_id, robot_id=body.robot_id, local_code=body.local_code,
         vendor_ref=body.vendor_ref, at=body.placed_at,
     ))
+
+
+@router.post("/placements/{placement_id}/withdraw", response_model=PlacementRead)
+def withdraw_placement(
+    placement_id: UUID,
+    body: PlacementWithdraw,
+    context: ResourcesAccessContext = Depends(get_access_context),
+    service: ResourcesService = Depends(get_resources_service),
+):
+    _require(context, "02.catalog")
+    return _call(lambda: service.withdraw_placement(context.site_id, placement_id, at=body.removed_at))
 
 
 @router.get("/shifts", response_model=list[ShiftRead])

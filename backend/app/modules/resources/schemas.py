@@ -52,6 +52,10 @@ class PlacementCreate(ApiModel):
     placed_at: datetime
 
 
+class PlacementWithdraw(ApiModel):
+    removed_at: datetime
+
+
 class PlacementRead(PlacementCreate):
     id: UUID
     site_id: UUID

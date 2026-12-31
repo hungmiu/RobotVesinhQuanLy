@@ -18,7 +18,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | P02 | Robot & nhân viên (02.01–02.08) | codex | todo |
 | P03 | Giám sát tập trung (03.01–03.10) | codex | todo |
 | P04 | Ứng dụng di động / offline (04.01–04.05) | codex | todo |
-| P06 | Vật tư (06.01–06.05) | codex | review |
+| P06 | Vật tư (06.01–06.05) | codex | done trên develop (review chéo vòng 1 đã sửa; còn chờ tích hợp main.py + repository PostgreSQL) |
 
 ## Giai đoạn 2 — Liên thông & nghiệm thu
 | ID | Việc | Chủ | Trạng thái |

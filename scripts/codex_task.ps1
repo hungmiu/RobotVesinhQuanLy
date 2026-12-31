@@ -27,8 +27,9 @@ New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
 $full = "Đọc AGENTS.md, docs/COLLABORATION.md, docs/TASKS.md rồi thực hiện task $TaskId. Chỉ sửa file trong phạm vi sở hữu của Codex. Chạy test xanh, commit trên nhánh $branch, KHÔNG push main.`n`n$Prompt"
 $cargs = @('exec','-C',$CodexDir,'-s','workspace-write','-o',$log)
 if ($Model) { $cargs += @('-m',$Model) }
-$cargs += $full
+$cargs += '-'   # doc prompt tu stdin (tranh loi escape dau nhay trong PowerShell 5.1)
 $ErrorActionPreference = 'Continue'
-& codex @cargs
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$full | & codex @cargs
 if (-not (Test-Path $log)) { throw "Codex không tạo báo cáo ($log): xem lỗi ở trên (hết credit / chưa đăng nhập?)" }
 Write-Host "Xong. Nhánh: $branch  Thư mục: $CodexDir  Báo cáo: $log"

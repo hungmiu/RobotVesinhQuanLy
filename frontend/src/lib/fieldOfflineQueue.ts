@@ -55,11 +55,16 @@ export interface StorageLike {
 }
 
 const emptySnapshot = (): QueueSnapshot => ({ package: null, operations: [] });
+const defaultStorageKey = "vclean.field.offline.queue.v1";
+
+export function clearSavedFieldQueue(storage: StorageLike = window.localStorage): void {
+  storage.removeItem(defaultStorageKey);
+}
 
 export class FieldOfflineQueue {
   private snapshot: QueueSnapshot;
 
-  constructor(private readonly storage: StorageLike, private readonly key = "vclean.field.offline.queue.v1") {
+  constructor(private readonly storage: StorageLike, private readonly key = defaultStorageKey) {
     this.snapshot = this.readStored();
   }
 

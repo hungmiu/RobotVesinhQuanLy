@@ -49,10 +49,10 @@ function mockApi(options: {
   return calls;
 }
 
-function renderField() {
+function renderField(userId = "worker-a") {
   return render(
     <MemoryRouter initialEntries={["/field"]}>
-      <AuthProvider initialRole="VS"><App /></AuthProvider>
+      <AuthProvider initialRole="VS" initialUserId={userId}><App /></AuthProvider>
     </MemoryRouter>,
   );
 }
@@ -115,5 +115,38 @@ test("an access_revoked response clears the local offline queue", async () => {
   renderField();
 
   expect(await screen.findByRole("alert")).toHaveTextContent("đã được xóa");
+  expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
+});
+
+test("logout clears the offline queue before another user can sign in", async () => {
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage(packageBody);
+  queue.enqueue({
+    op_id: "logout-private-draft", assignment_id: "assignment-a", base_ver: 3, kind: "evidence",
+    payload: { content_base64: "private-photo" }, happened_at: "2026-12-31T09:00:00Z",
+  });
+  mockApi();
+  renderField();
+
+  await screen.findByRole("heading", { name: "Dọn sảnh chính" });
+  await userEvent.click(screen.getByRole("button", { name: "Đăng xuất" }));
+  expect(await screen.findByRole("heading", { name: "Đăng nhập (giả lập)" })).toBeInTheDocument();
+  expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
+});
+
+test("a package belonging to a different session user is cleared before an offline fallback renders", async () => {
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage(packageBody);
+  queue.enqueue({
+    op_id: "other-user-draft", assignment_id: "assignment-a", base_ver: 3, kind: "checkin",
+    payload: { checkpoint_code: "QR-A" }, happened_at: "2026-12-31T09:00:00Z",
+  });
+  mockApi({ errors: {
+    "/offline/package": { status: 503, code: "dependency_unavailable", message: "Try again." },
+  } });
+  renderField("worker-b");
+
+  await screen.findByText(/Không tải được gói việc/);
+  expect(screen.queryByRole("heading", { name: "Dọn sảnh chính" })).not.toBeInTheDocument();
   expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
 });

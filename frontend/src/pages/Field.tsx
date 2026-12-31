@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 
 import { ApiError, api } from "../api";
+import { useAuth } from "../auth";
 import { FieldOfflineQueue, type FieldAssignment, type OfflineOperation, type OfflinePackage, type QueueSnapshot } from "../lib/fieldOfflineQueue";
 
 type Checkin = { id: string; assignment_id: string; checkpoint_id: string; at: string; method: string };
@@ -14,8 +15,14 @@ const statusText = { pending: "Chờ gửi", sent: "Đã gửi", conflict: "Xung
 const offlineImageLimit = 1_500_000;
 
 export default function Field() {
+  const { userId, logout } = useAuth();
   const queueRef = useRef<FieldOfflineQueue | null>(null);
-  if (!queueRef.current) queueRef.current = new FieldOfflineQueue(window.localStorage);
+  if (!queueRef.current) {
+    const localQueue = new FieldOfflineQueue(window.localStorage);
+    const savedUserId = localQueue.getSnapshot().package?.user_id;
+    if (userId && savedUserId && savedUserId !== userId) localQueue.clear();
+    queueRef.current = localQueue;
+  }
   const queue = queueRef.current;
   const [snapshot, setSnapshot] = useState<QueueSnapshot>(() => queue.getSnapshot());
   const [online, setOnline] = useState(() => navigator.onLine);
@@ -36,6 +43,12 @@ export default function Field() {
     setLoading(true);
     try {
       const downloaded = await api<OfflinePackage>("/field/offline/package");
+      if (userId && downloaded.user_id !== userId) {
+        queue.clear();
+        setSnapshot(queue.getSnapshot());
+        setError("Gói việc thuộc tài khoản khác nên đã được xóa khỏi thiết bị.");
+        return;
+      }
       queue.installPackage(downloaded);
       setSnapshot(queue.getSnapshot());
       setError("");
@@ -43,6 +56,7 @@ export default function Field() {
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.code === "access_revoked")) {
         queue.clear();
+        if (err.status === 401) logout();
         setSnapshot(queue.getSnapshot());
         setError("Quyền truy cập đã thay đổi. Dữ liệu hiện trường đã lưu trên thiết bị đã được xóa.");
       } else {
@@ -216,6 +230,7 @@ export default function Field() {
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.code === "access_revoked")) {
         queue.clear();
+        if (err.status === 401) logout();
         setSnapshot(queue.getSnapshot());
       }
       setError(err instanceof Error ? err.message : "Không đồng bộ được hàng đợi.");
@@ -237,6 +252,7 @@ export default function Field() {
   function setActionError(err: unknown, fallback: string) {
     if (err instanceof ApiError && (err.status === 401 || err.code === "access_revoked")) {
       queue.clear();
+      if (err.status === 401) logout();
       setSnapshot(queue.getSnapshot());
       setError("Quyền truy cập đã thay đổi. Dữ liệu hiện trường đã lưu trên thiết bị đã được xóa.");
       return;

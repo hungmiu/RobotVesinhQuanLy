@@ -19,7 +19,18 @@ type Balance = {
   base_unit: string;
   lot_code: string;
   expires_on: string | null;
-  low_stock: boolean;
+};
+type LowStockAlert = {
+  warehouse_id: string;
+  warehouse_code: string;
+  warehouse_name: string;
+  material_id: string;
+  material_code: string;
+  material_name: string;
+  base_unit: string;
+  minimum: string;
+  available: string;
+  lot_count: number;
 };
 
 type Document = { id: string; state: string };
@@ -40,6 +51,7 @@ const positionKey = (row: Balance) => `${row.warehouse_id}:${row.lot_id}`;
 export default function Inventory() {
   const { role } = useAuth();
   const [balances, setBalances] = useState<Balance[]>([]);
+  const [lowStockAlerts, setLowStockAlerts] = useState<LowStockAlert[]>([]);
   const [counts, setCounts] = useState<Count[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -51,14 +63,19 @@ export default function Inventory() {
   const [quantity, setQuantity] = useState("1");
   const [actual, setActual] = useState("");
   const [replenishmentQuantity, setReplenishmentQuantity] = useState("");
+  const [minimumQuantity, setMinimumQuantity] = useState("");
 
   const selected = useMemo(() => balances.find((row) => positionKey(row) === position), [balances, position]);
 
   async function reload() {
     setLoading(true);
     try {
-      const rows = await api<Balance[]>("/inventory/balances");
+      const [rows, alerts] = await Promise.all([
+        api<Balance[]>("/inventory/balances"),
+        api<LowStockAlert[]>("/inventory/alerts/low-stock"),
+      ]);
       setBalances(rows);
+      setLowStockAlerts(alerts);
       if (!position && rows.length) setPosition(positionKey(rows[0]));
       setError("");
     } catch (err) {
@@ -179,6 +196,27 @@ export default function Inventory() {
     }
   }
 
+  async function submitMinimum(event: FormEvent) {
+    event.preventDefault();
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await api(`/inventory/materials/${selected.material_id}/minimum`, {
+        method: "PUT",
+        body: JSON.stringify({ warehouse_id: selected.warehouse_id, minimum: minimumQuantity }),
+      });
+      setMessage(`Đã đặt mức tối thiểu ${minimumQuantity} ${selected.base_unit} cho ${selected.warehouse_code} / ${selected.material_code}.`);
+      setMinimumQuantity("");
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không đặt được mức tồn tối thiểu.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <main aria-labelledby="inventory-title">
       <h1 id="inventory-title">06. Vật tư</h1>
@@ -191,7 +229,7 @@ export default function Inventory() {
         {loading ? <p>Đang tải tồn kho…</p> : balances.length === 0 ? <p>Chưa có số dư kho để hiển thị.</p> : (
           <table>
             <thead>
-              <tr><th>Kho</th><th>Vật tư / lô</th><th>Tồn</th><th>Giữ chỗ</th><th>Khả dụng</th><th>Tối thiểu</th><th>Cảnh báo</th></tr>
+              <tr><th>Kho</th><th>Vật tư / lô</th><th>Tồn</th><th>Giữ chỗ</th><th>Khả dụng</th><th>Tối thiểu</th></tr>
             </thead>
             <tbody>
               {balances.map((row) => (
@@ -202,13 +240,44 @@ export default function Inventory() {
                   <td>{row.reserved} {row.base_unit}</td>
                   <td>{row.available} {row.base_unit}</td>
                   <td>{row.minimum} {row.base_unit}</td>
-                  <td>{row.low_stock ? "Dưới ngưỡng" : "Đạt"}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
       </section>
+
+      <section aria-labelledby="low-stock-title">
+        <h2 id="low-stock-title">Cảnh báo tồn thấp theo kho và vật tư</h2>
+        {lowStockAlerts.length === 0 ? <p>Không có cảnh báo tồn thấp.</p> : (
+          <ul>
+            {lowStockAlerts.map((alert) => (
+              <li key={`${alert.warehouse_id}:${alert.material_id}`}>
+                {alert.warehouse_code} · {alert.material_code} — khả dụng {alert.available} {alert.base_unit},
+                ngưỡng {alert.minimum} {alert.base_unit} ({alert.lot_count} lô)
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {role === "QT" && <section aria-labelledby="minimum-title">
+        <h2 id="minimum-title">Đặt mức tồn tối thiểu</h2>
+        <form onSubmit={submitMinimum}>
+          <label>
+            Kho và vật tư
+            <select aria-label="Kho và vật tư" value={position} onChange={(event) => setPosition(event.target.value)} required>
+              {balances.map((row) => (
+                <option key={positionKey(row)} value={positionKey(row)}>
+                  {row.warehouse_code} / {row.material_code} / {row.lot_code}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>Mức tối thiểu ({selected?.base_unit ?? "đơn vị gốc"}) <input type="number" min="0" step="0.0001" required value={minimumQuantity} onChange={(event) => setMinimumQuantity(event.target.value)} /></label>
+          <button disabled={busy || loading || balances.length === 0}>Lưu mức tối thiểu</button>
+        </form>
+      </section>}
 
       {role === "TK" && <section aria-labelledby="document-title">
         <h2 id="document-title">Nhập và cấp phát</h2>

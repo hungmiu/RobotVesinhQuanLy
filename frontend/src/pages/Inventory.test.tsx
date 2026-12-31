@@ -25,6 +25,19 @@ const balance = {
   expires_on: null,
   low_stock: false,
 };
+const lowStockAlert = {
+  site_id: "site-1",
+  warehouse_id: "warehouse-1",
+  warehouse_code: "WH-01",
+  warehouse_name: "Kho chính",
+  material_id: "material-1",
+  material_code: "SOAP",
+  material_name: "Dung dịch",
+  base_unit: "L",
+  minimum: "12",
+  available: "9",
+  lot_count: 2,
+};
 const pendingCount = {
   id: "count-1",
   warehouse_id: "warehouse-1",
@@ -44,6 +57,8 @@ function mockFetch() {
     calls.push({ url, init });
     let body: unknown = {};
     if (url.endsWith("/balances")) body = [balance];
+    else if (url.endsWith("/alerts/low-stock")) body = [lowStockAlert];
+    else if (url.endsWith("/minimum")) body = { ...lowStockAlert, low_stock: true };
     else if (url.endsWith("/documents")) body = { id: "document-1", state: "draft" };
     else if (url.endsWith("/post")) body = { id: "document-1", state: "posted" };
     else if (url.endsWith("/counts")) body = init?.method === "POST"
@@ -56,7 +71,7 @@ function mockFetch() {
   return calls;
 }
 
-function renderInventory(role: "TK" | "QL" = "TK") {
+function renderInventory(role: "TK" | "QL" | "QT" = "TK") {
   return render(
     <MemoryRouter initialEntries={["/inventory"]}>
       <AuthProvider initialRole={role}><App /></AuthProvider>
@@ -72,6 +87,7 @@ test("route /inventory shows stock by warehouse and lot", async () => {
   expect(await screen.findByRole("heading", { name: "06. Vật tư" })).toBeInTheDocument();
   expect(await screen.findByText("WH-01 · Kho chính")).toBeInTheDocument();
   expect(screen.getByText("SOAP · Dung dịch / LOT-A")).toBeInTheDocument();
+  expect(await screen.findByText(/WH-01 · SOAP — khả dụng 9 L, ngưỡng 12 L \(2 lô\)/)).toBeInTheDocument();
 });
 
 test("receipt form creates a draft and posts it explicitly", async () => {
@@ -110,4 +126,18 @@ test("QL can approve a pending count from a different user", async () => {
   await user.click(await screen.findByRole("button", { name: "Duyệt điều chỉnh" }));
   expect(await screen.findByRole("status")).toHaveTextContent("Đã duyệt kiểm kê độc lập");
   expect(calls.some((call) => call.url.endsWith("/counts/count-1/decision"))).toBe(true);
+});
+
+test("QT can set the minimum by warehouse and material", async () => {
+  const calls = mockFetch();
+  renderInventory("QT");
+  const user = userEvent.setup();
+  await screen.findByText("WH-01 · Kho chính");
+  await user.type(screen.getByLabelText("Mức tối thiểu (L)"), "15");
+  await user.click(screen.getByRole("button", { name: "Lưu mức tối thiểu" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã đặt mức tối thiểu 15 L cho WH-01 / SOAP");
+  const update = calls.find((call) => call.url.endsWith("/materials/material-1/minimum"));
+  expect(update?.init?.method).toBe("PUT");
+  expect(JSON.parse(String(update?.init?.body))).toEqual({ warehouse_id: "warehouse-1", minimum: "15" });
 });

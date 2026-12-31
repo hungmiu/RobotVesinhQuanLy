@@ -28,3 +28,4 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 
 ## Yêu cầu chéo
 - P06: Claude/P07 cần đăng ký `backend/app/modules/inventory/router.py` trong `main.py`, cấp context IAM gồm user/site/org/grants (`inventory_access_context_provider`) và cung cấp repository PostgreSQL có ghi sổ giao dịch nguyên tử theo các bảng `stock` hiện có. Router hiện fail-closed (503) nếu chưa cấu hình provider hoặc service; Codex không sửa `main.py`/`db/` theo bảng sở hữu.
+- P06/A4: Claude/resources cần cung cấp service tra loại máy có thẩm quyền theo `robot_id`; đến khi có nguồn này, inventory từ chối `machine_type` do client gửi và cấp vật tư ràng buộc loại máy sẽ fail closed khi ghi sổ.

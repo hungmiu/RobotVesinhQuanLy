@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from uuid import UUID, uuid4
 
@@ -36,6 +36,7 @@ class DocumentState(StrEnum):
 
 class CountState(StrEnum):
     PENDING = "pending"
+    STALE = "stale"
     APPROVED = "approved"
     REJECTED = "rejected"
 
@@ -48,6 +49,19 @@ def _positive(value: Decimal, label: str) -> None:
 def _nonnegative(value: Decimal, label: str) -> None:
     if not value.is_finite() or value < ZERO:
         raise InventoryRuleError(f"{label} không được âm")
+
+
+def _numeric_18_4(value: Decimal, label: str) -> None:
+    """Reject values PostgreSQL numeric(18,4) cannot store without rounding."""
+    maximum = Decimal("99999999999999.9999")
+    if not value.is_finite() or abs(value) > maximum:
+        raise InventoryRuleError(f"{label} vượt giới hạn numeric(18,4)")
+    try:
+        fits_scale = value == value.quantize(Decimal("0.0001"))
+    except InvalidOperation:
+        fits_scale = False
+    if not fits_scale:
+        raise InventoryRuleError(f"{label} không được vượt 4 chữ số thập phân")
 
 
 def convert_quantity(quantity: Decimal, factor: Decimal) -> Decimal:
@@ -137,6 +151,9 @@ class DocumentLine:
         _positive(self.quantity, "số lượng trên dòng")
         _positive(self.factor, "hệ số quy đổi trên dòng")
         _positive(self.base_quantity, "lượng quy đổi trên dòng")
+        _numeric_18_4(self.quantity, "số lượng trên dòng")
+        _numeric_18_4(self.factor, "hệ số quy đổi trên dòng")
+        _numeric_18_4(self.base_quantity, "lượng quy đổi trên dòng")
         if self.base_quantity != self.quantity * self.factor:
             raise InventoryRuleError("lượng quy đổi không khớp hệ số đã lưu")
 
@@ -185,7 +202,7 @@ def apply_document(
         if line.lot_id != lot.id:
             raise InventoryRuleError("dòng chứng từ không thuộc lô đang hạch toán")
         if document.kind in {DocumentKind.ISSUE, DocumentKind.RETURN}:
-            if lot.expires_on is not None and lot.expires_on < today:
+            if document.kind is DocumentKind.ISSUE and lot.expires_on is not None and lot.expires_on < today:
                 raise InventoryRuleError("không thể cấp lô đã hết hạn")
             if material.compatible and document.robot_id is not None:
                 if document.machine_type not in material.compatible:
@@ -325,7 +342,10 @@ class Count:
 def approve_count(
     balance: Balance, count: Count, reviewer_id: UUID, *, approve: bool = True, reason: str | None = None
 ) -> tuple[Balance, Count]:
-    if count.state is not CountState.PENDING:
+    if count.state is CountState.STALE and approve:
+        raise InventoryRuleError("số dư đã đổi sau mốc kiểm kê; cần đối chiếu lại")
+    can_reject_stale = count.state is CountState.STALE and not approve
+    if count.state is not CountState.PENDING and not can_reject_stale:
         raise InventoryRuleError("kiểm kê đã được quyết định")
     if reviewer_id == count.counted_by:
         raise InventoryRuleError("người ghi kiểm kê không được tự duyệt điều chỉnh")
@@ -333,10 +353,10 @@ def approve_count(
         raise InventoryRuleError("trả lại kiểm kê phải có lý do")
     if balance.warehouse_id != count.warehouse_id or balance.lot_id != count.lot_id:
         raise InventoryRuleError("kho hoặc lô không khớp kiểm kê")
-    if balance.version != count.balance_version or balance.on_hand != count.expected:
-        raise InventoryRuleError("số dư đã đổi sau mốc kiểm kê; cần đối chiếu lại")
     if not approve:
         return balance, replace(count, state=CountState.REJECTED, approved_by=reviewer_id, decision_reason=reason)
+    if count.state is CountState.STALE or balance.version != count.balance_version or balance.on_hand != count.expected:
+        raise InventoryRuleError("số dư đã đổi sau mốc kiểm kê; cần đối chiếu lại")
     updated = replace(balance, on_hand=count.actual, version=balance.version + 1)
     approved = replace(count, state=CountState.APPROVED, approved_by=reviewer_id, before=balance.on_hand,
                        after=count.actual, decision_reason=reason)

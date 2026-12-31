@@ -96,12 +96,144 @@ def test_return_and_usage_reconcile_issue_without_double_decrementing_stock(inve
         source="manual", recorded_by=actor,
     )
     assert usage.status == "verified"
+    assert usage.returned == Decimal("2")
     assert repo.get_balance(site, warehouse.id, lot.id).on_hand == Decimal("7")
     with pytest.raises(ValueError, match="còn có thể hoàn"):
         service.return_to_stock(
             site_id=site, warehouse_id=warehouse.id, code="RET-2", actor_id=actor,
             original_line_id=line.id, quantity=Decimal("1"),
         )
+
+
+def test_latest_held_snapshot_caps_return_without_being_added_to_returned_quantity(inventory):
+    repo, service, site, actor, warehouse, _, _, lot = inventory
+    issue = service.create_document(
+        site_id=site, warehouse_id=warehouse.id, code="OUT-HELD", kind=DocumentKind.ISSUE,
+        actor_id=actor, lot_id=lot.id, quantity=Decimal("1"), unit="can-5l",
+    )
+    service.post_document(site, issue.id, today=date(2026, 1, 1))
+    line = issue.lines[0]
+    usage = service.record_usage(
+        site_id=site, issue_line_id=line.id, used=Decimal("3"), held=Decimal("2"),
+        source="manual", recorded_by=actor,
+    )
+
+    returned = service.return_to_stock(
+        site_id=site, warehouse_id=warehouse.id, code="RET-HELD", actor_id=actor,
+        original_line_id=line.id, quantity=Decimal("2"),
+    )
+
+    assert usage.status == "verified"
+    assert returned.state == "posted"
+
+
+def test_usage_reports_accumulate_used_but_replace_the_held_snapshot(inventory):
+    _, service, site, actor, warehouse, _, _, lot = inventory
+    issue = service.create_document(
+        site_id=site, warehouse_id=warehouse.id, code="OUT-SNAP", kind=DocumentKind.ISSUE,
+        actor_id=actor, lot_id=lot.id, quantity=Decimal("1"), unit="can-5l",
+    )
+    service.post_document(site, issue.id, today=date(2026, 1, 1))
+    line = issue.lines[0]
+    service.record_usage(
+        site_id=site, issue_line_id=line.id, used=Decimal("2"), held=Decimal("3"),
+        source="manual-1", recorded_by=actor,
+    )
+
+    latest = service.record_usage(
+        site_id=site, issue_line_id=line.id, used=Decimal("3"), held=Decimal("2"),
+        source="manual-2", recorded_by=actor,
+    )
+
+    assert latest.held == Decimal("2")
+    assert latest.status == "discrepancy"
+
+
+def test_latest_held_snapshot_is_a_hard_cap_for_returns(inventory):
+    _, service, site, actor, warehouse, _, _, lot = inventory
+    issue = service.create_document(
+        site_id=site, warehouse_id=warehouse.id, code="OUT-HELD-CAP", kind=DocumentKind.ISSUE,
+        actor_id=actor, lot_id=lot.id, quantity=Decimal("1"), unit="can-5l",
+    )
+    service.post_document(site, issue.id, today=date(2026, 1, 1))
+    line = issue.lines[0]
+    service.record_usage(
+        site_id=site, issue_line_id=line.id, used=Decimal("1"), held=Decimal("3"),
+        source="manual", recorded_by=actor,
+    )
+
+    with pytest.raises(ValueError, match="còn có thể hoàn"):
+        service.return_to_stock(
+            site_id=site, warehouse_id=warehouse.id, code="RET-HELD-CAP", actor_id=actor,
+            original_line_id=line.id, quantity=Decimal("4"),
+        )
+
+
+def test_complete_latest_usage_replaces_earlier_undetermined_status(inventory):
+    _, service, site, actor, warehouse, _, _, lot = inventory
+    issue = service.create_document(
+        site_id=site, warehouse_id=warehouse.id, code="OUT-UNDETERMINED", kind=DocumentKind.ISSUE,
+        actor_id=actor, lot_id=lot.id, quantity=Decimal("1"), unit="can-5l",
+    )
+    service.post_document(site, issue.id, today=date(2026, 1, 1))
+    line = issue.lines[0]
+    first = service.record_usage(
+        site_id=site, issue_line_id=line.id, used=None, held=None,
+        source="manual-1", recorded_by=actor,
+    )
+
+    latest = service.record_usage(
+        site_id=site, issue_line_id=line.id, used=Decimal("5"), held=Decimal("0"),
+        source="manual-2", recorded_by=actor,
+    )
+
+    assert first.status == "undetermined"
+    assert latest.status == "verified"
+
+
+def test_stale_count_can_be_rejected_but_never_approved(inventory):
+    repo, service, site, maker, warehouse, _, _, lot = inventory
+    count = service.create_count(
+        site_id=site, warehouse_id=warehouse.id, lot_id=lot.id,
+        actual=Decimal("8"), counted_by=maker,
+    )
+    receipt = service.create_document(
+        site_id=site, warehouse_id=warehouse.id, code="IN-CHANGED", kind=DocumentKind.RECEIPT,
+        actor_id=uuid4(), lot_id=lot.id, quantity=Decimal("1"), unit="L",
+    )
+    service.post_document(site, receipt.id, today=date(2026, 1, 1))
+
+    with pytest.raises(ValueError, match="số dư đã đổi"):
+        service.decide_count(site_id=site, count_id=count.id, reviewer_id=uuid4(), approve=True)
+    assert repo.get_count(site, count.id).state.value == "stale"
+    with pytest.raises(ValueError, match="cần đối chiếu lại"):
+        service.decide_count(site_id=site, count_id=count.id, reviewer_id=uuid4(), approve=True)
+
+    rejected = service.decide_count(
+        site_id=site, count_id=count.id, reviewer_id=uuid4(), approve=False, reason="Đếm lại"
+    )
+    assert rejected.state.value == "rejected"
+
+
+def test_minimum_stock_is_set_by_warehouse_and_material_and_alerts_group_lots(inventory):
+    repo, service, site, _, warehouse, _, material, lot = inventory
+    second_lot = Lot(uuid4(), material.id, "LOT-B", None)
+    repo.put_lot(second_lot)
+    repo.put_balance(Balance(site, warehouse.id, second_lot.id, Decimal("2")))
+
+    service.set_minimum(site_id=site, warehouse_id=warehouse.id, material_id=material.id,
+                        minimum=Decimal("15"))
+
+    first_balance = repo.get_balance(site, warehouse.id, lot.id)
+    second_balance = repo.get_balance(site, warehouse.id, second_lot.id)
+    alerts = service.list_low_stock_alerts(site)
+    assert first_balance.minimum == second_balance.minimum == Decimal("15")
+    assert len(alerts) == 1
+    assert alerts[0].warehouse_id == warehouse.id
+    assert alerts[0].material_id == material.id
+    assert alerts[0].available == Decimal("12")
+    assert alerts[0].lot_count == 2
+    assert all(row.low_stock for row in service.list_balances(site, warehouse.id))
 
 
 def test_count_approval_is_independent_and_replenishment_is_not_stock(inventory):

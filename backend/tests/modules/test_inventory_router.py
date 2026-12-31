@@ -1,30 +1,45 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 import pytest
 
 from app.modules.admin.domain import Grant, Role
-from app.modules.inventory.domain import Balance, Lot, Material, Warehouse
+from app.modules.inventory.domain import Balance, DocumentKind, Lot, Material, Warehouse
 from app.modules.inventory.repository import InMemoryInventoryRepository
 from app.modules.inventory.router import (
     InventoryAccessContext,
     create_count,
+    create_consumption,
+    create_return,
+    decide_count,
     get_access_context,
     list_balances,
+    list_low_stock_alerts,
+    receive_transfer,
+    set_material_minimum,
 )
-from app.modules.inventory.schemas import CountCreate
+from app.modules.inventory.schemas import (
+    ConsumptionCreate,
+    CountCreate,
+    CountDecision,
+    DocumentCreate,
+    MinimumStockUpdate,
+    ReturnCreate,
+    TransferReceiptCreate,
+)
 from app.modules.inventory.service import InventoryService
 
 
 def configured_access(role: Role, permission_scopes: frozenset[str], *, explicit: frozenset[str] = frozenset()):
     repo = InMemoryInventoryRepository()
-    site_id, user_id = uuid4(), uuid4()
+    site_id, user_id, org_id = uuid4(), uuid4(), uuid4()
     warehouse = Warehouse(uuid4(), site_id, "WH-01", "Main store")
     other_warehouse = Warehouse(uuid4(), site_id, "WH-02", "Second store")
-    material = Material(uuid4(), uuid4(), "SOAP", "Liquid soap", "L", frozenset())
+    material = Material(uuid4(), org_id, "SOAP", "Liquid soap", "L", frozenset())
     lot = Lot(uuid4(), material.id, "LOT-1")
     repo.put_warehouse(warehouse)
     repo.put_warehouse(other_warehouse)
@@ -36,7 +51,7 @@ def configured_access(role: Role, permission_scopes: frozenset[str], *, explicit
         user_id, site_id, role, now - timedelta(days=1), None, "active", 1,
         frozenset({("warehouse", warehouse.id)}), explicit, frozenset(),
     )
-    context = InventoryAccessContext(user_id, site_id, [grant], now)
+    context = InventoryAccessContext(user_id, site_id, [grant], now, org_id)
     return context, InventoryService(repo), warehouse, other_warehouse
 
 
@@ -69,3 +84,222 @@ def test_missing_auth_integration_fails_closed():
     with pytest.raises(HTTPException) as error:
         get_access_context(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())))
     assert error.value.status_code == 503
+
+
+def test_minimum_stock_write_requires_catalog_permission_and_groups_low_stock():
+    context, service, warehouse, _ = configured_access(Role.QT, frozenset({"06.catalog"}))
+    body = MinimumStockUpdate(warehouse_id=warehouse.id, minimum=Decimal("10"))
+
+    result = set_material_minimum(
+        service.repository.get_lot(service.repository.list_balances(context.site_id)[0].lot_id).material_id,
+        body, context=context, service=service,
+    )
+
+    assert result.minimum == Decimal("10")
+    assert result.available == Decimal("7")
+    alerts = list_low_stock_alerts(warehouse_id=warehouse.id, context=context, service=service)
+    assert len(alerts) == 1
+    assert alerts[0].material_code == "SOAP"
+    assert alerts[0].lot_count == 1
+
+    reader, reader_service, reader_warehouse, _ = configured_access(
+        Role.VH, frozenset({"06.report_usage"})
+    )
+    with pytest.raises(HTTPException) as denied:
+        set_material_minimum(
+            reader_service.repository.get_material_by_code(reader.org_id, "SOAP").id,
+            MinimumStockUpdate(warehouse_id=reader_warehouse.id, minimum=Decimal("1")),
+            context=reader, service=reader_service,
+        )
+    assert denied.value.status_code == 403
+
+
+def test_count_approval_needs_explicit_conditional_grant_at_router():
+    context, service, warehouse, _ = configured_access(Role.QL, frozenset({"06.approve_diff"}))
+    maker_id = uuid4()
+    count = service.create_count(
+        site_id=context.site_id, warehouse_id=warehouse.id,
+        lot_id=service.repository.list_balances(context.site_id)[0].lot_id,
+        actual=Decimal("6"), counted_by=maker_id,
+    )
+    body = CountDecision(approve=True)
+
+    with pytest.raises(HTTPException) as error:
+        decide_count(count.id, body, context=context, service=service)
+    assert error.value.status_code == 403
+
+    grant = context.grants[0]
+    context = InventoryAccessContext(context.user_id, context.site_id, [Grant(
+        grant.user_id, grant.site_id, grant.role, grant.valid_from, grant.valid_to,
+        grant.state, grant.policy_ver, grant.scopes, frozenset({"06.approve_diff"}), grant.denied,
+    )], context.now, context.org_id)
+    approved = decide_count(count.id, body, context=context, service=service)
+    assert approved.state == "approved"
+
+
+def test_count_creator_cannot_approve_through_router_even_with_explicit_grant():
+    context, service, warehouse, _ = configured_access(
+        Role.QL, frozenset({"06.approve_diff"}), explicit=frozenset({"06.approve_diff"})
+    )
+    lot_id = service.repository.list_balances(context.site_id)[0].lot_id
+    count = service.create_count(
+        site_id=context.site_id, warehouse_id=warehouse.id, lot_id=lot_id,
+        actual=Decimal("6"), counted_by=context.user_id,
+    )
+
+    with pytest.raises(HTTPException) as error:
+        decide_count(count.id, CountDecision(approve=True), context=context, service=service)
+
+    assert error.value.status_code == 409
+    assert "tự duyệt" in error.value.detail
+
+
+def test_site_a_cannot_read_or_write_site_b_inventory():
+    context, service, warehouse_a, _ = configured_access(Role.TK, frozenset({"06.post_ledger"}))
+    repo = service.repository
+    site_b = uuid4()
+    warehouse_b = Warehouse(uuid4(), site_b, "WH-B", "Site B")
+    existing_balance = repo.list_balances(context.site_id)[0]
+    material_id = repo.get_lot(existing_balance.lot_id).material_id
+    lot_b = Lot(uuid4(), material_id, "LOT-B")
+    repo.put_warehouse(warehouse_b)
+    repo.put_lot(lot_b)
+    repo.put_balance(Balance(site_b, warehouse_b.id, lot_b.id, Decimal("12")))
+
+    with pytest.raises(HTTPException) as read_error:
+        list_balances(warehouse_id=warehouse_b.id, context=context, service=service)
+    assert read_error.value.status_code == 403
+    with pytest.raises(HTTPException) as write_error:
+        create_count(
+            CountCreate(warehouse_id=warehouse_b.id, lot_id=lot_b.id, actual=Decimal("1")),
+            context=context, service=service,
+        )
+    assert write_error.value.status_code == 403
+
+    grant = context.grants[0]
+    sitewide_context = InventoryAccessContext(
+        context.user_id, context.site_id,
+        [Grant(grant.user_id, grant.site_id, grant.role, grant.valid_from, grant.valid_to,
+               grant.state, grant.policy_ver, frozenset({("site", None)}), grant.explicit, grant.denied)],
+        context.now, context.org_id,
+    )
+    assert list_balances(warehouse_id=warehouse_b.id, context=sitewide_context, service=service) == []
+    with pytest.raises(HTTPException) as sitewide_write_error:
+        create_count(
+            CountCreate(warehouse_id=warehouse_b.id, lot_id=lot_b.id, actual=Decimal("1")),
+            context=sitewide_context, service=service,
+        )
+    assert sitewide_write_error.value.status_code == 404
+
+
+def test_partial_transfer_receipt_and_return_and_consumption_routes():
+    context, service, source, destination = configured_access(Role.TK, frozenset({"06.post_ledger"}))
+    repo = service.repository
+    grant = context.grants[0]
+    context = InventoryAccessContext(context.user_id, context.site_id, [Grant(
+        grant.user_id, grant.site_id, grant.role, grant.valid_from, grant.valid_to, grant.state,
+        grant.policy_ver, frozenset({("warehouse", source.id), ("warehouse", destination.id)}),
+        grant.explicit, grant.denied,
+    )], context.now, context.org_id)
+    lot_id = repo.list_balances(context.site_id)[0].lot_id
+    repo.put_balance(Balance(context.site_id, source.id, lot_id, Decimal("10")))
+    transfer = service.create_transfer(context.site_id, source.id, destination.id, lot_id, Decimal("4"))
+
+    partial = receive_transfer(
+        transfer.id, TransferReceiptCreate(code="RCV-PART", quantity=Decimal("2")),
+        context=context, service=service,
+    )
+    assert partial.received == Decimal("2")
+    assert partial.in_transit == Decimal("2")
+
+    material = repo.get_material(repo.get_lot(lot_id).material_id)
+    recipient_id = uuid4()
+    issue = service.create_document(
+        site_id=context.site_id, warehouse_id=source.id, code="OUT-ROUTE", kind=DocumentKind.ISSUE,
+        actor_id=uuid4(), lot_id=lot_id, quantity=Decimal("5"), unit=material.base_unit,
+        recipient_id=recipient_id,
+    )
+    service.post_document(context.site_id, issue.id, today=date(2026, 1, 1))
+    usage_context, _, _, _ = configured_access(Role.VH, frozenset({"06.report_usage"}))
+    usage_context = InventoryAccessContext(recipient_id, context.site_id, [Grant(
+        recipient_id, context.site_id, Role.VH,
+        usage_context.now - timedelta(days=1), None, "active", 1,
+        frozenset({("warehouse", source.id)}), frozenset(), frozenset(),
+    )], usage_context.now, context.org_id)
+    consumption = create_consumption(
+        ConsumptionCreate(issue_line_id=issue.lines[0].id, used=Decimal("3"), held=Decimal("2"), source="manual"),
+        context=usage_context, service=service,
+    )
+    assert consumption.status == "verified"
+    returned = create_return(
+        ReturnCreate(warehouse_id=source.id, code="RET-ROUTE", original_line_id=issue.lines[0].id,
+                     quantity=Decimal("2")),
+        context=context, service=service,
+    )
+    assert returned.state == "posted"
+
+
+def test_consumption_reporter_must_be_issue_recipient_or_explicit_supervisor():
+    owner_context, service, warehouse, _ = configured_access(Role.VH, frozenset({"06.report_usage"}))
+    lot_id = service.repository.list_balances(owner_context.site_id)[0].lot_id
+    material = service.repository.get_material(service.repository.get_lot(lot_id).material_id)
+    issue = service.create_document(
+        site_id=owner_context.site_id, warehouse_id=warehouse.id, code="OUT-OWNER", kind=DocumentKind.ISSUE,
+        actor_id=uuid4(), lot_id=lot_id, quantity=Decimal("5"), unit=material.base_unit,
+        recipient_id=uuid4(),
+    )
+    service.post_document(owner_context.site_id, issue.id, today=date(2026, 1, 1))
+
+    with pytest.raises(HTTPException) as error:
+        create_consumption(
+            ConsumptionCreate(issue_line_id=issue.lines[0].id, used=Decimal("5"), held=Decimal("0"), source="manual"),
+            context=owner_context, service=service,
+        )
+    assert error.value.status_code == 403
+
+    supervisor_id = uuid4()
+    supervisor = InventoryAccessContext(
+        supervisor_id, owner_context.site_id,
+        [Grant(
+            supervisor_id, owner_context.site_id, Role.QL,
+            owner_context.now - timedelta(days=1), None, "active", 1,
+            frozenset({("warehouse", warehouse.id)}), frozenset({"06.approve_diff"}), frozenset(),
+        )],
+        owner_context.now, owner_context.org_id,
+    )
+    supervised = create_consumption(
+        ConsumptionCreate(issue_line_id=issue.lines[0].id, used=Decimal("5"), held=Decimal("0"), source="supervised"),
+        context=supervisor, service=service,
+    )
+    assert supervised.status == "verified"
+
+
+def test_document_create_rejects_client_supplied_machine_type():
+    with pytest.raises(ValidationError, match="machine_type"):
+        DocumentCreate(
+            warehouse_id=uuid4(), code="OUT", kind=DocumentKind.ISSUE,
+            lot_id=uuid4(), quantity=Decimal("1"), unit="each", machine_type="model-a",
+        )
+
+
+def test_foreign_org_material_is_not_available_to_inventory_context():
+    context, service, _, _ = configured_access(Role.QT, frozenset({"06.catalog"}))
+    foreign_material = Material(uuid4(), uuid4(), "FOREIGN", "Foreign item", "each", frozenset())
+    service.repository.put_material(foreign_material)
+    now = context.now
+    grant = context.grants[0]
+    context = InventoryAccessContext(context.user_id, context.site_id, [Grant(
+        grant.user_id, grant.site_id, grant.role, grant.valid_from, grant.valid_to, grant.state,
+        grant.policy_ver, frozenset({("site", None)}), grant.explicit, grant.denied,
+    )], context.now, context.org_id)
+
+    with pytest.raises(HTTPException) as error:
+        from app.modules.inventory.router import create_conversion
+        from app.modules.inventory.schemas import ConversionCreate
+
+        create_conversion(
+            foreign_material.id,
+            ConversionCreate(pack="box", factor=Decimal("2"), valid_from=now),
+            context=context, service=service,
+        )
+    assert error.value.status_code == 404

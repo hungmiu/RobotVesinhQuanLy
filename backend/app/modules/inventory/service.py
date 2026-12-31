@@ -12,6 +12,7 @@ from .domain import (
     Consumption,
     Conversion,
     Count,
+    CountState,
     DocumentKind,
     DocumentLine,
     DocumentState,
@@ -54,6 +55,37 @@ class StockPosition:
     lot_code: str
     expires_on: date | None
     low_stock: bool
+
+
+@dataclass(frozen=True)
+class StockMinimum:
+    site_id: UUID
+    warehouse_id: UUID
+    warehouse_code: str
+    warehouse_name: str
+    material_id: UUID
+    material_code: str
+    material_name: str
+    base_unit: str
+    minimum: Decimal
+    available: Decimal
+    lot_count: int
+    low_stock: bool
+
+
+@dataclass(frozen=True)
+class LowStockAlert:
+    site_id: UUID
+    warehouse_id: UUID
+    warehouse_code: str
+    warehouse_name: str
+    material_id: UUID
+    material_code: str
+    material_name: str
+    base_unit: str
+    minimum: Decimal
+    available: Decimal
+    lot_count: int
 
 
 class InventoryService:
@@ -99,17 +131,67 @@ class InventoryService:
         return conversion
 
     def list_balances(self, site_id: UUID, warehouse_id: UUID | None = None) -> list[StockPosition]:
+        balances = self.repository.list_balances(site_id, warehouse_id)
+        grouped: dict[tuple[UUID, UUID], tuple[Decimal, Decimal]] = {}
+        for balance in balances:
+            material_id = self._lot(balance.lot_id).material_id
+            key = (balance.warehouse_id, material_id)
+            current_available, current_minimum = grouped.get(key, (Decimal("0"), Decimal("0")))
+            grouped[key] = (current_available + balance.available, max(current_minimum, balance.minimum))
         positions: list[StockPosition] = []
-        for balance in self.repository.list_balances(site_id, warehouse_id):
+        for balance in balances:
             warehouse = self._warehouse(balance.warehouse_id)
             lot = self._lot(balance.lot_id)
             material = self._material(lot.material_id)
+            group_available, minimum = grouped[(balance.warehouse_id, material.id)]
             positions.append(
                     StockPosition(balance, material.id, warehouse.code, warehouse.name, material.code, material.name,
                               material.base_unit, lot.code, lot.expires_on,
-                              balance.available < balance.minimum)
+                              group_available < minimum)
             )
         return positions
+
+    def set_minimum(
+        self, *, site_id: UUID, warehouse_id: UUID, material_id: UUID, minimum: Decimal
+    ) -> StockMinimum:
+        warehouse, material = self._warehouse(warehouse_id), self._material(material_id)
+        if warehouse.site_id != site_id:
+            raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
+        lots = self.repository.list_lots(material_id)
+        if not lots:
+            raise InventoryRuleError("vật tư cần có ít nhất một lô để cấu hình tồn tối thiểu")
+        balances: list[Balance] = []
+        for lot in lots:
+            current = self.repository.get_balance(site_id, warehouse_id, lot.id)
+            updated = replace(current or Balance(site_id, warehouse_id, lot.id), minimum=minimum)
+            self.repository.put_balance(updated)
+            balances.append(updated)
+        available = sum((balance.available for balance in balances), Decimal("0"))
+        return StockMinimum(
+            site_id, warehouse_id, warehouse.code, warehouse.name, material.id,
+            material.code, material.name, material.base_unit,
+            minimum, available, len(balances), available < minimum,
+        )
+
+    def list_low_stock_alerts(
+        self, site_id: UUID, warehouse_id: UUID | None = None
+    ) -> list[LowStockAlert]:
+        groups: dict[tuple[UUID, UUID], list[StockPosition]] = {}
+        for position in self.list_balances(site_id, warehouse_id):
+            groups.setdefault((position.balance.warehouse_id, position.material_id), []).append(position)
+        alerts: list[LowStockAlert] = []
+        for (group_warehouse_id, material_id), positions in groups.items():
+            if not positions[0].low_stock:
+                continue
+            first = positions[0]
+            warehouse = self._warehouse(group_warehouse_id)
+            alerts.append(LowStockAlert(
+                site_id, group_warehouse_id, warehouse.code, warehouse.name, material_id,
+                first.material_code, first.material_name,
+                first.base_unit, max(position.balance.minimum for position in positions),
+                sum((position.balance.available for position in positions), Decimal("0")), len(positions),
+            ))
+        return alerts
 
     def create_document(
         self,
@@ -125,7 +207,6 @@ class InventoryService:
         recipient_id: UUID | None = None,
         team_id: UUID | None = None,
         robot_id: UUID | None = None,
-        machine_type: str | None = None,
     ) -> StockDocument:
         warehouse = self._warehouse(warehouse_id)
         if warehouse.site_id != site_id:
@@ -142,7 +223,7 @@ class InventoryService:
         if existing:
             expected = (existing.warehouse_id, existing.kind, existing.actor_id, len(existing.lines),
                         existing.recipient_id, existing.team_id, existing.robot_id, existing.machine_type)
-            requested = (warehouse_id, kind, actor_id, 1, recipient_id, team_id, robot_id, machine_type)
+            requested = (warehouse_id, kind, actor_id, 1, recipient_id, team_id, robot_id, None)
             if expected != requested or existing.lines[0].lot_id != lot_id \
                     or existing.lines[0].quantity != quantity or existing.lines[0].base_quantity != base_quantity:
                 raise InventoryConflictError("mã chứng từ đã dùng cho nội dung khác")
@@ -150,7 +231,7 @@ class InventoryService:
         document = StockDocument(
             uuid4(), site_id, warehouse_id, code, kind, DocumentState.DRAFT, actor_id,
             (DocumentLine(uuid4(), lot_id, quantity, conversion.factor, base_quantity),),
-            recipient_id, team_id, robot_id, machine_type,
+            recipient_id, team_id, robot_id,
         )
         self.repository.put_document(document)
         return document
@@ -162,8 +243,7 @@ class InventoryService:
         line = document.lines[0]
         lot = self._lot(line.lot_id)
         material = self._material(lot.material_id)
-        current = self.repository.get_balance(site_id, document.warehouse_id, lot.id)
-        balance = current or Balance(site_id, document.warehouse_id, lot.id)
+        balance = self._balance_for(site_id, document.warehouse_id, lot.id)
         next_balance, posted = apply_document(balance, document, material=material, lot=lot, today=today or date.today())
         self.repository.put_balance(next_balance)
         self.repository.put_document(posted)
@@ -190,8 +270,7 @@ class InventoryService:
         if source_wh.site_id != site_id or destination_wh.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
         transfer = Transfer(transfer_id, from_warehouse_id, to_warehouse_id, lot_id, quantity)
-        current = self.repository.get_balance(site_id, from_warehouse_id, lot_id)
-        source = current or Balance(site_id, from_warehouse_id, lot_id)
+        source = self._balance_for(site_id, from_warehouse_id, lot_id)
         next_source, shipped = ship_transfer(source, transfer)
         self.repository.put_balance(next_source)
         self.repository.put_transfer(shipped)
@@ -211,8 +290,7 @@ class InventoryService:
                     or not existing.lines or existing.lines[0].base_quantity != quantity:
                 raise InventoryConflictError("mã nhận điều chuyển đã dùng cho nội dung khác")
             return transfer
-        current = self.repository.get_balance(site_id, transfer.to_warehouse_id, transfer.lot_id)
-        destination = current or Balance(site_id, transfer.to_warehouse_id, transfer.lot_id)
+        destination = self._balance_for(site_id, transfer.to_warehouse_id, transfer.lot_id)
         next_destination, received = receive_transfer(destination, transfer, quantity)
         receipt = StockDocument(
             uuid4(), site_id, transfer.to_warehouse_id, code, DocumentKind.RECEIPT, DocumentState.POSTED,
@@ -247,14 +325,24 @@ class InventoryService:
         original, line = self._issue_line(site_id, original_line_id)
         if original.warehouse_id != warehouse_id:
             raise InventoryRuleError("hàng trả phải về kho đã cấp")
-        returned = sum((dline.base_quantity for d in self.repository.list_documents(site_id)
-                        if d.kind is DocumentKind.RETURN and d.state is DocumentState.POSTED
-                        for dline in d.lines if dline.original_id == original_line_id), Decimal("0"))
+        return_documents = [d for d in self.repository.list_documents(site_id)
+                            if d.kind is DocumentKind.RETURN and d.state is DocumentState.POSTED]
+        returned = sum((dline.base_quantity for document in return_documents
+                        for dline in document.lines if dline.original_id == original_line_id), Decimal("0"))
         records = self.repository.list_consumptions(original_line_id)
         known_used = sum((c.used or Decimal("0") for c in records), Decimal("0"))
-        known_held = sum((c.held or Decimal("0") for c in records), Decimal("0"))
-        if returned + known_used + known_held + quantity > line.base_quantity:
+        if known_used + returned + quantity > line.base_quantity:
             raise InventoryRuleError("lượng trả vượt số đã cấp còn có thể hoàn")
+        if records:
+            latest = max(records, key=lambda consumption: consumption.at)
+            if latest.held is None:
+                raise InventoryRuleError("lượng còn giữ chưa được xác định")
+            returned_after_snapshot = sum((dline.base_quantity for document in return_documents
+                                           if document.posted_at is not None and document.posted_at > latest.at
+                                           for dline in document.lines if dline.original_id == original_line_id),
+                                          Decimal("0"))
+            if quantity + returned_after_snapshot > latest.held:
+                raise InventoryRuleError("lượng trả vượt số đã cấp còn có thể hoàn")
         document = StockDocument(
             uuid4(), site_id, warehouse_id, code, DocumentKind.RETURN, DocumentState.DRAFT, actor_id,
             (DocumentLine(uuid4(), line.lot_id, quantity, Decimal("1"), quantity, original_line_id),),
@@ -266,22 +354,22 @@ class InventoryService:
         self, *, site_id: UUID, issue_line_id: UUID, used: Decimal | None, held: Decimal | None,
         source: str, recorded_by: UUID,
     ) -> Consumption:
-        original, line = self._issue_line(site_id, issue_line_id)
+        _, line = self._issue_line(site_id, issue_line_id)
         returned = sum((dline.base_quantity for d in self.repository.list_documents(site_id)
                         if d.kind is DocumentKind.RETURN and d.state is DocumentState.POSTED
                         for dline in d.lines if dline.original_id == issue_line_id), Decimal("0"))
         previous = self.repository.list_consumptions(issue_line_id)
-        row = record_consumption(issue_line_id, issued=line.base_quantity, returned=returned,
+        row = record_consumption(issue_line_id, issued=line.base_quantity, returned=Decimal("0"),
                                  used=used, held=held, source=source, recorded_by=recorded_by)
         known_total = returned + sum((c.used or Decimal("0") for c in previous), Decimal("0")) \
-                      + sum((c.held or Decimal("0") for c in previous), Decimal("0")) \
                       + (used or Decimal("0")) + (held or Decimal("0"))
-        if known_total > line.base_quantity:
-            raise InventoryRuleError("tổng tiêu hao, trả và còn giữ vượt lượng đã cấp")
-        if used is None or held is None or any(c.used is None or c.held is None for c in previous):
-            row = replace(row, status="undetermined")
+        if used is None or held is None:
+            row = replace(row, returned=returned, status="undetermined")
         else:
-            row = replace(row, status="verified" if known_total == line.base_quantity else "discrepancy")
+            row = replace(
+                row, returned=returned,
+                status="verified" if known_total == line.base_quantity else "discrepancy",
+            )
         self.repository.put_consumption(row)
         return row
 
@@ -289,13 +377,16 @@ class InventoryService:
         document, _ = self._issue_line(site_id, issue_line_id)
         return document.warehouse_id
 
+    def issue_recipient(self, site_id: UUID, issue_line_id: UUID) -> UUID | None:
+        document, _ = self._issue_line(site_id, issue_line_id)
+        return document.recipient_id
+
     def create_count(self, *, site_id: UUID, warehouse_id: UUID, lot_id: UUID, actual: Decimal, counted_by: UUID) -> Count:
         warehouse = self._warehouse(warehouse_id)
         if warehouse.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
         self._lot(lot_id)
-        current = self.repository.get_balance(site_id, warehouse_id, lot_id)
-        balance = current or Balance(site_id, warehouse_id, lot_id)
+        balance = self._balance_for(site_id, warehouse_id, lot_id)
         if actual < 0:
             raise InventoryRuleError("số đếm thực tế không được âm")
         count = Count(uuid4(), warehouse_id, lot_id, balance.on_hand, actual, counted_by, balance.version)
@@ -307,9 +398,12 @@ class InventoryService:
         reason: str | None = None,
     ) -> Count:
         count = self._count(site_id, count_id)
-        current = self.repository.get_balance(site_id, count.warehouse_id, count.lot_id)
-        if current is None:
-            current = Balance(site_id, count.warehouse_id, count.lot_id)
+        current = self._balance_for(site_id, count.warehouse_id, count.lot_id)
+        if approve and count.state is CountState.PENDING and (
+            current.version != count.balance_version or current.on_hand != count.expected
+        ):
+            self.repository.put_count(site_id, replace(count, state=CountState.STALE))
+            raise InventoryRuleError("số dư đã đổi sau mốc kiểm kê; cần đối chiếu lại")
         next_balance, decided = approve_count(current, count, reviewer_id, approve=approve, reason=reason)
         if approve:
             if count.difference != Decimal("0"):
@@ -386,6 +480,15 @@ class InventoryService:
         if value is None:
             raise InventoryNotFoundError("không tìm thấy phiếu kiểm kê")
         return value
+
+    def _balance_for(self, site_id: UUID, warehouse_id: UUID, lot_id: UUID) -> Balance:
+        current = self.repository.get_balance(site_id, warehouse_id, lot_id)
+        if current is not None:
+            return current
+        material_id = self._lot(lot_id).material_id
+        minimum = max((balance.minimum for balance in self.repository.list_balances(site_id, warehouse_id)
+                       if self._lot(balance.lot_id).material_id == material_id), default=Decimal("0"))
+        return Balance(site_id, warehouse_id, lot_id, minimum=minimum)
 
     def _issue_line(self, site_id: UUID, issue_line_id: UUID) -> tuple[StockDocument, DocumentLine]:
         for document in self.repository.list_documents(site_id):

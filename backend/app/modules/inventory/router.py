@@ -28,10 +28,13 @@ from .schemas import (
     CountRead,
     DocumentCreate,
     DocumentRead,
+    LowStockAlertRead,
     MaterialCreate,
     MaterialRead,
     LotCreate,
     LotRead,
+    MinimumStockRead,
+    MinimumStockUpdate,
     ReplenishmentCreate,
     ReplenishmentRead,
     ReturnCreate,
@@ -142,6 +145,29 @@ def list_balances(
     ]
 
 
+@router.get("/alerts/low-stock", response_model=list[LowStockAlertRead])
+def list_low_stock_alerts(
+    warehouse_id: UUID | None = Query(default=None),
+    context: InventoryAccessContext = Depends(get_access_context),
+    service: InventoryService = Depends(get_inventory_service),
+):
+    alerts = _call(lambda: service.list_low_stock_alerts(context.site_id, warehouse_id))
+    permissions = (
+        "06.post_ledger", "06.catalog", "06.approve_diff", "06.report_usage", "06.record_replacement"
+    )
+    if warehouse_id is not None:
+        _require_any(context, permissions, warehouse_id)
+    else:
+        site_wide = any(_allowed(context, permission) for permission in permissions)
+        if not site_wide:
+            alerts = [alert for alert in alerts if any(
+                _allowed(context, permission, alert.warehouse_id) for permission in permissions
+            )]
+            if not alerts and not _has_scoped_permission(context, permissions):
+                _require_any(context, permissions)
+    return alerts
+
+
 @router.post("/materials", response_model=MaterialRead, status_code=status.HTTP_201_CREATED)
 def create_material(
     body: MaterialCreate,
@@ -170,6 +196,22 @@ def create_conversion(
     ))
 
 
+@router.put("/materials/{material_id}/minimum", response_model=MinimumStockRead)
+def set_material_minimum(
+    material_id: UUID,
+    body: MinimumStockUpdate,
+    context: InventoryAccessContext = Depends(get_access_context),
+    service: InventoryService = Depends(get_inventory_service),
+):
+    _require(context, "06.catalog", body.warehouse_id)
+    material_org_id = _call(lambda: service.material_org_id(material_id))
+    _require_org(context, material_org_id)
+    return _call(lambda: service.set_minimum(
+        site_id=context.site_id, warehouse_id=body.warehouse_id,
+        material_id=material_id, minimum=body.minimum,
+    ))
+
+
 @router.post("/lots", response_model=LotRead, status_code=status.HTTP_201_CREATED)
 def create_lot(
     body: LotCreate,
@@ -194,8 +236,7 @@ def create_document(
     return _call(lambda: service.create_document(
         site_id=context.site_id, warehouse_id=body.warehouse_id, code=body.code,
         kind=body.kind, actor_id=context.user_id, lot_id=body.lot_id, quantity=body.quantity,
-        unit=body.unit, recipient_id=body.recipient_id, team_id=body.team_id,
-        robot_id=body.robot_id, machine_type=body.machine_type,
+        unit=body.unit, recipient_id=body.recipient_id, team_id=body.team_id, robot_id=body.robot_id,
     ))
 
 
@@ -260,7 +301,11 @@ def create_consumption(
     service: InventoryService = Depends(get_inventory_service),
 ):
     warehouse_id = _call(lambda: service.issue_warehouse(context.site_id, body.issue_line_id))
-    _require_any(context, ("06.report_usage", "06.record_replacement"), warehouse_id)
+    recipient_id = _call(lambda: service.issue_recipient(context.site_id, body.issue_line_id))
+    is_supervisor = _allowed(context, "06.approve_diff", warehouse_id)
+    if not is_supervisor and recipient_id != context.user_id:
+        raise HTTPException(status_code=403, detail="chỉ người nhận cấp phát hoặc giám sát được báo tiêu hao")
+    _require_any(context, ("06.report_usage", "06.record_replacement", "06.approve_diff"), warehouse_id)
     return _call(lambda: service.record_usage(
         site_id=context.site_id, issue_line_id=body.issue_line_id, used=body.used,
         held=body.held, source=body.source, recorded_by=context.user_id,

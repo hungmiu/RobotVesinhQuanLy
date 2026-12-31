@@ -75,6 +75,31 @@ def test_expired_lot_and_incompatible_robot_are_rejected_for_issue():
         apply_document(balance, issue, material=material, lot=lot, today=date(2026, 1, 1))
 
 
+def test_expired_lot_can_be_returned_to_stock():
+    site_id, warehouse_id, lot_id, material_id = (uuid4() for _ in range(4))
+    material = Material(material_id, uuid4(), "SOAP", "Liquid soap", "L", frozenset())
+    lot = Lot(lot_id, material_id, "EXPIRED", date(2025, 12, 31))
+    balance = Balance(site_id, warehouse_id, lot_id)
+    returned = StockDocument(
+        uuid4(), site_id, warehouse_id, "RET-1", DocumentKind.RETURN, DocumentState.DRAFT,
+        uuid4(), [DocumentLine(uuid4(), lot_id, Decimal("2"), Decimal("1"), Decimal("2"))],
+    )
+
+    next_balance, posted = apply_document(
+        balance, returned, material=material, lot=lot, today=date(2026, 1, 1)
+    )
+
+    assert next_balance.on_hand == Decimal("2")
+    assert posted.state is DocumentState.POSTED
+
+
+def test_document_line_rejects_base_quantity_with_more_than_four_decimal_places():
+    with pytest.raises(InventoryRuleError, match="4 chữ số thập phân"):
+        DocumentLine(
+            uuid4(), uuid4(), Decimal("0.3333"), Decimal("3.3333"), Decimal("1.11098889")
+        )
+
+
 def test_transfer_keeps_in_transit_quantity_out_of_destination_until_receipt():
     site_id, from_id, to_id, lot_id = (uuid4() for _ in range(4))
     source = Balance(site_id, from_id, lot_id, Decimal("10"), Decimal("0"), Decimal("0"))
@@ -140,3 +165,19 @@ def test_returning_a_count_requires_a_reason_and_keeps_the_stock_book_unchanged(
     assert unchanged == balance
     assert rejected.state is CountState.REJECTED
     assert rejected.decision_reason == "Cần đếm lại"
+
+
+def test_stale_count_can_be_rejected_without_approving_changed_stock():
+    site_id, warehouse_id, lot_id, maker_id, reviewer_id = (uuid4() for _ in range(5))
+    original = Balance(site_id, warehouse_id, lot_id, Decimal("8"), version=1)
+    changed = Balance(site_id, warehouse_id, lot_id, Decimal("9"), version=2)
+    count = Count(uuid4(), warehouse_id, lot_id, Decimal("8"), Decimal("6"), maker_id, 1)
+
+    unchanged, rejected = approve_count(
+        changed, count, reviewer_id, approve=False, reason="Số dư đã đổi, cần kiểm lại"
+    )
+
+    assert unchanged == changed
+    assert rejected.state is CountState.REJECTED
+    with pytest.raises(InventoryRuleError, match="số dư đã đổi"):
+        approve_count(changed, count, reviewer_id, approve=True)

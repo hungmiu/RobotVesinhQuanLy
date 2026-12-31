@@ -48,6 +48,8 @@ class ConversionRead(ConversionCreate):
 
 
 class DocumentCreate(ApiModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
     warehouse_id: UUID
     code: str = Field(min_length=1, max_length=100)
     kind: Literal[DocumentKind.RECEIPT, DocumentKind.ISSUE]
@@ -57,7 +59,6 @@ class DocumentCreate(ApiModel):
     recipient_id: UUID | None = None
     team_id: UUID | None = None
     robot_id: UUID | None = None
-    machine_type: str | None = None
 
 
 class ReturnCreate(ApiModel):
@@ -122,6 +123,40 @@ class BalanceRead(ApiModel):
     lot_code: str
     expires_on: date | None
     low_stock: bool
+
+
+class MinimumStockUpdate(ApiModel):
+    warehouse_id: UUID
+    minimum: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+
+
+class MinimumStockRead(ApiModel):
+    site_id: UUID
+    warehouse_id: UUID
+    warehouse_code: str
+    warehouse_name: str
+    material_id: UUID
+    material_code: str
+    material_name: str
+    base_unit: str
+    minimum: Decimal
+    available: Decimal
+    lot_count: int
+    low_stock: bool
+
+
+class LowStockAlertRead(ApiModel):
+    site_id: UUID
+    warehouse_id: UUID
+    warehouse_code: str
+    warehouse_name: str
+    material_id: UUID
+    material_code: str
+    material_name: str
+    base_unit: str
+    minimum: Decimal
+    available: Decimal
+    lot_count: int
 
 
 class DocumentLineRead(ApiModel):

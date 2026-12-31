@@ -506,4 +506,3 @@ def get_position(
 ):
     _require_any(context, ("02.assign", "02.view_runs", "02.configure"))
     return service.get_position(context.site_id, employee_id, now=context.now)
-

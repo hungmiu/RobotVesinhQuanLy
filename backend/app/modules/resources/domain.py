@@ -217,4 +217,3 @@ class RobotCommand:
     request_id: UUID
     action: str
     state: str = "disabled"
-

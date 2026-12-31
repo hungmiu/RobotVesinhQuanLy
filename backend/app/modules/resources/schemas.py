@@ -230,4 +230,3 @@ class PositionRead(ApiModel):
     measured_at: datetime
     received_at: datetime
     expires_at: datetime
-

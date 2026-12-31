@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Callable
 from uuid import UUID, uuid4
 
 from .domain import (
@@ -89,8 +90,15 @@ class LowStockAlert:
 
 
 class InventoryService:
-    def __init__(self, repository: InventoryRepository) -> None:
+    def __init__(
+        self,
+        repository: InventoryRepository,
+        *,
+        robot_machine_type_lookup: Callable[[UUID, UUID], str] | None = None,
+    ) -> None:
         self.repository = repository
+        # Inject the resources owner's site-scoped lookup. A client cannot supply this value.
+        self.robot_machine_type_lookup = robot_machine_type_lookup
 
     def add_warehouse(self, warehouse: Warehouse) -> Warehouse:
         if not warehouse.code.strip() or not warehouse.name.strip():
@@ -215,6 +223,12 @@ class InventoryService:
         material = self._material(lot.material_id)
         conversion = self._conversion_for(material, unit, datetime.now().astimezone())
         base_quantity = convert_quantity(quantity, conversion.factor)
+        machine_type: str | None = None
+        if robot_id is not None and self.robot_machine_type_lookup is not None:
+            try:
+                machine_type = self.robot_machine_type_lookup(site_id, robot_id)
+            except LookupError as exc:
+                raise InventoryNotFoundError("không tìm thấy robot trong cơ sở") from exc
         if not code.strip():
             raise InventoryRuleError("mã chứng từ là bắt buộc")
         if kind not in {DocumentKind.RECEIPT, DocumentKind.ISSUE}:
@@ -223,7 +237,7 @@ class InventoryService:
         if existing:
             expected = (existing.warehouse_id, existing.kind, existing.actor_id, len(existing.lines),
                         existing.recipient_id, existing.team_id, existing.robot_id, existing.machine_type)
-            requested = (warehouse_id, kind, actor_id, 1, recipient_id, team_id, robot_id, None)
+            requested = (warehouse_id, kind, actor_id, 1, recipient_id, team_id, robot_id, machine_type)
             if expected != requested or existing.lines[0].lot_id != lot_id \
                     or existing.lines[0].quantity != quantity or existing.lines[0].base_quantity != base_quantity:
                 raise InventoryConflictError("mã chứng từ đã dùng cho nội dung khác")
@@ -231,7 +245,7 @@ class InventoryService:
         document = StockDocument(
             uuid4(), site_id, warehouse_id, code, kind, DocumentState.DRAFT, actor_id,
             (DocumentLine(uuid4(), lot_id, quantity, conversion.factor, base_quantity),),
-            recipient_id, team_id, robot_id,
+            recipient_id, team_id, robot_id, machine_type,
         )
         self.repository.put_document(document)
         return document

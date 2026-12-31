@@ -76,9 +76,14 @@ export class FieldOfflineQueue {
     const sameScope = previous?.site_id === offlinePackage.site_id
       && previous.user_id === offlinePackage.user_id
       && previous.client_id === offlinePackage.client_id;
+    const assignmentsById = new Map(offlinePackage.assignments.map((row) => [row.id, row]));
     this.snapshot = {
       package: structuredClone(offlinePackage),
-      operations: sameScope ? this.snapshot.operations : [],
+      operations: sameScope ? this.snapshot.operations.filter((operation) => {
+        if (operation.status !== "sent" || (operation.kind !== "accept" && operation.kind !== "reject")) return true;
+        const refreshedAssignment = assignmentsById.get(operation.assignment_id);
+        return !refreshedAssignment || refreshedAssignment.ver <= operation.base_ver;
+      }) : [],
     };
     this.persist();
   }
@@ -103,12 +108,12 @@ export class FieldOfflineQueue {
   nextBaseVersion(assignmentId: string): number {
     const assignment = this.snapshot.package?.assignments.find((row) => row.id === assignmentId);
     if (!assignment) throw new Error("Phần việc chưa được tải về thiết bị.");
-    const acceptedOrPendingResponses = this.snapshot.operations.filter((row) =>
+    const pendingResponses = this.snapshot.operations.filter((row) =>
       row.assignment_id === assignmentId
       && (row.kind === "accept" || row.kind === "reject")
-      && (row.status === "pending" || row.status === "sent"),
+      && row.status === "pending",
     ).length;
-    return assignment.ver + acceptedOrPendingResponses;
+    return assignment.ver + pendingResponses;
   }
 
   mergeResults(results: SyncResult[]): void {

@@ -106,6 +106,25 @@ describe("FieldOfflineQueue", () => {
     expect(queue.nextBaseVersion("assignment-a")).toBe(8);
   });
 
+  it("uses the refreshed server version after an offline accept has synced", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue(operation("op-accept", "accept"));
+    queue.mergeResults([
+      { op_id: "op-accept", state: "accepted", reason: null, current_ver: 8, replayed: false },
+    ]);
+    queue.installPackage({
+      ...downloaded,
+      assignments: [{ ...downloaded.assignments[0], ver: 8, state: "accepted" }],
+    });
+
+    const checkin = { ...operation("op-checkin"), base_ver: queue.nextBaseVersion("assignment-a") };
+    queue.enqueue(checkin);
+
+    expect(checkin.base_ver).toBe(8);
+    expect(queue.pending().map((row) => row.op_id)).toEqual(["op-checkin"]);
+  });
+
   it("removes work and evidence payloads when the server reports revoked access but keeps status receipts", () => {
     const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
     queue.installPackage(downloaded);

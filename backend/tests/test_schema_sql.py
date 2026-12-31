@@ -25,3 +25,11 @@ def test_every_table_has_common_columns():
         head = block.split(";")[0]
         for col in ('"id" uuid', '"created_at" timestamptz', '"ver" bigint'):
             assert col in head, block[:40]
+
+
+def test_checks_sql_parses_and_targets_existing_tables():
+    checks = (Path(__file__).resolve().parents[2] / "db" / "schema" / "0002_checks.sql").read_text(encoding="utf-8")
+    assert len(pglast.parse_sql(checks)) == 6
+    for table in re.findall(r"ALTER TABLE (\w+\.\w+) ADD", checks):
+        assert f"CREATE TABLE {table} (" in SQL, table
+    assert "ck_approvals_maker_ne_reviewer" in checks  # tự duyệt bị chặn ở DB

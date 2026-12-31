@@ -6,7 +6,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 |---|---|---|---|
 | T0-1 | Đọc spec, viết `docs/ARCHITECTURE.md` + quyết định stack, danh sách UC theo phân hệ | claude | review |
 | T0-2 | Khung backend FastAPI (core, DB session, health). Auth/kiểm quyền API chuyển sang P07 + pytest + Docker Compose Postgres | claude | review |
-| T0-3 | Khung frontend Vite React TS, điều hướng theo phân hệ, auth shell | codex | todo |
+| T0-3 | Khung frontend Vite React TS, điều hướng theo phân hệ, auth shell | codex | review (Claude làm thay vì Codex hết credit; Codex review lại) |
 | T0-4 | Migration 96 bảng theo từ điển dữ liệu (chia theo schema org/iam/clean/fleet/…) | claude | review |
 
 ## Giai đoạn 1 — Theo phân hệ (mỗi UC là một task `P<phân hệ>-<UC>`)
@@ -18,7 +18,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | P02 | Robot & nhân viên (02.01–02.08) | codex | todo |
 | P03 | Giám sát tập trung (03.01–03.10) | codex | todo |
 | P04 | Ứng dụng di động / offline (04.01–04.05) | codex | todo |
-| P06 | Vật tư (06.01–06.05) | codex | todo |
+| P06 | Vật tư (06.01–06.05) | codex | doing (codex) |
 
 ## Giai đoạn 2 — Liên thông & nghiệm thu
 | ID | Việc | Chủ | Trạng thái |

@@ -72,13 +72,17 @@ class FieldService:
     def __init__(
         self, repository: FieldRepository, *, work: WorkProvider | None = None,
         file_store: FileStore | None = None, max_image_bytes: int = 10_000_000,
+        max_offline_age: timedelta = timedelta(hours=24),
     ) -> None:
         if max_image_bytes <= 0:
             raise ValueError("giới hạn ảnh phải lớn hơn 0")
+        if max_offline_age <= timedelta(0):
+            raise ValueError("thời hạn gói ngoại tuyến phải lớn hơn 0")
         self.repository = repository
         self.work = work
         self.file_store = file_store
         self.max_image_bytes = max_image_bytes
+        self.max_offline_age = max_offline_age
 
     def _require_session_site(self, context: FieldAccessContext) -> None:
         if context.site_id not in context.session_site_ids:
@@ -370,6 +374,8 @@ class FieldService:
             downloaded_at = self.repository.get_downloaded_assignment_at(
                 context.site_id, context.user_id, client_id, operation.assignment_id,
             )
+            if downloaded_at is not None and context.now - downloaded_at > self.max_offline_age:
+                raise ValueError("offline package has expired")
             if downloaded_at is not None and operation.happened_at < downloaded_at:
                 raise ValueError("operation time predates the downloaded package")
             last_happened_at = self.repository.last_happened_at(

@@ -212,6 +212,54 @@ def test_offline_checkin_does_not_use_far_future_time_to_make_qr_valid():
     assert repo.list_checkins(context.site_id, assignment.id) == []
 
 
+def test_offline_package_expired_after_configured_maximum_age_is_rejected():
+    _, _, service, context, assignment, device_id = setup_offline()
+    old_context = replace(
+        context,
+        now=NOW - timedelta(days=2),
+        grants=[replace(context.grants[0], valid_from=NOW - timedelta(days=3))],
+    )
+    service.offline_package(old_context)
+
+    result = service.sync_operation(context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW,
+    ))
+
+    assert result.state == "rejected"
+    assert result.reason == "offline package has expired"
+
+
+def test_same_operation_id_is_independent_for_two_users_in_one_site():
+    _, work, service, context_a, assignment, device_a = setup_offline()
+    user_b, device_b, shared_op_id = uuid4(), uuid4(), uuid4()
+    assignment = FieldAssignment(**{**assignment.__dict__, "team_user_ids": frozenset({user_b})})
+    work.assignments[(context_a.site_id, assignment.id)] = assignment
+    context_b = replace(
+        context_a,
+        user_id=user_b,
+        device_id=device_b,
+        grants=[replace(context_a.grants[0], user_id=user_b)],
+    )
+    service.offline_package(context_a)
+    first = service.sync_operation(context_a, client_id=device_a, operation=operation(
+        assignment.id, kind="accept", op_id=shared_op_id,
+    ))
+    service.offline_package(context_b)
+    second = service.sync_operation(context_b, client_id=device_b, operation=operation(
+        assignment.id, kind="accept", base_ver=4, op_id=shared_op_id,
+    ))
+    replay_a = service.sync_operation(context_a, client_id=device_a, operation=operation(
+        assignment.id, kind="accept", op_id=shared_op_id,
+    ))
+    replay_b = service.sync_operation(context_b, client_id=device_b, operation=operation(
+        assignment.id, kind="accept", base_ver=4, op_id=shared_op_id,
+    ))
+
+    assert first.state == "accepted" and replay_a.replayed is True
+    assert second.state == "conflict" and replay_b.replayed is True
+    assert len([key for key in service.repository.sync_receipts if key[0] == context_a.site_id and key[3] == shared_op_id]) == 2
+
+
 def test_checkin_timestamp_does_not_reject_earlier_evidence_from_same_package():
     repo, work, service, context, assignment, device_id = setup_offline()
     accepted = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})

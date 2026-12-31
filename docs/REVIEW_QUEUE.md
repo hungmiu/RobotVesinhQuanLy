@@ -1,0 +1,11 @@
+# Hàng đợi review chéo
+Quy tắc: nhánh của Claude do Codex review (`scripts\codex_review.ps1 -Branch <nhánh>`), nhánh của Codex do Claude review (subagent `cross-reviewer`). BLOCKING phải sửa trước khi merge; tối đa 3 vòng.
+
+| Nhánh | Tác giả | Người review | Trạng thái |
+|---|---|---|---|
+| claude/T0-1-2 | claude | codex | chờ credit Codex |
+| claude/T0-4 | claude | codex | chờ credit Codex |
+| claude/P07-iam | claude | codex | chờ credit Codex |
+| codex/T0-3 | codex | claude | chưa có code |
+
+Khi Codex hoạt động lại: chạy lần lượt từng dòng "chờ" ở trên, sửa BLOCKING, ghi kết quả vào cột Trạng thái.

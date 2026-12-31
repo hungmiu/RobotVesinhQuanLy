@@ -1,0 +1,101 @@
+"""Operations repository contract and in-memory adapter for tests."""
+
+from __future__ import annotations
+
+from contextlib import AbstractContextManager
+from threading import RLock
+from typing import Protocol
+from uuid import UUID
+
+from .domain import Alert, AlertRule, FreshnessCheck, FreshnessSource, Receipt, Signal
+
+
+class OperationsRepository(Protocol):
+    def transaction(self) -> AbstractContextManager[None]: ...
+    def list_fresh_sources(self, site_id: UUID) -> list[FreshnessSource]: ...
+    def get_fresh_source(self, site_id: UUID, source_id: UUID) -> FreshnessSource | None: ...
+    def put_fresh_source(self, source: FreshnessSource) -> None: ...
+    def add_fresh_check(self, check: FreshnessCheck) -> None: ...
+    def list_fresh_checks(self, site_id: UUID) -> list[FreshnessCheck]: ...
+    def get_rule(self, site_id: UUID, rule_id: UUID) -> AlertRule | None: ...
+    def put_rule(self, rule: AlertRule) -> None: ...
+    def find_signal_by_event_key(self, site_id: UUID, event_key: str) -> Signal | None: ...
+    def find_open_alert(self, site_id: UUID, rule_id: UUID, fingerprint: str) -> Alert | None: ...
+    def get_alert(self, site_id: UUID, alert_id: UUID) -> Alert | None: ...
+    def list_alerts(self, site_id: UUID) -> list[Alert]: ...
+    def put_alert(self, alert: Alert) -> None: ...
+    def put_signal(self, signal: Signal) -> None: ...
+    def list_signals(self, site_id: UUID) -> list[Signal]: ...
+    def put_receipt(self, receipt: Receipt) -> None: ...
+    def get_receipt(self, site_id: UUID, alert_id: UUID, recipient_id: UUID) -> Receipt | None: ...
+    def list_receipts(self, site_id: UUID, alert_id: UUID) -> list[tuple[UUID, str]]: ...
+
+
+class InMemoryOperationsRepository:
+    def __init__(self) -> None:
+        self._lock = RLock()
+        self.sources: dict[tuple[UUID, UUID], FreshnessSource] = {}
+        self.fresh_checks: list[FreshnessCheck] = []
+        self.rules: dict[tuple[UUID, UUID], AlertRule] = {}
+        self.alerts: dict[tuple[UUID, UUID], Alert] = {}
+        self.signals: dict[tuple[UUID, UUID], Signal] = {}
+        self.receipts: dict[tuple[UUID, UUID, UUID], Receipt] = {}
+
+    def transaction(self) -> AbstractContextManager[None]:
+        return self._lock
+
+    def list_fresh_sources(self, site_id: UUID) -> list[FreshnessSource]:
+        return [row for (owner_site, _), row in self.sources.items() if owner_site == site_id]
+
+    def get_fresh_source(self, site_id: UUID, source_id: UUID) -> FreshnessSource | None:
+        return self.sources.get((site_id, source_id))
+
+    def put_fresh_source(self, source: FreshnessSource) -> None:
+        self.sources[(source.site_id, source.id)] = source
+
+    def add_fresh_check(self, check: FreshnessCheck) -> None:
+        self.fresh_checks.append(check)
+
+    def list_fresh_checks(self, site_id: UUID) -> list[FreshnessCheck]:
+        return [check for check in self.fresh_checks if check.site_id == site_id]
+
+    def get_rule(self, site_id: UUID, rule_id: UUID) -> AlertRule | None:
+        return self.rules.get((site_id, rule_id))
+
+    def put_rule(self, rule: AlertRule) -> None:
+        self.rules[(rule.site_id, rule.id)] = rule
+
+    def find_signal_by_event_key(self, site_id: UUID, event_key: str) -> Signal | None:
+        return next((s for (owner_site, _), s in self.signals.items()
+                     if owner_site == site_id and s.event_key == event_key), None)
+
+    def find_open_alert(self, site_id: UUID, rule_id: UUID, fingerprint: str) -> Alert | None:
+        return next((a for (owner_site, _), a in self.alerts.items()
+                     if owner_site == site_id and a.rule_id == rule_id and a.fingerprint == fingerprint
+                     and a.state in {"open", "acknowledged"}), None)
+
+    def get_alert(self, site_id: UUID, alert_id: UUID) -> Alert | None:
+        return self.alerts.get((site_id, alert_id))
+
+    def list_alerts(self, site_id: UUID) -> list[Alert]:
+        return sorted((a for (owner_site, _), a in self.alerts.items() if owner_site == site_id),
+                      key=lambda alert: alert.last_at, reverse=True)
+
+    def put_alert(self, alert: Alert) -> None:
+        self.alerts[(alert.site_id, alert.id)] = alert
+
+    def put_signal(self, signal: Signal) -> None:
+        self.signals[(signal.site_id, signal.id)] = signal
+
+    def list_signals(self, site_id: UUID) -> list[Signal]:
+        return [signal for (owner_site, _), signal in self.signals.items() if owner_site == site_id]
+
+    def put_receipt(self, receipt: Receipt) -> None:
+        self.receipts[(receipt.site_id, receipt.alert_id, receipt.recipient_id)] = receipt
+
+    def get_receipt(self, site_id: UUID, alert_id: UUID, recipient_id: UUID) -> Receipt | None:
+        return self.receipts.get((site_id, alert_id, recipient_id))
+
+    def list_receipts(self, site_id: UUID, alert_id: UUID) -> list[tuple[UUID, str]]:
+        return [(row.recipient_id, row.state) for (owner_site, owner_alert, _), row in self.receipts.items()
+                if owner_site == site_id and owner_alert == alert_id]

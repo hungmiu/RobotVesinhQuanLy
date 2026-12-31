@@ -1,0 +1,113 @@
+"""Domain records for central monitoring (UC 03)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
+
+
+class OperationsRuleError(ValueError):
+    pass
+
+
+def _aware(value: datetime, name: str) -> None:
+    if value.utcoffset() is None:
+        raise OperationsRuleError(f"{name} phải có múi giờ")
+
+
+@dataclass(frozen=True)
+class FreshnessSource:
+    id: UUID
+    site_id: UUID
+    code: str
+    name: str
+    threshold_seconds: int
+    alert_rule_id: UUID | None
+    last_measured_at: datetime | None = None
+    last_received_at: datetime | None = None
+    last_finalized_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.threshold_seconds <= 0:
+            raise OperationsRuleError("ngưỡng độ mới phải lớn hơn 0")
+        for value, name in (
+            (self.last_measured_at, "thời điểm đo"), (self.last_received_at, "thời điểm nhận"),
+            (self.last_finalized_at, "thời điểm chốt"),
+        ):
+            if value is not None:
+                _aware(value, name)
+
+
+@dataclass(frozen=True)
+class FreshnessCheck:
+    id: UUID
+    site_id: UUID
+    source_id: UUID
+    expected_at: datetime
+    last_measure: datetime | None
+    result: str
+
+
+@dataclass(frozen=True)
+class Freshness:
+    source_id: UUID
+    code: str
+    name: str
+    state: str
+    checked_at: datetime
+    last_measured_at: datetime | None
+    last_received_at: datetime | None
+    last_finalized_at: datetime | None
+
+
+@dataclass(frozen=True)
+class AlertRule:
+    id: UUID
+    site_id: UUID
+    code: str
+    source_kind: str
+    severity: str
+    ack_seconds: int
+    recipients: frozenset[UUID]
+    enabled: bool = True
+
+    def __post_init__(self) -> None:
+        if self.ack_seconds <= 0:
+            raise OperationsRuleError("hạn xác nhận phải lớn hơn 0")
+
+
+@dataclass(frozen=True)
+class Alert:
+    id: UUID
+    site_id: UUID
+    rule_id: UUID
+    fingerprint: str
+    first_at: datetime
+    last_at: datetime
+    count: int
+    state: str
+    ack_due: datetime
+    owner_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class Signal:
+    id: UUID
+    site_id: UUID
+    alert_id: UUID
+    event_key: str
+    at: datetime
+    source_id: UUID | None
+    summary: str
+
+
+@dataclass(frozen=True)
+class Receipt:
+    id: UUID
+    site_id: UUID
+    alert_id: UUID
+    recipient_id: UUID
+    state: str = "pending"
+    received_at: datetime | None = None
+

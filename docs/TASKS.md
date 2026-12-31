@@ -15,7 +15,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | P07 | Máy chủ nội bộ + IAM/phân quyền (07.01–07.06) | claude | doing (claude): domain phân quyền xong, còn service/router/DB |
 | P01 | Dịch vụ vệ sinh (01.01–01.05) | claude | todo |
 | P05 | Hợp đồng (05.01–05.05) | claude | todo |
-| P02 | Robot & nhân viên (02.01–02.08) | codex | doing (codex) |
+| P02 | Robot & nhân viên (02.01–02.08) | codex | review |
 | P03 | Giám sát tập trung (03.01–03.10) | codex | todo |
 | P04 | Ứng dụng di động / offline (04.01–04.05) | codex | todo |
 | P06 | Vật tư (06.01–06.05) | codex | done trên develop (review chéo vòng 1 đã sửa; còn chờ tích hợp main.py + repository PostgreSQL) |
@@ -29,3 +29,5 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 ## Yêu cầu chéo
 - P06: Claude/P07 cần đăng ký `backend/app/modules/inventory/router.py` trong `main.py`, cấp context IAM gồm user/site/org/grants (`inventory_access_context_provider`) và cung cấp repository PostgreSQL có ghi sổ giao dịch nguyên tử theo các bảng `stock` hiện có. Router hiện fail-closed (503) nếu chưa cấu hình provider hoặc service; Codex không sửa `main.py`/`db/` theo bảng sở hữu.
 - P06/A4: Claude/resources cần cung cấp service tra loại máy có thẩm quyền theo `robot_id`; đến khi có nguồn này, inventory từ chối `machine_type` do client gửi và cấp vật tư ràng buộc loại máy sẽ fail closed khi ghi sổ.
+- P02/A4: Claude/P07 cần cung cấp capability verifier cho `resources` theo site, model, chức năng được phân công và action. Nguồn phải xác nhận capability đang enabled, có `verified_at` và endpoint đã được duyệt trong `sys.capabilities`/`sys.endpoints`; cho tới lúc tích hợp, cấu hình constructor không đủ để bật lệnh robot.
+- P02/A5a: cần xác nhận TTL tối đa theo nguồn/site cho vị trí. Tạm thời `resources` giới hạn `expires_at` ở 5 phút tính từ lúc nhận.

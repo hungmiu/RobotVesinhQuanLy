@@ -116,6 +116,37 @@ def test_runs_are_idempotent_and_only_one_run_counts_the_obligation(resources):
     assert service.counted_obligations(site) == {obligation}
 
 
+def test_record_run_rejects_assignment_outside_its_time_window(resources):
+    _, service, site, employee, robot, placement, shift = resources
+    assignment = make_assignment(service, site, employee, robot, shift)
+
+    with pytest.raises(ResourcesConflictError, match="thời gian phân công"):
+        service.record_run(
+            site, placement.id, uuid4(), "outside-window", NOW + timedelta(hours=2),
+            NOW + timedelta(hours=2, minutes=10), "complete", Decimal("10"), 10, False,
+            assignment_id=assignment.id,
+        )
+
+
+def test_failed_run_releases_its_counted_obligation(resources):
+    _, service, site, employee, robot, placement, shift = resources
+    assignment = make_assignment(service, site, employee, robot, shift)
+    source_id = uuid4()
+    counted = service.record_run(
+        site, placement.id, source_id, "run-to-fail", NOW, NOW + timedelta(minutes=20),
+        "complete", Decimal("10"), 20, False, assignment_id=assignment.id,
+    )
+    assert counted.obligation_recorded is True
+
+    failed = service.record_run(
+        site, placement.id, source_id, "run-to-fail", NOW, NOW + timedelta(minutes=20),
+        "failed", Decimal("10"), 20, False, assignment_id=assignment.id,
+    )
+
+    assert failed.obligation_recorded is False
+    assert service.counted_obligations(site) == set()
+
+
 def test_unmatched_run_waits_for_reconciliation_and_rework_does_not_add_obligation(resources):
     _, service, site, employee, robot, placement, shift = resources
     assignment = make_assignment(service, site, employee, robot, shift)
@@ -321,6 +352,8 @@ def test_position_is_coarse_expires_and_is_removed_on_device_return(resources):
     assert position.zone_id is None
     assert position.map_id is None
     assert position.precision == "floor"
+    assert service.get_position(uuid4(), employee.id, now=NOW + timedelta(seconds=30)) is None
+    assert repo.get_position(employee.id) == position
     assert service.get_position(site, employee.id, now=NOW + timedelta(seconds=30)) == position
     assert service.get_position(site, employee.id, now=NOW + timedelta(minutes=1)) is None
     assert repo.get_position(employee.id) is None
@@ -333,6 +366,86 @@ def test_position_is_coarse_expires_and_is_removed_on_device_return(resources):
     )
     service.return_device(site, binding.id, returned_at=NOW + timedelta(minutes=3))
     assert service.get_position(site, employee.id, now=NOW + timedelta(minutes=3)) is None
+
+
+def test_position_expiration_is_capped_to_five_minutes_from_receipt(resources):
+    _, service, site, employee, _, _, shift = resources
+    device = service.add_device(WearableDevice(uuid4(), employee.org_id, "WR-TTL"))
+    binding = service.bind_device(
+        site_id=site, device_id=device.id, employee_id=employee.id, shift_id=shift.id,
+        start_at=NOW, end_at=shift.end_at, issued_by=uuid4(),
+    )
+
+    position = service.ingest_position(
+        site_id=site, binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(),
+        zone_id=None, map_id=None, calibrated=True, precision="floor", measured_at=NOW,
+        received_at=NOW, expires_at=NOW + timedelta(hours=1),
+    )
+
+    assert position.expires_at == NOW + timedelta(minutes=5)
+
+
+def test_robot_command_requires_verified_capabilities_even_when_constructor_enabled(resources):
+    repo, base_service, site, employee, robot, _, shift = resources
+    now = datetime.now(timezone.utc)
+    current_shift = Shift(uuid4(), site, now - timedelta(hours=1), now + timedelta(hours=1))
+    repo.put_shift(current_shift)
+    repo.put_roster(Roster(uuid4(), site, employee.id, current_shift.id, current_shift.start_at, current_shift.end_at))
+    assignment = base_service.create_assignment(
+        site_id=site, item_id=uuid4(), employee_id=employee.id, robot_id=robot.id,
+        shift_id=current_shift.id, start_at=now - timedelta(minutes=5), end_at=now + timedelta(minutes=5),
+        required_skill="cleaning", required_capability="wet_scrub", assigned_by=uuid4(),
+    )
+
+    class Adapter:
+        def __init__(self):
+            self.submitted = []
+
+        def submit(self, *, placement, request_id, action):
+            self.submitted.append(action)
+            return "accepted"
+
+        def lookup(self, *, placement, request_id):
+            return None
+
+    class Verifier:
+        def __init__(self, verified):
+            self.verified = verified
+            self.calls = []
+
+        def is_verified(self, *, site_id, model_id, capability, action):
+            self.calls.append((site_id, model_id, capability, action))
+            return self.verified
+
+    adapter = Adapter()
+    no_verifier = ResourcesService(repo, commands_enabled=True, command_adapter=adapter)
+    with pytest.raises(CommandUnavailableError, match="chưa được xác minh"):
+        no_verifier.request_robot_command(
+            site_id=site, assignment_id=assignment.id, actor_id=uuid4(), request_id=uuid4(), action="start",
+        )
+
+    unverified = Verifier(False)
+    service = ResourcesService(
+        repo, commands_enabled=True, command_adapter=adapter, command_capability_verifier=unverified,
+    )
+
+    with pytest.raises(CommandUnavailableError, match="chưa được xác minh"):
+        service.request_robot_command(
+            site_id=site, assignment_id=assignment.id, actor_id=uuid4(), request_id=uuid4(), action="start",
+        )
+
+    assert unverified.calls == [(site, robot.model_id, "wet_scrub", "start")]
+    assert adapter.submitted == []
+
+    verified = Verifier(True)
+    service = ResourcesService(
+        repo, commands_enabled=True, command_adapter=adapter, command_capability_verifier=verified,
+    )
+    command = service.request_robot_command(
+        site_id=site, assignment_id=assignment.id, actor_id=uuid4(), request_id=uuid4(), action="start",
+    )
+    assert command.state == "accepted"
+    assert adapter.submitted == ["start"]
 
 
 def test_late_position_from_returned_binding_is_rejected(resources):

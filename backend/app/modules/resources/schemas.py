@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -115,6 +116,14 @@ class RunRead(RunCreate):
 
 class RunReconcile(ApiModel):
     assignment_id: UUID
+
+
+class RobotCommandCreate(ApiModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    assignment_id: UUID
+    action: Literal["start", "pause", "resume", "stop"]
+    request_id: UUID | None = None
 
 
 class ReworkCreate(ApiModel):

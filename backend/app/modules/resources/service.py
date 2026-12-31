@@ -30,6 +30,10 @@ from .domain import (
 from .repository import ResourcesRepository
 
 
+MAX_POSITION_TTL = timedelta(minutes=5)
+ROBOT_COMMAND_ACTIONS = frozenset({"start", "pause", "resume", "stop"})
+
+
 class ResourcesNotFoundError(LookupError):
     """The requested resource is outside the caller's site or does not exist."""
 
@@ -50,6 +54,14 @@ class RobotCommandAdapter(Protocol):
     def lookup(self, *, placement: Placement, request_id: UUID) -> str | None: ...
 
 
+class RobotCapabilityVerifier(Protocol):
+    """Resolve a model capability and vendor action against verified site configuration."""
+
+    def is_verified(
+        self, *, site_id: UUID, model_id: UUID, capability: str, action: str,
+    ) -> bool: ...
+
+
 @dataclass(frozen=True)
 class RobotAvailability:
     robot_id: UUID
@@ -66,10 +78,12 @@ class ResourcesService:
         *,
         commands_enabled: bool = False,
         command_adapter: RobotCommandAdapter | None = None,
+        command_capability_verifier: RobotCapabilityVerifier | None = None,
     ) -> None:
         self.repository = repository
         self.commands_enabled = commands_enabled
         self.command_adapter = command_adapter
+        self.command_capability_verifier = command_capability_verifier
 
     # UC 02.01: source resource catalog and placement history.
     def add_employee(self, employee: Employee) -> Employee:
@@ -319,8 +333,14 @@ class ResourcesService:
         if start_at < placement.placed_at or (placement.removed_at is not None and start_at >= placement.removed_at):
             raise ResourcesConflictError("lượt chạy nằm ngoài thời kỳ bố trí robot")
         assignment = self._assignment(site_id, assignment_id) if assignment_id is not None else None
-        if assignment is not None and assignment.robot_id != placement.robot_id:
-            raise ResourcesConflictError("lượt chạy và phân công tham chiếu hai robot khác nhau")
+        if assignment is not None and (
+            assignment.robot_id != placement.robot_id
+            or not overlaps(
+                assignment.start_at, assignment.end_at,
+                start_at, end_at or start_at + timedelta(microseconds=1),
+            )
+        ):
+            raise ResourcesConflictError("lượt chạy không khớp robot hoặc thời gian phân công")
         with self.repository.transaction():
             existing = self.repository.find_run(placement_id, source_id, external_run)
             if existing is not None:
@@ -572,6 +592,7 @@ class ResourcesService:
             raise ResourcesConflictError("bản tin không thuộc phiên gán đang hoạt động tại thời điểm đo")
         if expires_at <= received_at or measured_at > received_at:
             raise ResourcesConflictError("thời điểm hoặc hạn bản tin vị trí không hợp lệ")
+        expires_at = min(expires_at, received_at + MAX_POSITION_TTL)
         if not calibrated:
             zone_id, map_id = None, None
             precision = "floor"
@@ -603,9 +624,11 @@ class ResourcesService:
         row = self.repository.get_position(employee_id)
         if row is None:
             return None
+        if row.site_id != site_id:
+            return None
         binding = self.repository.get_binding(row.site_id, row.binding_id)
         if (
-            row.expires_at <= now or row.site_id != site_id or binding is None
+            row.expires_at <= now or binding is None
             or binding.state is not BindingState.ACTIVE or not (binding.start_at <= now < binding.end_at)
         ):
             self.repository.delete_position(employee_id)
@@ -617,10 +640,23 @@ class ResourcesService:
         self, *, site_id: UUID, assignment_id: UUID, actor_id: UUID,
         request_id: UUID, action: str,
     ) -> RobotCommand:
+        if action not in ROBOT_COMMAND_ACTIONS:
+            raise ResourcesConflictError("hành động điều khiển robot không được hỗ trợ")
         if not self.commands_enabled or self.command_adapter is None:
             raise CommandUnavailableError("API điều khiển robot chưa được bật bởi tích hợp hãng")
         assignment = self._assignment(site_id, assignment_id)
-        if assignment.robot_id is None or not (assignment.start_at <= datetime.now().astimezone() < assignment.end_at):
+        if assignment.robot_id is None:
+            raise ResourcesConflictError("phân công hiện không đủ điều kiện điều khiển robot")
+        model = self._model(self._robot(assignment.robot_id).model_id)
+        capability = assignment.required_capability
+        if capability is None or capability not in model.capabilities:
+            raise ResourcesConflictError("model không có chức năng đã phân công cho robot")
+        verifier = self.command_capability_verifier
+        if verifier is None or not verifier.is_verified(
+            site_id=site_id, model_id=model.id, capability=capability, action=action,
+        ):
+            raise CommandUnavailableError("khả năng model hoặc lệnh robot chưa được xác minh")
+        if not (assignment.start_at <= datetime.now().astimezone() < assignment.end_at):
             raise ResourcesConflictError("phân công hiện không đủ điều kiện điều khiển robot")
         placement = next((p for p in self.repository.list_placements(site_id) if p.robot_id == assignment.robot_id and p.removed_at is None), None)
         if placement is None:
@@ -649,11 +685,17 @@ class ResourcesService:
 
     # Scoped accessors.
     def _count_run_obligation(self, run: Run, assignment: Assignment | None) -> Run:
-        if assignment is None or assignment.obligation_id is None or run.end_at is None:
-            return run
-        if run.status.lower() not in {"complete", "completed", "success", "succeeded"}:
+        if assignment is None or assignment.obligation_id is None:
             return run
         existing = self.repository.get_counted_obligation(run.site_id, assignment.obligation_id)
+        if run.status.lower() not in {"complete", "completed", "success", "succeeded"}:
+            if existing == run.id:
+                self.repository.unmark_obligation_counted(run.site_id, assignment.obligation_id, run.id)
+            uncounted = replace(run, obligation_recorded=False)
+            self.repository.put_run(uncounted)
+            return uncounted
+        if run.end_at is None:
+            return run
         if existing is None:
             self.repository.mark_obligation_counted(run.site_id, assignment.obligation_id, run.id)
             counted = replace(run, obligation_recorded=True)

@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.modules.admin.domain import Grant, Role
-from app.modules.resources.domain import Employee, Placement, Robot, RobotModel, Roster, Shift
+from app.modules.resources.domain import Employee, Placement, Robot, RobotModel, Roster, Shift, WearableDevice
 from app.modules.resources.repository import InMemoryResourcesRepository
 from app.modules.resources.router import (
     AssignmentCreate,
@@ -16,7 +16,9 @@ from app.modules.resources.router import (
     create_run,
     complete_rework,
     create_placement,
+    get_position,
     get_access_context,
+    ingest_position,
     list_placements,
     verify_rework,
     withdraw_placement,
@@ -29,6 +31,7 @@ from app.modules.resources.schemas import (
     PlacementWithdraw,
     ReworkCreate,
     ReworkVerify,
+    RobotCommandCreate,
     RobotStateUpdate,
     RunCreate,
     RunReconcile,
@@ -104,6 +107,66 @@ def test_position_contract_rejects_raw_coordinates():
             binding_id=uuid4(), source_id=uuid4(), floor_id=uuid4(), calibrated=False,
             precision="floor", measured_at=NOW, expires_at=NOW + timedelta(minutes=1), x=12, y=18,
         )
+
+
+def test_robot_command_contract_forbids_unknown_fields_and_actions():
+    with pytest.raises(ValidationError):
+        RobotCommandCreate(assignment_id=uuid4(), action="unrestricted-action")
+    with pytest.raises(ValidationError):
+        RobotCommandCreate(assignment_id=uuid4(), action="start", robot_id=uuid4())
+
+
+def test_qt_can_ingest_position_with_03_configure_permission():
+    context, service, employee, _, shift, _ = setup(Role.QT)
+    device = service.add_device(WearableDevice(uuid4(), context.org_id, "WR-POS"))
+    binding = service.bind_device(
+        site_id=context.site_id, device_id=device.id, employee_id=employee.id, shift_id=shift.id,
+        start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
+    )
+
+    position = ingest_position(
+        PositionIngest(
+            binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(), calibrated=True,
+            precision="floor", measured_at=NOW, expires_at=NOW + timedelta(minutes=1),
+        ),
+        context=context,
+        service=service,
+    )
+
+    assert position.binding_id == binding.id
+
+
+def test_position_context_from_another_site_does_not_delete_owner_position():
+    context, service, employee, _, shift, _ = setup(Role.GS)
+    device = service.add_device(WearableDevice(uuid4(), context.org_id, "WR-SCOPE"))
+    binding = service.bind_device(
+        site_id=context.site_id, device_id=device.id, employee_id=employee.id, shift_id=shift.id,
+        start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
+    )
+    position = service.ingest_position(
+        site_id=context.site_id, binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(),
+        zone_id=None, map_id=None, calibrated=True, precision="floor", measured_at=NOW,
+        received_at=NOW, expires_at=NOW + timedelta(minutes=1),
+    )
+    other_site = uuid4()
+    other_context = ResourcesAccessContext(
+        context.user_id,
+        other_site,
+        [Grant(
+            context.user_id, other_site, Role.GS, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW + timedelta(seconds=10),
+        context.org_id,
+    )
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        resources_access_context_provider=lambda _: other_context,
+    )))
+    provider_context = get_access_context(request)
+    assert provider_context.site_id == other_site
+
+    assert get_position(employee.id, context=provider_context, service=service) is None
+    assert service.repository.get_position(employee.id) == position
 
 
 def test_rework_endpoint_keeps_actor_from_access_context():
@@ -303,3 +366,49 @@ def test_reconcile_endpoint_links_run_and_counts_the_obligation_once():
     assert result.assignment_id == assignment.id
     assert result.needs_reconciliation is False
     assert result.obligation_recorded is True
+
+
+def test_gs_can_view_runs_but_cannot_reconcile_them():
+    context, service, employee, robot, shift, placement = setup(Role.GS)
+    assignment = service.create_assignment(
+        site_id=context.site_id, item_id=uuid4(), employee_id=employee.id, robot_id=robot.id,
+        shift_id=shift.id, start_at=NOW, end_at=NOW + timedelta(minutes=40),
+        required_skill="cleaning", required_capability="wet_scrub", assigned_by=context.user_id,
+    )
+    pending = service.record_run(
+        context.site_id, placement.id, uuid4(), "pending-gs", NOW, NOW + timedelta(minutes=10),
+        "complete", 10, 10, False,
+    )
+
+    with pytest.raises(HTTPException) as error:
+        reconcile_run(
+            pending.id, RunReconcile(assignment_id=assignment.id), context=context, service=service,
+        )
+    assert error.value.status_code == 403
+
+
+def test_gs_keeps_permission_to_verify_another_employees_rework():
+    context, service, reviewer, robot, shift, _ = setup(Role.GS)
+    worker_user_id = uuid4()
+    worker = Employee(
+        uuid4(), context.org_id, "EMP-WORKER", "Worker", frozenset({"cleaning"}), user_id=worker_user_id,
+    )
+    service.repository.put_employee(worker)
+    service.add_roster(Roster(uuid4(), context.site_id, worker.id, shift.id, shift.start_at, shift.end_at))
+    assignment = service.create_assignment(
+        site_id=context.site_id, item_id=uuid4(), employee_id=worker.id, robot_id=robot.id,
+        shift_id=shift.id, start_at=NOW, end_at=NOW + timedelta(minutes=20),
+        required_skill="cleaning", required_capability="wet_scrub", assigned_by=context.user_id,
+    )
+    rework = service.open_rework(context.site_id, assignment.id, "cửa", "bị chắn", created_by=worker_user_id)
+    service.assign_rework(context.site_id, rework.id, handler_id=worker.id, assigned_by=context.user_id)
+    service.complete_rework(
+        context.site_id, rework.id, completed_by=worker.id, completed_by_user_id=worker_user_id,
+    )
+
+    verified = verify_rework(
+        rework.id, ReworkVerify(passed=True), context=context, service=service,
+    )
+
+    assert verified.state == "verified"
+    assert verified.reviewer_id == reviewer.id

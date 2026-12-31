@@ -41,6 +41,7 @@ from .schemas import (
     ReworkCreate,
     ReworkRead,
     ReworkVerify,
+    RobotCommandCreate,
     RunCreate,
     RunReconcile,
     RunRead,
@@ -278,7 +279,7 @@ def reconcile_run(
     context: ResourcesAccessContext = Depends(get_access_context),
     service: ResourcesService = Depends(get_resources_service),
 ):
-    _require_any(context, ("02.record_run", "02.view_runs"))
+    _require(context, "02.record_run")
     return _call(lambda: service.reconcile_run(context.site_id, run_id, body.assignment_id))
 
 
@@ -422,22 +423,18 @@ def robot_machine_type(
 
 @router.post("/commands", status_code=status.HTTP_202_ACCEPTED)
 def request_robot_command(
-    body: dict,
+    body: RobotCommandCreate,
     context: ResourcesAccessContext = Depends(get_access_context),
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require(context, "02.run_robot")
     try:
-        command = service.request_robot_command(
-            site_id=context.site_id, assignment_id=UUID(str(body["assignment_id"])),
-            actor_id=context.user_id, request_id=UUID(str(body.get("request_id") or uuid4())),
-            action=str(body["action"]),
-        )
+        return _call(lambda: service.request_robot_command(
+            site_id=context.site_id, assignment_id=body.assignment_id,
+            actor_id=context.user_id, request_id=body.request_id or uuid4(), action=body.action,
+        ))
     except CommandUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except (KeyError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail="lệnh không hợp lệ") from exc
-    return command
 
 
 @router.get("/commands/{request_id}")
@@ -507,9 +504,8 @@ def ingest_position(
     context: ResourcesAccessContext = Depends(get_access_context),
     service: ResourcesService = Depends(get_resources_service),
 ):
-    # Position senders must be represented by a configured service grant; QT is the current role
-    # carrying 02.configure. A future partner source can use an adapter without adding coordinates here.
-    _require(context, "02.configure")
+    # Position senders use the configured integration permission available to QT.
+    _require(context, "03.configure")
     return _call(lambda: service.ingest_position(
         site_id=context.site_id, binding_id=body.binding_id, source_id=body.source_id,
         floor_id=body.floor_id, zone_id=body.zone_id, map_id=body.map_id,

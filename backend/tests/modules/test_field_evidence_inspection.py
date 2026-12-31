@@ -161,8 +161,10 @@ def test_inspector_cannot_approve_own_work_even_when_employee_and_user_ids_diffe
     service, assignment, _, worker_context = setup_field(reviewer_is_worker=True)
     assert assignment.owner_employee_id != worker_context.user_id
 
-    with pytest.raises(FieldForbiddenError, match="tự kiểm"):
+    with pytest.raises(FieldForbiddenError, match="tự kiểm") as error:
         service.inspect_assignment(worker_context, assignment.id, verdict="passed", checklist={"floor": True})
+
+    assert error.value.code == "forbidden"
 
 
 def test_inspection_revisions_keep_first_result_separate():

@@ -139,6 +139,7 @@ def test_offline_sync_rechecks_current_grant_and_rejects_revoked_or_expired_acce
 
     assert result.state == "rejected"
     assert result.reason
+    assert result.code == "access_revoked"
     assert work.responses == []
 
 
@@ -190,6 +191,53 @@ def test_offline_checkin_rejects_time_before_download_and_far_future_but_accepts
     assert valid.state == "accepted"
     assert repo.list_checkins(context.site_id, assignment.id)[0].at == NOW
     assert repo.list_checkins(context.site_id, assignment.id)[0].received_at == NOW
+
+
+def test_refreshing_offline_package_does_not_move_first_download_time_forward():
+    repo, work, service, context, assignment, device_id = setup_offline()
+    work.assignments[(context.site_id, assignment.id)] = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})
+    repo.put_checkpoint(Checkpoint(
+        uuid4(), context.site_id, assignment.zone_id, "QR-REFRESH", NOW,
+        NOW + timedelta(hours=12), "active",
+    ))
+    service.offline_package(context)
+    refreshed_context = replace(
+        context,
+        now=NOW + timedelta(hours=10),
+        grants=[replace(context.grants[0], valid_to=NOW + timedelta(hours=20))],
+    )
+
+    service.offline_package(refreshed_context)
+    result = service.sync_operation(refreshed_context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW + timedelta(hours=4), payload={"checkpoint_code": "QR-REFRESH"},
+    ))
+
+    assert result.state == "accepted", result.reason
+    assert repo.get_downloaded_assignment_at(context.site_id, context.user_id, device_id, assignment.id) == NOW
+    assert repo.list_checkins(context.site_id, assignment.id)[0].at == NOW + timedelta(hours=4)
+
+
+def test_offline_operation_within_age_limit_is_accepted_when_sync_happens_later():
+    repo, work, service, context, assignment, device_id = setup_offline()
+    work.assignments[(context.site_id, assignment.id)] = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})
+    repo.put_checkpoint(Checkpoint(
+        uuid4(), context.site_id, assignment.zone_id, "QR-LATE-SYNC", NOW,
+        NOW + timedelta(days=2), "active",
+    ))
+    service.offline_package(context)
+    operation_time = NOW + timedelta(hours=2)
+    sync_context = replace(
+        context,
+        now=NOW + timedelta(hours=25),
+        grants=[replace(context.grants[0], valid_to=NOW + timedelta(hours=30))],
+    )
+
+    result = service.sync_operation(sync_context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=operation_time, payload={"checkpoint_code": "QR-LATE-SYNC"},
+    ))
+
+    assert result.state == "accepted", result.reason
+    assert repo.list_checkins(context.site_id, assignment.id)[0].received_at == sync_context.now
 
 
 def test_offline_checkin_does_not_use_far_future_time_to_make_qr_valid():

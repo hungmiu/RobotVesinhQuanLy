@@ -105,6 +105,35 @@ def test_offline_sync_defers_one_provider_failure_and_keeps_other_results():
     assert response.results[1].code == "dependency_unavailable"
 
 
+def test_offline_sync_defers_later_operations_for_an_assignment_after_a_dependency_failure():
+    assignment_id, other_assignment_id = uuid4(), uuid4()
+    deferred_id, blocked_id, unrelated_id = uuid4(), uuid4(), uuid4()
+    calls = []
+
+    class Service:
+        def sync_operation(self, _context, *, client_id, operation):
+            calls.append(operation.op_id)
+            if operation.op_id == deferred_id:
+                raise FieldDependencyUnavailable("cleaning provider temporarily unavailable")
+            return SyncResult(operation.op_id, "accepted")
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        field_access_context_provider=lambda _request: object(),
+    )))
+    body = OfflineSyncCreate(client_id=uuid4(), operations=[
+        OfflineOperationCreate(
+            op_id=op_id, assignment_id=assignment_id if op_id != unrelated_id else other_assignment_id,
+            base_ver=1, kind="checkin", happened_at=datetime(2026, 12, 31, 9, tzinfo=timezone.utc),
+        ) for op_id in (deferred_id, blocked_id, unrelated_id)
+    ])
+
+    response = sync_offline_operations(body, request, Service())
+
+    assert [result.state for result in response.results] == ["deferred", "deferred", "accepted"]
+    assert response.results[1].code == "dependency_unavailable"
+    assert calls == [deferred_id, unrelated_id]
+
+
 def test_auth_expiry_during_sync_batch_marks_later_operation_access_revoked():
     contexts = iter([object(), HTTPException(status_code=401, detail="expired")])
 

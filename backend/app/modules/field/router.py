@@ -183,6 +183,7 @@ def sync_offline_operations(
     # Resolve once up front so missing server authentication always fails the whole request closed.
     initial_context = get_access_context(request)
     results: list[SyncResultRead] = []
+    deferred_assignments: dict[UUID, str] = {}
     for index, item in enumerate(body.operations):
         try:
             # Re-resolve per operation: a grant revoked during a batch blocks later writes.
@@ -197,6 +198,12 @@ def sync_offline_operations(
                 code="access_revoked" if exc.status_code in {401, 403} else None,
             ))
             continue
+        if item.assignment_id in deferred_assignments:
+            results.append(SyncResultRead(
+                op_id=item.op_id, state="deferred", reason=deferred_assignments[item.assignment_id],
+                current_ver=None, result=None, replayed=False, code="dependency_unavailable",
+            ))
+            continue
         operation = OfflineOperation(
             op_id=item.op_id, assignment_id=item.assignment_id, base_ver=item.base_ver,
             kind=item.kind, payload=item.payload, happened_at=item.happened_at,
@@ -208,11 +215,15 @@ def sync_offline_operations(
         except HTTPException as exc:
             if exc.status_code != 503:
                 raise
+            reason = str(exc.detail)
+            deferred_assignments[item.assignment_id] = reason
             results.append(SyncResultRead(
-                op_id=item.op_id, state="deferred", reason=str(exc.detail), current_ver=None,
+                op_id=item.op_id, state="deferred", reason=reason, current_ver=None,
                 result=None, replayed=False, code="dependency_unavailable",
             ))
             continue
         results.append(SyncResultRead(**result.__dict__))
+        if result.state == "deferred":
+            deferred_assignments[item.assignment_id] = result.reason or "earlier operation was deferred"
     return OfflineSyncRead(client_id=body.client_id, results=results)
 

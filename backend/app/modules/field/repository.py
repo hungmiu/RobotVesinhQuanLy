@@ -117,7 +117,8 @@ class InMemoryFieldRepository:
     ) -> None:
         key = (site_id, actor_id, client_id, assignment_id)
         previous = self.downloaded_assignments.get(key)
-        self.downloaded_assignments[key] = (ver, generated_at if generated_at is not None else previous[1] if previous else None)
+        first_downloaded_at = previous[1] if previous and previous[1] is not None else generated_at
+        self.downloaded_assignments[key] = (ver, first_downloaded_at)
 
     def get_downloaded_assignment(
         self, site_id: UUID, actor_id: UUID, client_id: UUID, assignment_id: UUID,

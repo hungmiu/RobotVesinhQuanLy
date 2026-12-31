@@ -28,7 +28,7 @@ class FieldNotFoundError(LookupError):
 
 
 class FieldForbiddenError(PermissionError):
-    def __init__(self, message: str, *, code: str = "access_revoked") -> None:
+    def __init__(self, message: str, *, code: str = "forbidden") -> None:
         super().__init__(message)
         self.code = code
 
@@ -86,7 +86,7 @@ class FieldService:
 
     def _require_session_site(self, context: FieldAccessContext) -> None:
         if context.site_id not in context.session_site_ids:
-            raise FieldForbiddenError("phiên hiện tại không có quyền tại cơ sở này")
+            raise FieldForbiddenError("phiên hiện tại không có quyền tại cơ sở này", code="access_revoked")
 
     def _has_site_or_zone_grant(self, context: FieldAccessContext, permission: str) -> bool:
         if is_allowed(context.grants, context.user_id, context.site_id, permission, context.now):
@@ -350,7 +350,7 @@ class FieldService:
         try:
             self._require_session_site(context)
             if not self._has_site_or_zone_grant(context, WORKER_PERMISSION):
-                raise FieldForbiddenError("worker grant is no longer active")
+                raise FieldForbiddenError("worker grant is no longer active", code="access_revoked")
             downloaded_ver = self.repository.get_downloaded_assignment(
                 context.site_id, context.user_id, client_id, operation.assignment_id,
             )
@@ -363,7 +363,9 @@ class FieldService:
             current_ver = assignment.ver
             self._require_resource(context, WORKER_PERMISSION, assignment.zone_id)
             if not self._is_worker(assignment, context.user_id):
-                raise FieldForbiddenError("assignment was reassigned or is outside the worker's team")
+                raise FieldForbiddenError(
+                    "assignment was reassigned or is outside the worker's team", code="access_revoked",
+                )
             if operation.base_ver != downloaded_ver or operation.base_ver != assignment.ver:
                 return self._save_sync_result(
                     context, client_id, operation, body_hash, receipt_key, "conflict",
@@ -374,7 +376,7 @@ class FieldService:
             downloaded_at = self.repository.get_downloaded_assignment_at(
                 context.site_id, context.user_id, client_id, operation.assignment_id,
             )
-            if downloaded_at is not None and context.now - downloaded_at > self.max_offline_age:
+            if downloaded_at is not None and operation.happened_at - downloaded_at > self.max_offline_age:
                 raise ValueError("offline package has expired")
             if downloaded_at is not None and operation.happened_at < downloaded_at:
                 raise ValueError("operation time predates the downloaded package")

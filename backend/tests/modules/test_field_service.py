@@ -154,7 +154,7 @@ def test_checkin_requires_accepted_assignment_matching_qr_site_and_zone(field_fi
     assert checkin.at == NOW
 
 
-def test_checkin_distinguishes_wrong_zone_qr_from_revoked_access(field_fixture):
+def test_checkin_distinguishes_wrong_zone_qr_from_missing_zone_access(field_fixture):
     f = field_fixture
     context = make_context(f["actor"], f["site"], f["zone"], device_id=uuid4())
     assigned = FieldAssignment(**{**f["assignment"].__dict__, "state": "accepted"})
@@ -171,7 +171,7 @@ def test_checkin_distinguishes_wrong_zone_qr_from_revoked_access(field_fixture):
         f["service"].check_in(revoked_context, assigned.id, checkpoint_code="QR-WRONG")
 
     assert wrong_zone.value.code == "qr_wrong_zone"
-    assert revoked.value.code == "access_revoked"
+    assert revoked.value.code == "forbidden"
 
 
 def test_checkin_fails_closed_without_verified_device_in_access_context(field_fixture):

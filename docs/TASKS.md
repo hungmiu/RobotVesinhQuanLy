@@ -17,7 +17,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | P05 | Hợp đồng (05.01–05.05) | claude | todo |
 | P02 | Robot & nhân viên (02.01–02.08) | codex | done trên develop (review chéo + sửa vòng 1); chưa có: đăng ký router main.py, 02.05 ảnh bằng chứng, 02.06 telemetry, 02.08 xóa TTL nền |
 | P03 | Giám sát tập trung (03.01–03.10) | codex | done trên develop (review chéo + sửa vòng 1); chưa có: đăng ký router main.py, provider báo cáo từ P01, tác vụ nền ghi độ mới (worker) |
-| P04 | Ứng dụng di động / offline (04.01–04.05) | codex | doing (codex) |
+| P04 | Ứng dụng di động / offline (04.01–04.05) | codex | review |
 | P06 | Vật tư (06.01–06.05) | codex | done trên develop (review chéo vòng 1 đã sửa; còn chờ tích hợp main.py + repository PostgreSQL) |
 
 ## Giai đoạn 2 — Liên thông & nghiệm thu

@@ -292,7 +292,7 @@ class FieldService:
                 self.repository.put_downloaded_assignment(
                     context.site_id, context.user_id, context.device_id, assignment.id, assignment.ver,
                 )
-        return OfflinePackage(context.site_id, context.now, tuple(assignments))
+        return OfflinePackage(context.site_id, context.user_id, context.device_id, context.now, tuple(assignments))
 
     def sync_operation(
         self, context: FieldAccessContext, *, client_id: UUID, operation: OfflineOperation,

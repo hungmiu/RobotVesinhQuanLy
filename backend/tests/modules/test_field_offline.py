@@ -94,6 +94,8 @@ def test_offline_package_contains_only_current_users_personal_or_team_assignment
     package = service.offline_package(context)
 
     assert package.site_id == context.site_id
+    assert package.user_id == context.user_id
+    assert package.client_id == context.device_id
     assert package.generated_at == NOW
     assert {row.id for row in package.assignments} == {
         assignment.id, service.work.list_assignments(context.site_id)[1].id,

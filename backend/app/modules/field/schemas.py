@@ -92,6 +92,8 @@ class OfflineSyncCreate(BaseModel):
 
 class OfflinePackageRead(BaseModel):
     site_id: UUID
+    user_id: UUID
+    client_id: UUID
     generated_at: datetime
     assignments: list[AssignmentRead]
 

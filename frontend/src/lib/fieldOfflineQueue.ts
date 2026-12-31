@@ -1,0 +1,174 @@
+export type OfflineOperationKind = "accept" | "reject" | "checkin" | "evidence";
+export type QueueStatus = "pending" | "sent" | "conflict" | "rejected";
+
+export interface FieldAssignment {
+  id: string;
+  order_id: string;
+  zone_id: string;
+  ver: number;
+  state: string;
+  response_note: string | null;
+  due_at: string | null;
+  title: string;
+}
+
+export interface OfflinePackage {
+  site_id: string;
+  user_id: string;
+  client_id: string;
+  generated_at: string;
+  assignments: FieldAssignment[];
+}
+
+export interface OfflineOperation {
+  op_id: string;
+  assignment_id: string;
+  base_ver: number;
+  kind: OfflineOperationKind;
+  payload: Record<string, unknown>;
+  happened_at: string;
+}
+
+export interface SyncResult {
+  op_id: string;
+  state: "accepted" | "conflict" | "rejected";
+  reason: string | null;
+  current_ver: number | null;
+  replayed: boolean;
+}
+
+export interface QueuedOperation extends OfflineOperation {
+  status: QueueStatus;
+  reason: string | null;
+  current_ver: number | null;
+}
+
+export interface QueueSnapshot {
+  package: OfflinePackage | null;
+  operations: QueuedOperation[];
+}
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+const emptySnapshot = (): QueueSnapshot => ({ package: null, operations: [] });
+
+export class FieldOfflineQueue {
+  private snapshot: QueueSnapshot;
+
+  constructor(private readonly storage: StorageLike, private readonly key = "vclean.field.offline.queue.v1") {
+    this.snapshot = this.readStored();
+  }
+
+  getSnapshot(): QueueSnapshot {
+    return structuredClone(this.snapshot);
+  }
+
+  installPackage(offlinePackage: OfflinePackage): void {
+    if (!offlinePackage.client_id || !offlinePackage.site_id || !offlinePackage.user_id
+      || !Array.isArray(offlinePackage.assignments)) {
+      throw new Error("Gói việc ngoại tuyến không hợp lệ.");
+    }
+    const previous = this.snapshot.package;
+    const sameScope = previous?.site_id === offlinePackage.site_id
+      && previous.user_id === offlinePackage.user_id
+      && previous.client_id === offlinePackage.client_id;
+    this.snapshot = {
+      package: structuredClone(offlinePackage),
+      operations: sameScope ? this.snapshot.operations : [],
+    };
+    this.persist();
+  }
+
+  enqueue(operation: OfflineOperation): QueuedOperation {
+    if (!this.snapshot.package?.assignments.some((row) => row.id === operation.assignment_id)) {
+      throw new Error("Chỉ lưu nháp phần việc đã được tải về thiết bị.");
+    }
+    const existing = this.snapshot.operations.find((row) => row.op_id === operation.op_id);
+    if (existing) {
+      if (!sameOperation(existing, operation)) throw new Error("Khóa thao tác đã dùng cho nội dung khác.");
+      return structuredClone(existing);
+    }
+    const queued: QueuedOperation = {
+      ...structuredClone(operation), status: "pending", reason: null, current_ver: null,
+    };
+    this.snapshot.operations = [...this.snapshot.operations, queued];
+    this.persist();
+    return structuredClone(queued);
+  }
+
+  nextBaseVersion(assignmentId: string): number {
+    const assignment = this.snapshot.package?.assignments.find((row) => row.id === assignmentId);
+    if (!assignment) throw new Error("Phần việc chưa được tải về thiết bị.");
+    const acceptedOrPendingResponses = this.snapshot.operations.filter((row) =>
+      row.assignment_id === assignmentId
+      && (row.kind === "accept" || row.kind === "reject")
+      && (row.status === "pending" || row.status === "sent"),
+    ).length;
+    return assignment.ver + acceptedOrPendingResponses;
+  }
+
+  mergeResults(results: SyncResult[]): void {
+    const byId = new Map(results.map((result) => [result.op_id, result]));
+    this.snapshot.operations = this.snapshot.operations.map((operation) => {
+      const result = byId.get(operation.op_id);
+      if (!result) return operation;
+      return {
+        ...operation,
+        status: result.state === "accepted" ? "sent" : result.state,
+        reason: result.reason,
+        current_ver: result.current_ver,
+      };
+    });
+    this.persist();
+  }
+
+  pending(): QueuedOperation[] {
+    return this.snapshot.operations.filter((operation) => operation.status === "pending").map((row) => structuredClone(row));
+  }
+
+  clear(): void {
+    this.snapshot = emptySnapshot();
+    this.storage.removeItem(this.key);
+  }
+
+  private readStored(): QueueSnapshot {
+    const raw = this.storage.getItem(this.key);
+    if (!raw) return emptySnapshot();
+    try {
+      const value = JSON.parse(raw) as Partial<QueueSnapshot>;
+      if (!Array.isArray(value.operations)) return emptySnapshot();
+      return {
+        package: value.package ?? null,
+        operations: value.operations.filter(isQueuedOperation),
+      };
+    } catch {
+      return emptySnapshot();
+    }
+  }
+
+  private persist(): void {
+    this.storage.setItem(this.key, JSON.stringify(this.snapshot));
+  }
+}
+
+function isQueuedOperation(value: unknown): value is QueuedOperation {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Partial<QueuedOperation>;
+  return typeof row.op_id === "string"
+    && typeof row.assignment_id === "string"
+    && typeof row.base_ver === "number"
+    && ["accept", "reject", "checkin", "evidence"].includes(row.kind ?? "")
+    && ["pending", "sent", "conflict", "rejected"].includes(row.status ?? "");
+}
+
+function sameOperation(existing: OfflineOperation, candidate: OfflineOperation): boolean {
+  return existing.assignment_id === candidate.assignment_id
+    && existing.base_ver === candidate.base_ver
+    && existing.kind === candidate.kind
+    && existing.happened_at === candidate.happened_at
+    && JSON.stringify(existing.payload) === JSON.stringify(candidate.payload);
+}

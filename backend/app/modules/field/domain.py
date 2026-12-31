@@ -145,6 +145,8 @@ class SyncResult:
 @dataclass(frozen=True)
 class OfflinePackage:
     site_id: UUID
+    user_id: UUID
+    client_id: UUID
     generated_at: datetime
     assignments: tuple[FieldAssignment, ...]
 

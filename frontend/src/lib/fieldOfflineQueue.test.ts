@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+
+import { FieldOfflineQueue, type OfflineOperation, type OfflinePackage } from "./fieldOfflineQueue";
+
+class MockStorage {
+  values = new Map<string, string>();
+  getItem(key: string) { return this.values.get(key) ?? null; }
+  setItem(key: string, value: string) { this.values.set(key, value); }
+  removeItem(key: string) { this.values.delete(key); }
+}
+
+const downloaded: OfflinePackage = {
+  site_id: "site-a",
+  user_id: "worker-a",
+  client_id: "device-a",
+  generated_at: "2026-12-31T09:00:00Z",
+  assignments: [
+    { id: "assignment-a", order_id: "order-a", zone_id: "zone-a", ver: 7, state: "assigned", response_note: null, title: "Sảnh chính", due_at: null },
+  ],
+};
+
+const operation = (opId: string, kind: OfflineOperation["kind"] = "checkin"): OfflineOperation => ({
+  op_id: opId,
+  assignment_id: "assignment-a",
+  base_ver: 7,
+  kind,
+  payload: { checkpoint_code: "QR-A" },
+  happened_at: "2026-12-31T09:00:00Z",
+});
+
+describe("FieldOfflineQueue", () => {
+  it("persists downloaded work and pending operations through localStorage", () => {
+    const storage = new MockStorage();
+    const queue = new FieldOfflineQueue(storage, "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue(operation("op-a"));
+
+    const reopened = new FieldOfflineQueue(storage, "field-test");
+    expect(reopened.getSnapshot().package?.assignments[0].id).toBe("assignment-a");
+    expect(reopened.getSnapshot().operations[0].status).toBe("pending");
+  });
+
+  it("does not create drafts for work that was not in the downloaded package", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+
+    expect(() => queue.enqueue({ ...operation("op-new"), assignment_id: "invented-assignment" }))
+      .toThrow("được tải về thiết bị");
+  });
+
+  it("keeps one operation for the same idempotency key", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue(operation("op-a"));
+    queue.enqueue(operation("op-a"));
+
+    expect(queue.getSnapshot().operations).toHaveLength(1);
+  });
+
+  it("maps per-operation server results to sent, conflict, and rejected states", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue(operation("op-sent"));
+    queue.enqueue(operation("op-conflict"));
+    queue.enqueue(operation("op-rejected"));
+
+    queue.mergeResults([
+      { op_id: "op-sent", state: "accepted", reason: null, current_ver: 7, replayed: false },
+      { op_id: "op-conflict", state: "conflict", reason: "version changed", current_ver: 8, replayed: false },
+      { op_id: "op-rejected", state: "rejected", reason: "grant expired", current_ver: null, replayed: false },
+    ]);
+
+    expect(queue.getSnapshot().operations.map((row) => row.status)).toEqual(["sent", "conflict", "rejected"]);
+    expect(queue.getSnapshot().operations[1].reason).toBe("version changed");
+  });
+
+  it("resets old account and site data when a different device package is installed", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue(operation("old-op"));
+    queue.installPackage({ ...downloaded, site_id: "site-b", client_id: "device-b" });
+
+    expect(queue.getSnapshot().operations).toEqual([]);
+    expect(queue.getSnapshot().package?.site_id).toBe("site-b");
+  });
+
+  it("clears another account's local drafts even when the device and site stay the same", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue(operation("old-account-op"));
+    queue.installPackage({ ...downloaded, user_id: "worker-b" });
+
+    expect(queue.getSnapshot().operations).toEqual([]);
+  });
+
+  it("advances the local expected version after queued accepts, and stops at conflict", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue(operation("op-accept-1", "accept"));
+    expect(queue.nextBaseVersion("assignment-a")).toBe(8);
+    queue.enqueue({ ...operation("op-accept-2", "accept"), base_ver: 8 });
+    queue.mergeResults([
+      { op_id: "op-accept-1", state: "conflict", reason: "version changed", current_ver: 9, replayed: false },
+    ]);
+
+    expect(queue.nextBaseVersion("assignment-a")).toBe(8);
+  });
+});

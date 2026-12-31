@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from app.modules.admin.domain import ROLE_PERMISSIONS, Grant, Role
+from app.modules.admin.domain import Grant, Role
 from app.modules.operations.domain import AlertRule
 from app.modules.operations.repository import InMemoryOperationsRepository
 from app.modules.operations.router import (
@@ -378,11 +378,9 @@ def test_report_export_denial_happens_before_report_or_export_lookup():
     assert service.lookups == 0
 
 
-def test_authorized_site_wide_export_gets_404_for_missing_report_or_file(monkeypatch):
-    monkeypatch.setitem(
-        ROLE_PERMISSIONS, Role.GS, ROLE_PERMISSIONS[Role.GS] | frozenset({"03.export_report"}),
-    )
-    context = make_context(Role.GS)
+def test_authorized_site_wide_export_gets_404_for_missing_report_or_file():
+    # 03.export_report là quyền có điều kiện: vai trò QL cộng dòng cho phép tường minh trong grant.
+    context = make_context(Role.QL, "03.export_report")
 
     class MissingReports:
         def get_report(self, site_id, report_id):

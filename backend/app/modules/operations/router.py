@@ -13,7 +13,8 @@ from app.modules.admin.domain import Grant, is_allowed
 
 from .schemas import (
     AlertAckRead, AlertRead, DashboardRead, FreshnessRead, IncidentActionCreate, IncidentActionRead,
-    IncidentCreate, IncidentRead, SignalCreate,
+    EmployeeDetailRead, FloorMapRead, IncidentCreate, IncidentRead, RobotDetailRead, SignalCreate,
+    StaffLocationRead,
 )
 from .service import OperationsDependencyUnavailable, OperationsNotFoundError, OperationsService
 
@@ -53,6 +54,13 @@ def _allowed(context: OperationsAccessContext, permission: str, resource: tuple[
 def _require_any(context: OperationsAccessContext, permissions: tuple[str, ...]) -> None:
     if not any(_allowed(context, permission) for permission in permissions):
         raise HTTPException(status_code=403, detail="không có quyền giám sát tại cơ sở này")
+
+
+def _require_resource_any(
+    context: OperationsAccessContext, permissions: tuple[str, ...], resource: tuple[str, UUID],
+) -> None:
+    if not any(_allowed(context, permission, resource) for permission in permissions):
+        raise HTTPException(status_code=403, detail="không có quyền xem tài nguyên này tại cơ sở")
 
 
 def _call(operation):
@@ -192,4 +200,62 @@ def close_incident(
     return _call(lambda: service.close_incident(
         context.site_id, incident_id, actor_id=context.user_id, at=context.now,
     ))
+
+
+@router.get("/robots/{robot_id}", response_model=RobotDetailRead)
+def get_robot_detail(
+    robot_id: UUID,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    _require_resource_any(context, READ_PERMISSIONS, ("robot", robot_id))
+    return _call(lambda: service.robot_detail(context.site_id, robot_id))
+
+
+@router.get("/employees/{employee_id}", response_model=EmployeeDetailRead)
+def get_employee_detail(
+    employee_id: UUID,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    _require_any(context, READ_PERMISSIONS)
+    return _call(lambda: service.employee_detail(
+        context.site_id, context.org_id, employee_id, now=context.now,
+    ))
+
+
+@router.get("/employees/{employee_id}/location", response_model=StaffLocationRead)
+def get_employee_location(
+    employee_id: UUID,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    location = _call(lambda: service.employee_location(context.site_id, employee_id, now=context.now))
+    if location is None:
+        raise HTTPException(status_code=404, detail="không có vị trí nhân viên còn hiệu lực")
+    resource = ("zone", location.zone_id) if location.zone_id is not None else ("floor", location.floor_id)
+    _require_resource_any(context, READ_PERMISSIONS, resource)
+    return location
+
+
+@router.get("/map/floors/{floor_id}", response_model=FloorMapRead)
+def get_floor_map(
+    floor_id: UUID,
+    context: OperationsAccessContext = Depends(get_access_context),
+    service: OperationsService = Depends(get_operations_service),
+):
+    result = _call(lambda: service.floor_map(context.site_id, floor_id, at=context.now))
+    floor_access = any(_allowed(context, permission) or _allowed(context, permission, ("floor", floor_id))
+                       for permission in READ_PERMISSIONS)
+    if floor_access:
+        return result
+    visible_zones = tuple(zone for zone in result.zones if any(
+        _allowed(context, permission, ("zone", zone.zone_id)) for permission in READ_PERMISSIONS
+    ))
+    if not visible_zones:
+        raise HTTPException(status_code=403, detail="không có quyền xem vùng thuộc tầng này")
+    return result.__class__(
+        result.site_id, result.floor_id, result.revision, result.calibrated, visible_zones,
+        result.markers_available, result.markers_reason,
+    )
 

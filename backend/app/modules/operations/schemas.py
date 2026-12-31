@@ -96,3 +96,47 @@ class IncidentActionRead(BaseModel):
     note: str
     file_id: UUID | None
 
+
+class StaffLocationRead(BaseModel):
+    site_id: UUID
+    employee_id: UUID
+    floor_id: UUID
+    zone_id: UUID | None
+    measured_at: datetime
+    expires_at: datetime
+
+
+class EmployeeDetailRead(BaseModel):
+    site_id: UUID
+    employee_id: UUID
+    code: str
+    name: str
+    state: str
+
+
+class RobotDetailRead(BaseModel):
+    site_id: UUID
+    robot_id: UUID
+    placement_id: UUID
+    local_code: str
+    state: str
+    available: bool
+    blocked_reason: str | None
+
+
+class ZoneMapRead(BaseModel):
+    zone_id: UUID
+    name: str
+    state: str
+    polygon: list[tuple[float, float]] | None
+
+
+class FloorMapRead(BaseModel):
+    site_id: UUID
+    floor_id: UUID
+    revision: int
+    calibrated: bool
+    zones: list[ZoneMapRead]
+    markers_available: bool
+    markers_reason: str | None
+

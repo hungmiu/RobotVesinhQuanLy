@@ -161,3 +161,69 @@ class ReportComparison:
     as_of: datetime
     metrics: dict[str, int | float]
 
+
+@dataclass(frozen=True)
+class StaffLocation:
+    site_id: UUID
+    employee_id: UUID
+    floor_id: UUID
+    zone_id: UUID | None
+    measured_at: datetime
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class EmployeeDetail:
+    site_id: UUID
+    employee_id: UUID
+    code: str
+    name: str
+    state: str
+
+
+@dataclass(frozen=True)
+class RobotDetail:
+    site_id: UUID
+    robot_id: UUID
+    placement_id: UUID
+    local_code: str
+    state: str
+    available: bool
+    blocked_reason: str | None
+
+
+@dataclass(frozen=True)
+class ZoneMapSource:
+    zone_id: UUID
+    name: str
+    state: str
+    polygon: tuple[tuple[float, float], ...] | None = None
+
+
+@dataclass(frozen=True)
+class FloorMapSource:
+    site_id: UUID
+    floor_id: UUID
+    revision: int
+    calibrated: bool
+    zones: tuple[ZoneMapSource, ...]
+
+
+@dataclass(frozen=True)
+class ZoneMap:
+    zone_id: UUID
+    name: str
+    state: str
+    polygon: tuple[tuple[float, float], ...] | None
+
+
+@dataclass(frozen=True)
+class FloorMap:
+    site_id: UUID
+    floor_id: UUID
+    revision: int
+    calibrated: bool
+    zones: tuple[ZoneMap, ...]
+    markers_available: bool
+    markers_reason: str | None
+

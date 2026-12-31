@@ -8,8 +8,9 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from .domain import (
-    Alert, AlertRule, DashboardSnapshot, Freshness, FreshnessCheck, FreshnessSource,
-    Incident, IncidentAction, Receipt, Signal,
+    Alert, AlertRule, DashboardSnapshot, EmployeeDetail, FloorMap, FloorMapSource, Freshness,
+    FreshnessCheck, FreshnessSource, Incident, IncidentAction, Receipt, RobotDetail, Signal,
+    StaffLocation, ZoneMap,
 )
 from .repository import OperationsRepository
 
@@ -49,18 +50,37 @@ class IncidentAssigneeProvider(Protocol):
     ) -> bool: ...
 
 
+class ResourcesReadProvider(Protocol):
+    def get_position(self, site_id: UUID, employee_id: UUID, *, now: datetime) -> object | None: ...
+    def list_bindings(self, site_id: UUID) -> list[object]: ...
+    def list_assignments(self, site_id: UUID) -> list[object]: ...
+    def list_shifts(self, site_id: UUID) -> list[object]: ...
+    def list_employees(self, org_id: UUID) -> list[object]: ...
+    def list_robots(self, site_id: UUID) -> list[object]: ...
+    def list_placements(self, site_id: UUID) -> list[object]: ...
+    def robot_availability(self, site_id: UUID, robot_id: UUID) -> object: ...
+
+
+class FloorMapReadProvider(Protocol):
+    def get_floor_map(self, site_id: UUID, floor_id: UUID, *, at: datetime) -> FloorMapSource | None: ...
+
+
 class OperationsService:
     def __init__(
         self, repository: OperationsRepository, *, work_summary: WorkSummaryProvider | None = None,
         inventory_summary: InventorySummaryProvider | None = None,
         robot_summary: RobotSummaryProvider | None = None,
         incident_assignees: IncidentAssigneeProvider | None = None,
+        resources: ResourcesReadProvider | None = None,
+        maps: FloorMapReadProvider | None = None,
     ) -> None:
         self.repository = repository
         self.work_summary = work_summary
         self.inventory_summary = inventory_summary
         self.robot_summary = robot_summary
         self.incident_assignees = incident_assignees
+        self.resources = resources
+        self.maps = maps
 
     def dashboard(
         self, site_id: UUID, *, now: datetime, floor_id: UUID | None, day: date | None,
@@ -157,6 +177,80 @@ class OperationsService:
 
     def list_incidents(self, site_id: UUID) -> list[Incident]:
         return self.repository.list_incidents(site_id)
+
+    def employee_location(self, site_id: UUID, employee_id: UUID, *, now: datetime) -> StaffLocation | None:
+        self._aware(now, "thời điểm tra cứu")
+        resources = self._resources()
+        position = resources.get_position(site_id, employee_id, now=now)
+        if position is None or position.site_id != site_id or position.employee_id != employee_id:
+            return None
+        if position.expires_at <= now or position.measured_at > now:
+            return None
+        binding = next((row for row in resources.list_bindings(site_id) if row.id == position.binding_id), None)
+        if binding is None or binding.site_id != site_id or binding.employee_id != employee_id:
+            return None
+        if binding.state != "active" or not (binding.start_at <= now < binding.end_at):
+            return None
+        shifts = resources.list_shifts(site_id)
+        shift = next((row for row in shifts if row.id == binding.shift_id and row.site_id == site_id), None)
+        if shift is None or not (shift.start_at <= now < shift.end_at):
+            return None
+        assignment = next((row for row in resources.list_assignments(site_id)
+                           if row.employee_id == employee_id and row.shift_id == binding.shift_id
+                           and row.state == "assigned" and row.start_at <= now < row.end_at), None)
+        if assignment is None:
+            return None
+        zone_id = position.zone_id if position.calibrated and position.precision == "zone" else None
+        return StaffLocation(site_id, employee_id, position.floor_id, zone_id, position.measured_at, position.expires_at)
+
+    def employee_detail(
+        self, site_id: UUID, org_id: UUID | None, employee_id: UUID, *, now: datetime,
+    ) -> EmployeeDetail:
+        if org_id is None:
+            raise OperationsDependencyUnavailable("chưa cấu hình ngữ cảnh tổ chức")
+        resources = self._resources()
+        employee = next((row for row in resources.list_employees(org_id) if row.id == employee_id), None)
+        if employee is None:
+            raise OperationsNotFoundError("không tìm thấy nhân viên")
+        active_assignment = any(
+            row.employee_id == employee_id and row.state == "assigned" and row.start_at <= now < row.end_at
+            and any(shift.id == row.shift_id and shift.site_id == site_id and shift.start_at <= now < shift.end_at
+                    for shift in resources.list_shifts(site_id))
+            for row in resources.list_assignments(site_id)
+        )
+        if not active_assignment:
+            raise OperationsNotFoundError("nhân viên không có phân công đang hiệu lực tại cơ sở")
+        return EmployeeDetail(site_id, employee.id, employee.code, employee.name, employee.state)
+
+    def robot_detail(self, site_id: UUID, robot_id: UUID) -> RobotDetail:
+        resources = self._resources()
+        robot = next((row for row in resources.list_robots(site_id) if row.id == robot_id), None)
+        placement = next((row for row in resources.list_placements(site_id)
+                          if row.robot_id == robot_id and row.removed_at is None), None)
+        if robot is None or placement is None:
+            raise OperationsNotFoundError("không tìm thấy robot đang bố trí tại cơ sở")
+        availability = resources.robot_availability(site_id, robot_id)
+        return RobotDetail(
+            site_id, robot_id, placement.id, placement.local_code, availability.state,
+            availability.available, availability.blocked_reason,
+        )
+
+    def floor_map(self, site_id: UUID, floor_id: UUID, *, at: datetime) -> FloorMap:
+        self._aware(at, "thời điểm xem sơ đồ")
+        maps = self.maps
+        if maps is None:
+            raise OperationsDependencyUnavailable("chưa cấu hình dịch vụ sơ đồ cơ sở")
+        source = maps.get_floor_map(site_id, floor_id, at=at)
+        if source is None or source.site_id != site_id or source.floor_id != floor_id:
+            raise OperationsNotFoundError("không tìm thấy sơ đồ tầng tại cơ sở")
+        zones = tuple(ZoneMap(
+            row.zone_id, row.name, row.state, row.polygon if source.calibrated else None,
+        ) for row in source.zones)
+        reason = (
+            "Chưa có vị trí robot đã kiểm chứng để đặt lên sơ đồ."
+            if source.calibrated else "Sơ đồ chưa hiệu chuẩn; chỉ hiển thị tầng và vùng."
+        )
+        return FloorMap(site_id, floor_id, source.revision, source.calibrated, zones, False, reason)
 
     def check_freshness(self, site_id: UUID, *, now: datetime) -> list[Freshness]:
         self._aware(now, "thời điểm kiểm tra")
@@ -290,6 +384,11 @@ class OperationsService:
         if value is None:
             raise OperationsNotFoundError("không tìm thấy sự cố tại cơ sở")
         return value
+
+    def _resources(self) -> ResourcesReadProvider:
+        if self.resources is None:
+            raise OperationsDependencyUnavailable("chưa cấu hình dịch vụ nguồn lực P02")
+        return self.resources
 
     @staticmethod
     def _aware(value: datetime, name: str) -> None:

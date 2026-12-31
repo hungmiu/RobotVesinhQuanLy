@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -12,6 +13,8 @@ from app.modules.operations.router import (
     OperationsAccessContext,
     get_access_context,
     get_dashboard,
+    get_floor_map,
+    get_robot_detail,
     get_operations_service,
     list_alerts,
 )
@@ -83,3 +86,41 @@ def test_dashboard_route_returns_503_if_owner_service_protocols_are_unavailable(
             service=OperationsService(InMemoryOperationsRepository()),
         )
     assert unavailable.value.status_code == 503
+
+
+def test_robot_detail_permission_is_evaluated_against_requested_robot_resource():
+    base = make_context(Role.GS)
+    robot_id = uuid4()
+    grant = replace(base.grants[0], scopes=frozenset({("robot", robot_id)}))
+    context = replace(base, grants=[grant])
+    service = OperationsService(InMemoryOperationsRepository())
+
+    with pytest.raises(HTTPException) as denied:
+        get_robot_detail(uuid4(), context=context, service=service)
+    assert denied.value.status_code == 403
+
+    with pytest.raises(HTTPException) as unavailable:
+        get_robot_detail(robot_id, context=context, service=service)
+    assert unavailable.value.status_code == 503
+
+
+def test_zone_scoped_grant_gets_only_its_zone_from_floor_map():
+    from app.modules.operations.domain import FloorMapSource, ZoneMapSource
+
+    class Maps:
+        def get_floor_map(self, site_id, floor_id, *, at):
+            return FloorMapSource(site_id, floor_id, 1, False, (
+                ZoneMapSource(zone_a, "A", "active", ((0.0, 0.0),)),
+                ZoneMapSource(zone_b, "B", "active", ((1.0, 1.0),)),
+            ))
+
+    base = make_context(Role.GS)
+    floor_id, zone_a, zone_b = uuid4(), uuid4(), uuid4()
+    grant = replace(base.grants[0], scopes=frozenset({("zone", zone_a)}))
+    context = replace(base, grants=[grant])
+    service = OperationsService(InMemoryOperationsRepository(), maps=Maps())
+
+    result = get_floor_map(floor_id, context=context, service=service)
+
+    assert [zone.zone_id for zone in result.zones] == [zone_a]
+    assert result.zones[0].polygon is None

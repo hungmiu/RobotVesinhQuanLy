@@ -205,3 +205,136 @@ def test_dashboard_fails_closed_when_required_owner_service_is_missing():
 
     with pytest.raises(OperationsDependencyUnavailable):
         service.dashboard(site_id, now=NOW, floor_id=None, day=None, shift_id=None)
+
+
+class LocationProvider:
+    def __init__(self, position, binding, assignment, shift, employee=None, robot=None, placement=None):
+        self.position = position
+        self.binding = binding
+        self.assignment = assignment
+        self.shift = shift
+        self.employee = employee
+        self.robot = robot
+        self.placement = placement
+
+    def get_position(self, site_id, employee_id, *, now):
+        return self.position
+
+    def list_bindings(self, site_id):
+        return [self.binding] if self.binding else []
+
+    def list_assignments(self, site_id):
+        return [self.assignment] if self.assignment else []
+
+    def list_shifts(self, site_id):
+        return [self.shift] if self.shift else []
+
+    def list_employees(self, org_id):
+        return [self.employee] if self.employee else []
+
+    def list_robots(self, site_id):
+        return [self.robot] if self.robot else []
+
+    def list_placements(self, site_id):
+        return [self.placement] if self.placement else []
+
+    def robot_availability(self, site_id, robot_id):
+        from types import SimpleNamespace
+        return SimpleNamespace(robot_id=robot_id, state="ready", available=True, blocked_reason=None)
+
+
+class FloorMapProvider:
+    def __init__(self, floor_map):
+        self.floor_map = floor_map
+
+    def get_floor_map(self, site_id, floor_id, *, at):
+        return self.floor_map
+
+
+def test_employee_location_returns_only_coarse_position_during_active_binding_assignment_and_shift():
+    from app.modules.resources.domain import Assignment, Binding, Employee, Position, Shift
+    from app.modules.resources.domain import BindingState
+
+    site_id, org_id, employee_id, user_id = uuid4(), uuid4(), uuid4(), uuid4()
+    floor_id, zone_id, shift_id, binding_id = uuid4(), uuid4(), uuid4(), uuid4()
+    shift = Shift(shift_id, site_id, NOW - timedelta(hours=1), NOW + timedelta(hours=1))
+    binding = Binding(binding_id, site_id, uuid4(), employee_id, shift_id,
+                      NOW - timedelta(hours=1), NOW + timedelta(hours=1), uuid4(), BindingState.ACTIVE)
+    assignment = Assignment(uuid4(), site_id, uuid4(), employee_id, None, shift_id,
+                            NOW - timedelta(minutes=20), NOW + timedelta(minutes=20), None, None, user_id)
+    position = Position(uuid4(), site_id, binding_id, employee_id, uuid4(), floor_id, zone_id, None,
+                        False, "floor", NOW, NOW, NOW + timedelta(minutes=2))
+    provider = LocationProvider(position, binding, assignment, shift)
+    service = OperationsService(InMemoryOperationsRepository(), resources=provider)
+
+    location = service.employee_location(site_id, employee_id, now=NOW)
+
+    assert location is not None
+    assert location.floor_id == floor_id
+    assert location.zone_id is None
+    assert not hasattr(location, "x")
+    assert not hasattr(location, "y")
+
+
+def test_employee_location_hides_expired_position_and_position_outside_active_assignment():
+    from app.modules.resources.domain import Assignment, Binding, Position, Shift, BindingState
+
+    site_id, employee_id, shift_id, binding_id = uuid4(), uuid4(), uuid4(), uuid4()
+    shift = Shift(shift_id, site_id, NOW - timedelta(hours=1), NOW + timedelta(hours=1))
+    binding = Binding(binding_id, site_id, uuid4(), employee_id, shift_id,
+                      NOW - timedelta(hours=1), NOW + timedelta(hours=1), uuid4(), BindingState.ACTIVE)
+    expired = Position(uuid4(), site_id, binding_id, employee_id, uuid4(), uuid4(), uuid4(), uuid4(),
+                       True, "zone", NOW - timedelta(minutes=10), NOW - timedelta(minutes=10), NOW)
+    provider = LocationProvider(expired, binding, None, shift)
+    service = OperationsService(InMemoryOperationsRepository(), resources=provider)
+
+    assert service.employee_location(site_id, employee_id, now=NOW) is None
+
+
+def test_employee_location_hides_position_without_current_assignment_or_shift():
+    from app.modules.resources.domain import Assignment, Binding, Position, Shift, BindingState
+
+    site_id, employee_id, shift_id, binding_id = uuid4(), uuid4(), uuid4(), uuid4()
+    shift = Shift(shift_id, site_id, NOW - timedelta(hours=2), NOW)
+    binding = Binding(binding_id, site_id, uuid4(), employee_id, shift_id,
+                      NOW - timedelta(hours=1), NOW + timedelta(hours=1), uuid4(), BindingState.ACTIVE)
+    assignment = Assignment(uuid4(), site_id, uuid4(), employee_id, None, shift_id,
+                            NOW - timedelta(minutes=20), NOW + timedelta(minutes=20), None, None, uuid4())
+    position = Position(uuid4(), site_id, binding_id, employee_id, uuid4(), uuid4(), uuid4(), uuid4(),
+                        True, "zone", NOW, NOW, NOW + timedelta(minutes=2))
+    provider = LocationProvider(position, binding, assignment, shift)
+    service = OperationsService(InMemoryOperationsRepository(), resources=provider)
+
+    assert service.employee_location(site_id, employee_id, now=NOW) is None
+
+
+def test_uncalibrated_floor_map_returns_only_floor_and_zones_without_polygons():
+    from app.modules.operations.domain import FloorMapSource, ZoneMapSource
+
+    site_id, floor_id = uuid4(), uuid4()
+    zone = ZoneMapSource(uuid4(), "Zone A", "active", ((0.0, 0.0), (5.0, 0.0), (5.0, 5.0)))
+    floor_map = FloorMapSource(site_id, floor_id, 3, False, (zone,))
+    service = OperationsService(InMemoryOperationsRepository(), maps=FloorMapProvider(floor_map))
+
+    result = service.floor_map(site_id, floor_id, at=NOW)
+
+    assert result.calibrated is False
+    assert result.zones[0].zone_id == zone.zone_id
+    assert result.zones[0].polygon is None
+
+
+def test_robot_detail_uses_service_summary_and_site_placement():
+    from app.modules.resources.domain import Placement, Robot
+
+    site_id, robot_id = uuid4(), uuid4()
+    robot = Robot(robot_id, uuid4(), "serial-1", "robot-1", "ready")
+    placement = Placement(uuid4(), site_id, robot_id, "R-01", "vendor-1", NOW - timedelta(days=1))
+    service = OperationsService(
+        InMemoryOperationsRepository(), resources=LocationProvider(None, None, None, None, robot=robot, placement=placement),
+    )
+
+    detail = service.robot_detail(site_id, robot_id)
+
+    assert detail.robot_id == robot_id
+    assert detail.local_code == "R-01"
+    assert detail.available is True

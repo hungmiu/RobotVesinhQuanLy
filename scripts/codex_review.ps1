@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Continue'
 git -C $CodexDir fetch origin *> $null
 git -C $CodexDir checkout -q -B ("review/" + $Branch.Replace('/', '-')) "origin/$Branch" *> $null
 if ($LASTEXITCODE -ne 0) { throw "Khong checkout duoc origin/$Branch" }
-$out = Join-Path $CodexDir ("docseviews\" + $Branch.Replace('/', '-') + ".md")
+$out = Join-Path $CodexDir ("docs/reviews/" + $Branch.Replace("/", "-") + ".md")
 New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
 codex exec -C $CodexDir -s read-only -o $out "Review nhanh hien tai so voi origin/main theo AGENTS.md va docs/spec: dung UC, phan quyen 10 vai tro, nguoi lam khong tu duyet, test, bao mat. Liet ke BLOCKING va ADVISORY kem file:dong. Khong sua code."
 if (-not (Test-Path $out)) { throw "Codex khong tao ket qua review ($out): kiem tra credit/dang nhap" }

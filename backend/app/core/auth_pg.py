@@ -26,7 +26,9 @@ class PgAuthRepository:
     def get_session(self, token_hash: str) -> SessionRecord | None:
         with self._connect() as conn:
             row = conn.execute(
-                "select user_id, expires_at, revoked_at from iam.sessions where token_hash = %s", (token_hash,)
+                "select s.user_id, s.expires_at, s.revoked_at from iam.sessions s "
+                "join iam.users u on u.id = s.user_id "
+                "where s.token_hash = %s and u.state = 'active'", (token_hash,)
             ).fetchone()
             if row is None:
                 return None

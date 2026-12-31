@@ -25,8 +25,19 @@ def test_every_check_and_column_actually_applied(conn):
                      "and table_name='models' and column_name='machine_type'") == 1
 
 
-def test_session_token_hash_column_and_unique(conn):
-    assert one(conn, "select count(*) from information_schema.columns where table_schema='iam' and table_name='sessions' and column_name='token_hash'") == 1
+def test_session_token_hash_is_required_and_unique(conn):
+    import uuid
+    u = conn.execute("insert into iam.users(issuer,subject,display_name,state) values ('i',%s,'u','active') returning id",
+                     (uuid.uuid4().hex,)).fetchone()[0]
+    conn.commit()  # rollback sau lỗi không được hủy người dùng
+    ins = "insert into iam.sessions(user_id,expires_at,token_hash) values (%s, now() + interval '1 hour', %s)"
+    with pytest.raises(psycopg.errors.NotNullViolation):
+        conn.execute(ins, (u, None))
+    conn.rollback()
+    conn.execute(ins, (u, "h-dup"))
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute(ins, (u, "h-dup"))
+    conn.rollback()
 
 
 def test_db_blocks_self_approval(conn):

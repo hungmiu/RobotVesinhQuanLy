@@ -136,3 +136,19 @@ def test_grant_without_site_scope_row_has_no_site_wide_access(conn, repo):
     (grant,) = repo.grants_for(s["user"])
     assert grant.scopes == frozenset()
     assert not is_allowed([grant], s["user"], s["site"], "06.post_ledger", NOW)
+
+
+def test_locked_user_session_is_rejected_even_if_session_and_grant_are_valid(conn, repo):
+    s = seed(conn)
+    c = client_for(repo)
+    assert get(c, s).status_code == 200
+    conn.execute("update iam.users set state='locked' where id=%s", (s["user"],))
+    conn.commit()
+    assert get(c, s).status_code == 401  # khóa tài khoản có hiệu lực ngay, không cần thu hồi từng phiên
+
+
+@pytest.mark.parametrize("role", [r.value for r in Role])
+def test_every_one_of_the_ten_roles_maps_from_postgres(conn, repo, role):
+    s = seed(conn, role=role)
+    (grant,) = repo.grants_for(s["user"])
+    assert grant.role == Role(role) and ("site", None) in grant.scopes

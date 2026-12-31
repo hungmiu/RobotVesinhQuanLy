@@ -7,6 +7,7 @@ from typing import Callable
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.routing import APIRoute
 
 from .domain import FieldAccessContext, OfflineOperation, SyncResult
 from .schemas import (
@@ -18,7 +19,43 @@ from .service import (
 )
 
 
-router = APIRouter(prefix="/api/field", tags=["field"])
+MAX_OFFLINE_SYNC_BODY_BYTES = 20_000_000
+
+
+def _check_bounded_body_size(
+    content_length: str | None, received_bytes: int, max_bytes: int = MAX_OFFLINE_SYNC_BODY_BYTES,
+) -> None:
+    if content_length is not None and content_length.isdecimal() and int(content_length) > max_bytes:
+        raise HTTPException(status_code=413, detail="offline sync payload exceeds size limit")
+    if received_bytes > max_bytes:
+        raise HTTPException(status_code=413, detail="offline sync payload exceeds size limit")
+
+
+async def _read_bounded_body(request: Request, max_bytes: int = MAX_OFFLINE_SYNC_BODY_BYTES) -> bytes:
+    content_length = request.headers.get("content-length")
+    _check_bounded_body_size(content_length, 0, max_bytes)
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        _check_bounded_body_size(None, len(body), max_bytes)
+    request._body = bytes(body)
+    return request._body
+
+
+class FieldBodyLimitRoute(APIRoute):
+    def get_route_handler(self):
+        original = super().get_route_handler()
+        if not self.path.endswith("/offline/sync"):
+            return original
+
+        async def bounded(request: Request):
+            await _read_bounded_body(request)
+            return await original(request)
+
+        return bounded
+
+
+router = APIRouter(prefix="/api/field", tags=["field"], route_class=FieldBodyLimitRoute)
 
 
 def get_access_context(request: Request) -> FieldAccessContext:

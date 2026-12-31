@@ -4,7 +4,9 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+MAX_SYNC_EVIDENCE_OPERATIONS = 8
 
 
 class AssignmentRead(BaseModel):
@@ -88,6 +90,12 @@ class OfflineOperationCreate(BaseModel):
 class OfflineSyncCreate(BaseModel):
     client_id: UUID
     operations: list[OfflineOperationCreate] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def limit_evidence_count(self):
+        if sum(operation.kind == "evidence" for operation in self.operations) > MAX_SYNC_EVIDENCE_OPERATIONS:
+            raise ValueError(f"offline sync allows at most {MAX_SYNC_EVIDENCE_OPERATIONS} evidence operations")
+        return self
 
 
 class OfflinePackageRead(BaseModel):

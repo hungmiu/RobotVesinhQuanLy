@@ -48,6 +48,17 @@ describe("FieldOfflineQueue", () => {
       .toThrow("được tải về thiết bị");
   });
 
+  it("limits evidence drafts to eight operations per sync package", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    for (let index = 0; index < 8; index += 1) {
+      queue.enqueue({ ...operation(`op-photo-${index}`, "evidence"), payload: { content_base64: "photo" } });
+    }
+
+    expect(() => queue.enqueue({ ...operation("op-photo-over-limit", "evidence"), payload: { content_base64: "photo" } }))
+      .toThrow("tối đa 8 ảnh");
+  });
+
   it("keeps one operation for the same idempotency key", () => {
     const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
     queue.installPackage(downloaded);

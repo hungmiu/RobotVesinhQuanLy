@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from app.modules.field.router import _call, get_access_context, get_field_service
+from app.modules.field.router import _call, _check_bounded_body_size, get_access_context, get_field_service
 from app.modules.field.schemas import CheckinCreate
 from app.modules.field.service import FieldForbiddenError
 
@@ -45,4 +45,18 @@ def test_direct_checkin_request_ignores_client_controlled_happened_at(client_tim
 
     assert "happened_at" not in CheckinCreate.model_fields
     assert not hasattr(body, "happened_at")
+
+
+def test_offline_sync_rejects_oversized_content_length_before_reading_body():
+    with pytest.raises(HTTPException) as error:
+        _check_bounded_body_size("20000001", 0)
+
+    assert error.value.status_code == 413
+
+
+def test_offline_sync_caps_chunked_body_without_content_length():
+    with pytest.raises(HTTPException) as error:
+        _check_bounded_body_size(None, 12, max_bytes=10)
+
+    assert error.value.status_code == 413
 

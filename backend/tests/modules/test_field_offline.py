@@ -312,6 +312,16 @@ def test_server_reloads_access_context_for_each_operation_in_a_batch():
     assert work.get_assignment(context.site_id, team_assignment.id).state == "assigned"
 
 
+def test_sync_package_rejects_more_than_eight_evidence_operations():
+    with pytest.raises(ValueError, match="evidence"):
+        OfflineSyncCreate(
+            client_id=uuid4(),
+            operations=[OfflineOperationCreate(
+                op_id=uuid4(), assignment_id=uuid4(), base_ver=1, kind="evidence", payload={}, happened_at=NOW,
+            ) for _ in range(9)],
+        )
+
+
 def test_offline_evidence_uses_operation_idempotency_key_and_does_not_duplicate_file_or_record():
     repo, work, _, context, assignment, device_id = setup_offline()
     work.assignments[(context.site_id, assignment.id)] = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})

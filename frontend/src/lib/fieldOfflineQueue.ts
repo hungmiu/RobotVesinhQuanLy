@@ -56,6 +56,7 @@ export interface StorageLike {
 
 const emptySnapshot = (): QueueSnapshot => ({ package: null, operations: [] });
 const defaultStorageKey = "vclean.field.offline.queue.v1";
+const maxPendingEvidenceOperations = 8;
 
 export function clearSavedFieldQueue(storage: StorageLike = window.localStorage): void {
   storage.removeItem(defaultStorageKey);
@@ -101,6 +102,11 @@ export class FieldOfflineQueue {
     if (existing) {
       if (!sameOperation(existing, operation)) throw new Error("Khóa thao tác đã dùng cho nội dung khác.");
       return structuredClone(existing);
+    }
+    if (operation.kind === "evidence" && this.snapshot.operations.filter((row) =>
+      row.kind === "evidence" && row.status === "pending",
+    ).length >= maxPendingEvidenceOperations) {
+      throw new Error("Mỗi lần đồng bộ lưu tối đa 8 ảnh bằng chứng.");
     }
     const queued: QueuedOperation = {
       ...structuredClone(operation), status: "pending", reason: null, current_ver: null,

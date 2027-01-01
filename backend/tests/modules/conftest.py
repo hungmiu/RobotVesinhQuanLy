@@ -21,6 +21,9 @@ from app.modules.resources.repository import InMemoryResourcesRepository
 from app.modules.resources.repository_pg import PgResourcesRepository
 from app.modules.operations.repository import InMemoryOperationsRepository
 from app.modules.operations.repository_pg import PgOperationsRepository
+from app.modules.field.domain import Checkpoint, FieldCheckin, FieldEvidence, FieldInspection, SyncReceipt
+from app.modules.field.repository import InMemoryFieldRepository
+from app.modules.field.repository_pg import PgFieldRepository
 
 
 @dataclass
@@ -603,4 +606,197 @@ def operations_repository_contract(request, monkeypatch):
         backend = OperationsBackend(PgOperationsRepository(connect), connect)
     repository = OperationsTestRepository(backend)
     monkeypatch.setattr(request.module, "InMemoryOperationsRepository", lambda: repository, raising=False)
+    return backend, repository
+
+
+@dataclass
+class FieldBackend:
+    repository: object
+    connect: object | None = None
+    site_orgs: dict[UUID, UUID] = field(default_factory=dict)
+    groups: dict[UUID, UUID] = field(default_factory=dict)
+    zones: set[tuple[UUID, UUID]] = field(default_factory=set)
+    assignments: set[tuple[UUID, UUID]] = field(default_factory=set)
+    users: set[UUID] = field(default_factory=set)
+    orders: set[tuple[UUID, UUID]] = field(default_factory=set)
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.connect is not None
+
+    def _run(self, sql: str, params=()):
+        if self.connect is None:
+            return None
+        with self.connect() as conn:
+            cursor = conn.execute(sql, params)
+            return cursor.fetchone() if cursor.description is not None else None
+
+    def ensure_site(self, site_id: UUID) -> UUID:
+        org_id = self.site_orgs.setdefault(site_id, UUID(int=site_id.int ^ 0x31FA092E87C44E01))
+        if self.connect is None:
+            return org_id
+        self._run(
+            "insert into org.organizations(id,code,name) values (%s,%s,'Field test organization') on conflict (id) do nothing",
+            (org_id, f"FIELD-ORG-{org_id.hex}"),
+        )
+        group_id = self.groups.setdefault(org_id, UUID(int=org_id.int ^ 0x2D47B31E6914C802))
+        self._run(
+            "insert into org.site_groups(id,org_id,code,name) values (%s,%s,%s,'Field test group') on conflict (id) do nothing",
+            (group_id, org_id, f"FIELD-GROUP-{group_id.hex}"),
+        )
+        self._run(
+            "insert into org.sites(id,group_id,code,name,timezone,active) values (%s,%s,%s,'Field test site','UTC',true) "
+            "on conflict (id) do nothing", (site_id, group_id, f"FIELD-SITE-{site_id.hex}"),
+        )
+        return org_id
+
+    def ensure_user(self, user_id: UUID) -> None:
+        if self.connect is None or user_id in self.users:
+            return
+        self._run(
+            "insert into iam.users(id,issuer,subject,display_name,state) "
+            "values (%s,'field-test',%s,'Field test user','active') on conflict (id) do nothing",
+            (user_id, str(user_id)),
+        )
+        self.users.add(user_id)
+
+    def ensure_zone(self, site_id: UUID, zone_id: UUID) -> None:
+        key = (site_id, zone_id)
+        if self.connect is None or key in self.zones:
+            return
+        self.ensure_site(site_id)
+        building_id = UUID(int=zone_id.int ^ 0x5561C73A0F2DE9B4)
+        floor_id = UUID(int=zone_id.int ^ 0x84C9102A6E377A59)
+        self._run(
+            "insert into org.buildings(id,site_id,code,name) values (%s,%s,%s,'Field test building') on conflict (id) do nothing",
+            (building_id, site_id, f"FIELD-B-{building_id.hex}"),
+        )
+        self._run(
+            "insert into org.floors(id,site_id,building_id,code,level) values (%s,%s,%s,%s,1) on conflict (id) do nothing",
+            (floor_id, site_id, building_id, f"FIELD-F-{floor_id.hex}"),
+        )
+        self._run(
+            "insert into org.zones(id,site_id,building_id,floor_id,code) values (%s,%s,%s,%s,%s) on conflict (id) do nothing",
+            (zone_id, site_id, building_id, floor_id, f"FIELD-Z-{zone_id.hex}"),
+        )
+        self.zones.add(key)
+
+    def ensure_assignment(self, site_id: UUID, assignment_id: UUID, actor_id: UUID) -> None:
+        key = (site_id, assignment_id)
+        if self.connect is None or key in self.assignments:
+            return
+        self.ensure_site(site_id)
+        self.ensure_user(actor_id)
+        order_id = UUID(int=assignment_id.int ^ 0x4156A0D9C77E310B)
+        item_id = UUID(int=assignment_id.int ^ 0x7E01C348A52FDB69)
+        # The field contract uses the real cleaning service for assignments. Test
+        # rows only satisfy mobile's composite foreign key and remain test-owned.
+        with self.connect() as conn:
+            conn.execute("set session_replication_role=replica")
+            conn.execute(
+                "insert into clean.orders(id,site_id,code,zone_ver_id,source,priority,due_at,state,maker_id) "
+                "values (%s,%s,%s,%s,'manual',1,now(),'open',%s) on conflict (id) do nothing",
+                (order_id, site_id, f"FIELD-O-{order_id.hex}", uuid4(), actor_id),
+            )
+            conn.execute(
+                "insert into clean.items(id,site_id,order_id,service_id,mandatory,qty,unit,state,progress) "
+                "values (%s,%s,%s,%s,true,1,'item','open',0) on conflict (id) do nothing",
+                (item_id, site_id, order_id, uuid4()),
+            )
+            conn.execute(
+                'insert into clean.assignments(id,site_id,item_id,owner_id,shift_id,"window",state,assigned_by_id) '
+                "values (%s,%s,%s,%s,%s,'[2020-01-01,infinity)'::tstzrange,'assigned',%s) on conflict (id) do nothing",
+                (assignment_id, site_id, item_id, uuid4(), uuid4(), actor_id),
+            )
+            conn.execute("set session_replication_role=origin")
+        self.assignments.add(key)
+
+    def ensure_order(self, site_id: UUID, order_id: UUID, actor_id: UUID) -> None:
+        key = (site_id, order_id)
+        if self.connect is None or key in self.orders:
+            return
+        self.ensure_site(site_id)
+        self.ensure_user(actor_id)
+        with self.connect() as conn:
+            conn.execute("set session_replication_role=replica")
+            conn.execute(
+                "insert into clean.orders(id,site_id,code,zone_ver_id,source,priority,due_at,state,maker_id) "
+                "values (%s,%s,%s,%s,'manual',1,now(),'open',%s) on conflict (id) do nothing",
+                (order_id, site_id, f"FIELD-O-{order_id.hex}", uuid4(), actor_id),
+            )
+            conn.execute("set session_replication_role=origin")
+        self.orders.add(key)
+
+    def ensure_file(self, evidence: FieldEvidence) -> None:
+        if self.connect is None:
+            return
+        org_id = self.ensure_site(evidence.site_id)
+        self._run(
+            "insert into sys.files(id,org_id,site_id,object_key,mime,size_bytes,digest,state,purpose) "
+            "values (%s,%s,%s,%s,%s,%s,%s,'ready','mobile_evidence') on conflict (id) do nothing",
+            (evidence.file_id, org_id, evidence.site_id, f"field-test-{evidence.file_id.hex}", evidence.mime,
+             evidence.size_bytes, evidence.digest),
+        )
+
+
+class FieldTestRepository:
+    """Seeds only the owning-module rows needed by mobile foreign keys in tests."""
+
+    def __init__(self, backend: FieldBackend):
+        self._backend = backend
+        self._repository = backend.repository
+
+    def __getattr__(self, name):
+        return getattr(self._repository, name)
+
+    def transaction(self):
+        return self._repository.transaction()
+
+    def put_checkpoint(self, checkpoint: Checkpoint):
+        self._backend.ensure_zone(checkpoint.site_id, checkpoint.zone_id)
+        return self._repository.put_checkpoint(checkpoint)
+
+    def put_checkin(self, checkin: FieldCheckin):
+        self._backend.ensure_assignment(checkin.site_id, checkin.assignment_id, checkin.actor_user_id)
+        self._backend.ensure_user(checkin.actor_user_id)
+        return self._repository.put_checkin(checkin)
+
+    def put_evidence(self, evidence: FieldEvidence):
+        self._backend.ensure_assignment(evidence.site_id, evidence.assignment_id, evidence.uploaded_by_id)
+        self._backend.ensure_zone(evidence.site_id, evidence.zone_id)
+        self._backend.ensure_user(evidence.uploaded_by_id)
+        self._backend.ensure_file(evidence)
+        return self._repository.put_evidence(evidence)
+
+    def put_inspection(self, inspection: FieldInspection):
+        self._backend.ensure_order(inspection.site_id, inspection.order_id, inspection.inspector_id)
+        return self._repository.put_inspection(inspection)
+
+    def put_sync_receipt(self, key, receipt: SyncReceipt):
+        self._backend.ensure_assignment(receipt.site_id, receipt.assignment_id, receipt.actor_id)
+        self._backend.ensure_user(receipt.actor_id)
+        return self._repository.put_sync_receipt(key, receipt)
+
+    def put_downloaded_assignment(self, site_id, actor_id, client_id, assignment_id, ver, generated_at=None):
+        self._backend.ensure_assignment(site_id, assignment_id, actor_id)
+        self._backend.ensure_user(actor_id)
+        return self._repository.put_downloaded_assignment(
+            site_id, actor_id, client_id, assignment_id, ver, generated_at,
+        )
+
+    def set_last_happened_at(self, site_id, assignment_id, actor_id, kind, happened_at):
+        self._backend.ensure_assignment(site_id, assignment_id, actor_id)
+        self._backend.ensure_user(actor_id)
+        return self._repository.set_last_happened_at(site_id, assignment_id, actor_id, kind, happened_at)
+
+
+@pytest.fixture(params=("memory", "postgres"), ids=("memory", "postgres"))
+def field_repo_backend(request, monkeypatch):
+    if request.param == "memory":
+        backend = FieldBackend(InMemoryFieldRepository())
+    else:
+        connect = connect_from_dsn(request.getfixturevalue("pg_uri"))
+        backend = FieldBackend(PgFieldRepository(connect), connect)
+    repository = FieldTestRepository(backend)
+    monkeypatch.setattr(request.module, "InMemoryFieldRepository", lambda: repository, raising=False)
     return backend, repository

@@ -13,6 +13,9 @@ from app.modules.field.schemas import CheckinCreate, OfflineOperationCreate, Off
 from app.modules.field.service import FieldDependencyUnavailable, FieldForbiddenError
 
 
+pytestmark = pytest.mark.usefixtures("field_repo_backend")
+
+
 def test_router_dependencies_fail_closed_when_context_or_service_is_missing():
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
     with pytest.raises(HTTPException) as missing_context:

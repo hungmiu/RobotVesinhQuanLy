@@ -17,6 +17,8 @@ from app.modules.field.service import FieldDependencyUnavailable, FieldForbidden
 NOW = datetime(2026, 12, 31, 9, tzinfo=timezone.utc)
 JPEG = b"\xff\xd8\xff\xe0field-photo\xff\xd9"
 
+pytestmark = pytest.mark.usefixtures("field_repo_backend")
+
 
 def make_context(user_id, site_id, zone_id, *, role=Role.VS):
     grant = Grant(

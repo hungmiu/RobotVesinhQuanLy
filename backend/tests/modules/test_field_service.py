@@ -11,6 +11,8 @@ from app.modules.field.service import FieldConflictError, FieldForbiddenError, F
 
 NOW = datetime(2026, 12, 31, 9, tzinfo=timezone.utc)
 
+pytestmark = pytest.mark.usefixtures("field_repo_backend")
+
 
 class FakeWorkProvider:
     def __init__(self, assignments):

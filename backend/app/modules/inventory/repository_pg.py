@@ -13,10 +13,25 @@ from uuid import UUID
 
 import psycopg
 from psycopg import Connection
-from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
+from psycopg.errors import (
+    CheckViolation,
+    DataError,
+    DeadlockDetected,
+    ForeignKeyViolation,
+    InvalidTextRepresentation,
+    NotNullViolation,
+    OperationalError,
+    SerializationFailure,
+    UniqueViolation,
+)
 from psycopg.types.json import Jsonb
 
-from app.core.pg import DatabaseConflictError, DatabaseConstraintError, DatabaseReferenceError
+from app.core.pg import (
+    DatabaseConflictError,
+    DatabaseConstraintError,
+    DatabaseReferenceError,
+    DatabaseUnavailableError,
+)
 from .domain import (
     Balance,
     Consumption,
@@ -35,6 +50,7 @@ from .domain import (
     Transfer,
     Warehouse,
 )
+from .service import InventoryUnavailableError
 
 
 _DOCUMENT_COLUMNS = (
@@ -72,9 +88,12 @@ class PgInventoryRepository:
             try:
                 with active.transaction():
                     yield active
-            except (DatabaseConflictError, DatabaseReferenceError, DatabaseConstraintError) as error:
+            except (DatabaseConflictError, DatabaseReferenceError, DatabaseConstraintError,
+                    DatabaseUnavailableError) as error:
                 self._raise_business_error(error)
-            except (UniqueViolation, ForeignKeyViolation, CheckViolation) as error:
+            except (UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation,
+                    InvalidTextRepresentation, DataError, DeadlockDetected, SerializationFailure,
+                    OperationalError) as error:
                 self._raise_business_error(error)
             return
         try:
@@ -95,7 +114,9 @@ class PgInventoryRepository:
                 with factory_transaction():
                     yield
             except (DatabaseConflictError, DatabaseReferenceError, DatabaseConstraintError,
-                    UniqueViolation, ForeignKeyViolation, CheckViolation) as error:
+                    DatabaseUnavailableError, UniqueViolation, ForeignKeyViolation, CheckViolation,
+                    NotNullViolation, InvalidTextRepresentation, DataError, DeadlockDetected,
+                    SerializationFailure, OperationalError) as error:
                 self._raise_business_error(error)
             return
 
@@ -113,16 +134,24 @@ class PgInventoryRepository:
                 finally:
                     self._active.reset(token)
         except (DatabaseConflictError, DatabaseReferenceError, DatabaseConstraintError,
-                UniqueViolation, ForeignKeyViolation, CheckViolation) as error:
+                DatabaseUnavailableError, UniqueViolation, ForeignKeyViolation, CheckViolation,
+                NotNullViolation, InvalidTextRepresentation, DataError, DeadlockDetected,
+                SerializationFailure, OperationalError) as error:
             self._raise_business_error(error)
 
     @staticmethod
     def _raise_business_error(error: Exception) -> None:
+        if isinstance(error, InventoryUnavailableError):
+            raise error
+        if isinstance(error, (DatabaseUnavailableError, DeadlockDetected, SerializationFailure, OperationalError)):
+            raise InventoryUnavailableError(retryable=isinstance(error, (DeadlockDetected, SerializationFailure))
+                                              or isinstance(error, DatabaseUnavailableError) and error.retryable) from None
         if isinstance(error, (DatabaseConflictError, UniqueViolation)):
             raise InventoryConflictError("dữ liệu vật tư đã tồn tại hoặc xung đột với bản ghi khác") from None
         if isinstance(error, (DatabaseReferenceError, ForeignKeyViolation)):
             raise InventoryRuleError("tham chiếu kho, vật tư hoặc người dùng không hợp lệ") from None
-        if isinstance(error, (DatabaseConstraintError, CheckViolation)):
+        if isinstance(error, (DatabaseConstraintError, CheckViolation, NotNullViolation,
+                              InvalidTextRepresentation, DataError)):
             raise InventoryRuleError("dữ liệu vật tư không đáp ứng ràng buộc nghiệp vụ") from None
         raise error
 

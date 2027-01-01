@@ -8,7 +8,17 @@ from contextvars import ContextVar
 
 import psycopg
 from psycopg import Connection, IsolationLevel
-from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
+from psycopg.errors import (
+    CheckViolation,
+    DataError,
+    DeadlockDetected,
+    ForeignKeyViolation,
+    InvalidTextRepresentation,
+    NotNullViolation,
+    OperationalError,
+    SerializationFailure,
+    UniqueViolation,
+)
 
 
 class DatabaseConflictError(RuntimeError):
@@ -23,6 +33,14 @@ class DatabaseConstraintError(RuntimeError):
     """A database check constraint rejected the value."""
 
 
+class DatabaseUnavailableError(RuntimeError):
+    """A transient database failure prevented the operation from completing."""
+
+    def __init__(self, message: str = "Cơ sở dữ liệu tạm thời không khả dụng", *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
 def _raise_safe_integrity_error(error: Exception) -> None:
     if isinstance(error, UniqueViolation):
         raise DatabaseConflictError("Dữ liệu đã tồn tại hoặc xung đột với khóa duy nhất") from None
@@ -30,6 +48,12 @@ def _raise_safe_integrity_error(error: Exception) -> None:
         raise DatabaseReferenceError("Tham chiếu dữ liệu không tồn tại hoặc không thuộc phạm vi hợp lệ") from None
     if isinstance(error, CheckViolation):
         raise DatabaseConstraintError("Dữ liệu không đáp ứng ràng buộc nghiệp vụ") from None
+    if isinstance(error, (NotNullViolation, InvalidTextRepresentation, DataError)):
+        raise DatabaseConstraintError("Dữ liệu không đúng định dạng hoặc giới hạn nghiệp vụ") from None
+    if isinstance(error, (DeadlockDetected, SerializationFailure)):
+        raise DatabaseUnavailableError(retryable=True) from None
+    if isinstance(error, OperationalError):
+        raise DatabaseUnavailableError() from None
     raise error
 
 
@@ -60,7 +84,9 @@ class PgConnectionFactory:
             with psycopg.connect(self.dsn) as conn:
                 conn.isolation_level = IsolationLevel.READ_COMMITTED
                 yield conn
-        except (UniqueViolation, ForeignKeyViolation, CheckViolation) as error:
+        except (UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation,
+                InvalidTextRepresentation, DataError, DeadlockDetected, SerializationFailure,
+                OperationalError) as error:
             _raise_safe_integrity_error(error)
 
     @contextmanager
@@ -70,7 +96,9 @@ class PgConnectionFactory:
             try:
                 with active.transaction():
                     yield active
-            except (UniqueViolation, ForeignKeyViolation, CheckViolation) as error:
+            except (UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation,
+                    InvalidTextRepresentation, DataError, DeadlockDetected, SerializationFailure,
+                    OperationalError) as error:
                 _raise_safe_integrity_error(error)
             return
 
@@ -83,7 +111,9 @@ class PgConnectionFactory:
                         yield conn
                 finally:
                     self._active.reset(token)
-        except (UniqueViolation, ForeignKeyViolation, CheckViolation) as error:
+        except (UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation,
+                InvalidTextRepresentation, DataError, DeadlockDetected, SerializationFailure,
+                OperationalError) as error:
             _raise_safe_integrity_error(error)
 
 

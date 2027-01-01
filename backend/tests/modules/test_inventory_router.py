@@ -21,6 +21,7 @@ from app.modules.inventory.router import (
     list_low_stock_alerts,
     receive_transfer,
     set_material_minimum,
+    _call,
 )
 from app.modules.inventory.schemas import (
     ConsumptionCreate,
@@ -32,7 +33,7 @@ from app.modules.inventory.schemas import (
     TransferCreate,
     TransferReceiptCreate,
 )
-from app.modules.inventory.service import InventoryService
+from app.modules.inventory.service import InventoryNotFoundError, InventoryService, InventoryUnavailableError
 
 
 def configured_access(backend, repo, role: Role, permission_scopes: frozenset[str], *, explicit: frozenset[str] = frozenset()):
@@ -85,6 +86,22 @@ def test_missing_auth_integration_fails_closed(inventory_backend):
     with pytest.raises(HTTPException) as error:
         get_access_context(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())))
     assert error.value.status_code == 503
+
+
+def test_inventory_errors_map_to_404_409_and_safe_503():
+    with pytest.raises(HTTPException) as missing:
+        _call(lambda: (_ for _ in ()).throw(InventoryNotFoundError("missing row")))
+    assert missing.value.status_code == 404
+
+    with pytest.raises(HTTPException) as invalid:
+        _call(lambda: (_ for _ in ()).throw(ValueError("invalid stock")))
+    assert invalid.value.status_code == 409
+
+    with pytest.raises(HTTPException) as unavailable:
+        _call(lambda: (_ for _ in ()).throw(InventoryUnavailableError("password and SQL details", retryable=True)))
+    assert unavailable.value.status_code == 503
+    assert unavailable.value.headers == {"Retry-After": "1"}
+    assert "password" not in unavailable.value.detail
 
 
 def test_minimum_stock_write_requires_catalog_permission_and_groups_low_stock(inventory_backend, inventory_repo):

@@ -1,11 +1,12 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from contextlib import contextmanager
 from uuid import uuid4
 
 import pytest
 
 from app.modules.inventory.domain import Balance, Conversion, DocumentKind, DocumentLine, DocumentState, Lot, Material, StockDocument, Warehouse
-from app.modules.inventory.service import InventoryConflictError, InventoryService
+from app.modules.inventory.service import InventoryConflictError, InventoryService, InventoryUnavailableError, _atomic
 
 
 @pytest.fixture
@@ -377,3 +378,38 @@ def test_catalog_rejects_overlapping_conversion_period(inventory):
             uuid4(), material.id, "can-5l", Decimal("4"),
             datetime(2026, 1, 1, tzinfo=timezone.utc),
         ))
+
+
+@pytest.mark.parametrize(
+    ("retryable", "always_fail", "expected_attempts"),
+    [(True, False, 2), (True, True, 2), (False, True, 1)],
+)
+def test_atomic_retries_only_one_retryable_database_abort(retryable, always_fail, expected_attempts):
+    class FlakyRepository:
+        attempts = 0
+
+        @contextmanager
+        def transaction(self):
+            yield
+
+        def write(self):
+            self.attempts += 1
+            if always_fail or self.attempts == 1:
+                raise InventoryUnavailableError("private database detail", retryable=retryable)
+            return "saved"
+
+    class Probe:
+        def __init__(self):
+            self.repository = FlakyRepository()
+
+        @_atomic
+        def save(self):
+            return self.repository.write()
+
+    probe = Probe()
+    if always_fail:
+        with pytest.raises(InventoryUnavailableError):
+            probe.save()
+    else:
+        assert probe.save() == "saved"
+    assert probe.repository.attempts == expected_attempts

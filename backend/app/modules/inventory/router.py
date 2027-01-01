@@ -42,7 +42,7 @@ from .schemas import (
     TransferRead,
     TransferReceiptCreate,
 )
-from .service import InventoryNotFoundError, InventoryService
+from .service import InventoryNotFoundError, InventoryService, InventoryUnavailableError
 
 
 router = APIRouter(prefix="/api/inventory", tags=["inventory"])
@@ -122,6 +122,12 @@ def _call(operation):
         return operation()
     except InventoryNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except InventoryUnavailableError:
+        raise HTTPException(
+            status_code=503,
+            detail="dịch vụ vật tư tạm thời không khả dụng",
+            headers={"Retry-After": "1"},
+        ) from None
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

@@ -42,6 +42,12 @@ class InventoryNotFoundError(LookupError):
     pass
 
 
+class InventoryUnavailableError(RuntimeError):
+    def __init__(self, message: str = "dịch vụ vật tư tạm thời không khả dụng", *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
 @dataclass(frozen=True)
 class StockPosition:
     balance: Balance
@@ -90,8 +96,14 @@ class LowStockAlert:
 def _atomic(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
-        with self.repository.transaction():
-            return method(self, *args, **kwargs)
+        for attempt in range(2):
+            try:
+                with self.repository.transaction():
+                    return method(self, *args, **kwargs)
+            except InventoryUnavailableError as exc:
+                if attempt or not exc.retryable:
+                    raise
+        raise AssertionError("unreachable")
     return wrapped
 
 

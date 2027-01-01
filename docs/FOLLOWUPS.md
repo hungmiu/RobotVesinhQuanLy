@@ -1,0 +1,28 @@
+# Ghi chú cần kiểm tra lại (FOLLOWUPS)
+
+Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent tự chạy liên tục. Câu hỏi cần người dùng quyết định nằm ở `docs/QUESTIONS.md`; file này là danh sách việc kỹ thuật để kiểm lại.
+
+## Tích hợp / hạ tầng
+- [ ] Chưa có repository PostgreSQL cho các module nghiệp vụ (chỉ `core/auth_pg.py` dùng Postgres thật). `create_app()` mặc định trả 503 cho mọi route nghiệp vụ.
+- [ ] Chưa có luồng đăng nhập/cấp token (`secrets.token_urlsafe(32)` + lưu SHA-256), API khóa tài khoản/thu hồi phiên, API quản lý grant (07.01, 07.03–07.06).
+- [ ] `device_id` của Field không được xác minh phía máy chủ; context Field để `None`. Cần đăng ký thiết bị trước khi tin.
+- [ ] Múi giờ cơ sở (`site_timezone`) chưa nối `org.sites`.
+- [ ] Dev Postgres (`pgserver`) thiếu `btree_gist`: `VCLEAN_SKIP_EXTENSIONS=1` chỉ dùng dev/test; ràng buộc EXCLUDE, RLS, partition telemetry theo tháng chưa làm. Staging/production phải bỏ cờ này.
+- [ ] Worker ghi freshness; verifier năng lực robot (02.04); nguồn `machine_type` cho P06.
+
+## Nghiệp vụ chưa đầy đủ
+- [ ] P01: lịch sử bàn giao/kiểm tra/làm lại chưa lưu; KH chưa xem được phiếu (Order chưa gắn khách hàng/hợp đồng, chờ P05); chưa có dữ liệu ca để kiểm "thuộc ca mới".
+- [ ] P05 Hợp đồng chưa làm; kịch bản e2e liên phân hệ và review bảo mật 10 vai trò chưa làm.
+- [ ] Frontend P01 (giao diện cleaning) chưa làm; frontend P02/P03/P04/P06 do Codex, chưa e2e với backend thật.
+
+## Rủi ro chấp nhận (P04 offline)
+- Giờ thao tác (`happened_at`) do client khai, chỉ chặn trong cửa sổ hợp lệ; `received_at` là giờ máy chủ. Quản lý nên đối chiếu khi cần.
+- Đồng bộ lệch thứ tự giữa hai thiết bị cùng loại thao tác có thể bị từ chối.
+- Mọi 401/`access_revoked` xóa hàng đợi offline (thiết kế theo B3).
+
+## Quy trình đã áp dụng (để kiểm)
+- P01 merge vào `develop` sau 2 vòng review (không có vòng 3): kiểm lại các sửa vòng 2 (bàn giao 2 bước, KH complaint, độc lập người kiểm tra).
+- P04 merge sau 3 vòng; các sửa vòng 3 (NEW1/NEW2/A1) chỉ được Claude kiểm bằng test, chưa có vòng review thứ 4.
+- Quyền mới tự thêm vào ma trận (`admin/domain.py`): `03.export_report` (có điều kiện), `01.submit_complaint` (KH). Cần người dùng xác nhận.
+- `develop` từng bị đẩy lên khi test đỏ một lần (đã sửa ở 9402e7b); luôn nối lệnh bằng `&&`.
+- Merge `develop` vào `main` là quyết định của người dùng; chưa ai merge.

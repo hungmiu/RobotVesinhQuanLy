@@ -37,10 +37,19 @@ class CleaningSlotPublisher:
         self._actor = system_actor
 
     def publish(self, *, site_id: UUID, occurrences: Sequence[Occurrence]) -> None:
-        for occurrence in occurrences:
-            self._cleaning.create_order_for_occurrence(
-                site_id, self._zone_version_of(site_id, occurrence), occurrence.id,
-                SlotSpec(occurrence.slot_at, occurrence.due_at), self._actor)
+        created: list[UUID] = []
+        try:
+            for occurrence in occurrences:
+                order, is_new = self._cleaning.ensure_order_for_occurrence(
+                    site_id, self._zone_version_of(site_id, occurrence), occurrence.id,
+                    SlotSpec(occurrence.slot_at, occurrence.due_at), self._actor)
+                if is_new:
+                    created.append(order.id)
+        except Exception:
+            # Tất cả-hoặc-không: hoàn tác các phiếu vừa tạo trong lần công bố này rồi báo lỗi để contracts thu hồi lịch.
+            for order_id in created:
+                self._cleaning.discard_unstarted_occurrence_order(site_id, order_id)
+            raise
 
 
 class CleaningOrderResultProvider:
@@ -52,7 +61,7 @@ class CleaningOrderResultProvider:
         results: list[OccurrenceOrderResult] = []
         for order in self._cleaning.orders_for_occurrences(site_id, list(occurrence_ids)):
             if order.state == OrderState.CLOSED:
-                results.append(OccurrenceOrderResult(order.occurrence_id, order.id, None,
+                results.append(OccurrenceOrderResult(order.occurrence_id, order.id, order.inspection_id,
                                                      self._qty_of(site_id, order.occurrence_id), accepted=True))
             elif order.state == OrderState.CANCELLED:
                 results.append(OccurrenceOrderResult(order.occurrence_id, order.id, None, Decimal(0),

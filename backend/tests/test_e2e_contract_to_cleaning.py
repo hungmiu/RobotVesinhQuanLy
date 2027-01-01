@@ -111,3 +111,69 @@ def test_worker_cannot_inspect_contract_order_and_unclosed_orders_count_nothing(
     view = contracts.create_settlement(site_id=SITE, contract_id=contract.id, period_start=date(2026, 3, 1),
                                        period_end=date(2026, 3, 1), maker_id=HD)
     assert view.lines[0].due_qty == D("1") and view.lines[0].accepted_qty == D("0")  # chưa đóng thì chưa tính
+
+
+def test_closed_order_result_carries_the_independent_inspection_id():
+    cleaning, contracts, contract = build()
+    contracts.create_occurrences(site_id=SITE, contract_id=contract.id, first_day=date(2026, 3, 1),
+                                 last_day=date(2026, 3, 1), now=NOW)
+    (order,) = cleaning.list_orders(SITE)
+    closed = close_order(cleaning, order.id)
+    assert closed.inspection_id is not None and closed.inspected_by == GS
+    view = contracts.create_settlement(site_id=SITE, contract_id=contract.id, period_start=date(2026, 3, 1),
+                                       period_end=date(2026, 3, 1), maker_id=HD)
+    assert view.lines[0].basis["accepted_inspection_id"] == str(closed.inspection_id)
+
+
+def test_publish_failure_midway_leaves_no_orphan_orders_and_rerun_creates_each_once():
+    cleaning, contracts, contract = build()
+    real = cleaning.ensure_order_for_occurrence
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("cleaning store down")
+        return real(*args, **kwargs)
+
+    cleaning.ensure_order_for_occurrence = flaky
+    with pytest.raises(Exception):
+        contracts.create_occurrences(site_id=SITE, contract_id=contract.id, first_day=date(2026, 3, 1),
+                                     last_day=date(2026, 3, 3), now=NOW)
+    assert cleaning.list_orders(SITE) == []  # phiếu đã tạo trước đó được hoàn tác, không mồ côi
+    cleaning.ensure_order_for_occurrence = real
+    contracts.create_occurrences(site_id=SITE, contract_id=contract.id, first_day=date(2026, 3, 1),
+                                 last_day=date(2026, 3, 3), now=NOW)
+    assert len(cleaning.list_orders(SITE)) == 3
+
+
+def test_started_order_is_never_discarded_and_foreign_site_occurrence_is_a_clean_error():
+    cleaning, contracts, contract = build()
+    contracts.create_occurrences(site_id=SITE, contract_id=contract.id, first_day=date(2026, 3, 1),
+                                 last_day=date(2026, 3, 1), now=NOW)
+    (order,) = cleaning.list_orders(SITE)
+    cleaning.assign(SITE, order.id, frozenset({WORKER}))
+    assert cleaning.discard_unstarted_occurrence_order(SITE, order.id) is False
+    from app.modules.cleaning.domain import SlotSpec
+
+    other_site = uuid4()
+    cleaning.add_zone_version(ZoneVersion(uuid4(), other_site, uuid4(), "Khác", D("10"), "tile", T0))
+    foreign_version = next(v for (s, _z), vs in cleaning.repo.zone_versions.items() if s == other_site for v in vs)
+    with pytest.raises(CleaningRuleError):
+        cleaning.ensure_order_for_occurrence(other_site, foreign_version.id, order.occurrence_id,
+                                             SlotSpec(T0 + timedelta(days=90), T0 + timedelta(days=90, hours=1)), SYSTEM)
+
+
+def test_concurrent_publish_of_same_occurrence_creates_exactly_one_order():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.modules.cleaning.domain import SlotSpec
+
+    cleaning, _contracts, _contract = build()
+    version = next(v for vs in cleaning.repo.zone_versions.values() for v in vs)
+    occurrence = uuid4()
+    slot = SlotSpec(datetime(2026, 3, 1, 8, tzinfo=UTC), datetime(2026, 3, 1, 9, tzinfo=UTC))
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda _: cleaning.ensure_order_for_occurrence(SITE, version.id, occurrence, slot, SYSTEM),
+                                range(16)))
+    assert len(cleaning.list_orders(SITE)) == 1 and sum(1 for _o, new in results if new) == 1

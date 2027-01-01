@@ -21,6 +21,7 @@ class CleaningRepository(Protocol):
     def put_order(self, order: Order) -> None: ...
     def insert_order_for_slot(self, order: Order) -> bool: ...  # False nếu (plan_id, start_at) đã có
     def insert_order_for_occurrence(self, order: Order) -> bool: ...  # False nếu occurrence đã có phiếu
+    def delete_order(self, site_id: UUID, order_id: UUID) -> bool: ...
     def list_orders_for_occurrences(self, site_id: UUID, occurrence_ids: list[UUID]) -> list[Order]: ...
     def find_zone_version(self, site_id: UUID, version_id: UUID) -> ZoneVersion | None: ...
     def find_zone_version_any_site(self, version_id: UUID) -> ZoneVersion | None: ...
@@ -71,6 +72,14 @@ class InMemoryCleaningRepository:
             if any(o.occurrence_id == order.occurrence_id for o in self.orders.values()):
                 return False
             self.orders[order.id] = order
+            return True
+
+    def delete_order(self, site_id, order_id):
+        with self._lock:
+            order = self.orders.get(order_id)
+            if order is None or order.site_id != site_id:
+                return False
+            del self.orders[order_id]
             return True
 
     def list_orders_for_occurrences(self, site_id, occurrence_ids):

@@ -137,6 +137,15 @@ class PgInventoryRepository:
 
     def get_balance(self, site_id: UUID, warehouse_id: UUID, lot_id: UUID) -> Balance | None:
         with self._connection() as conn:
+            row = conn.execute(
+                "select site_id, warehouse_id, lot_id, on_hand, reserved, minimum, ver from stock.balances "
+                "where site_id = %s and warehouse_id = %s and lot_id = %s",
+                (site_id, warehouse_id, lot_id),
+            ).fetchone()
+        return Balance(*row[:3], row[3], row[4], row[5], row[6]) if row else None
+
+    def get_balance_for_update(self, site_id: UUID, warehouse_id: UUID, lot_id: UUID) -> Balance | None:
+        with self._connection() as conn:
             self._lock(conn, f"balance:{site_id}:{warehouse_id}:{lot_id}")
             row = conn.execute(
                 "select site_id, warehouse_id, lot_id, on_hand, reserved, minimum, ver from stock.balances "
@@ -292,9 +301,16 @@ class PgInventoryRepository:
                 )
 
     def get_document(self, site_id: UUID, document_id: UUID) -> StockDocument | None:
+        return self._get_document(site_id, document_id, for_update=False)
+
+    def get_document_for_update(self, site_id: UUID, document_id: UUID) -> StockDocument | None:
+        return self._get_document(site_id, document_id, for_update=True)
+
+    def _get_document(self, site_id: UUID, document_id: UUID, *, for_update: bool) -> StockDocument | None:
         with self._connection() as conn:
+            lock = " for update" if for_update else ""
             row = conn.execute(
-                f"select {_DOCUMENT_COLUMNS} from stock.documents where site_id = %s and id = %s for update",
+                f"select {_DOCUMENT_COLUMNS} from stock.documents where site_id = %s and id = %s{lock}",
                 (site_id, document_id),
             ).fetchone()
             if row is None:
@@ -304,7 +320,6 @@ class PgInventoryRepository:
 
     def list_documents(self, site_id: UUID) -> list[StockDocument]:
         with self._connection() as conn:
-            self._lock(conn, f"documents:{site_id}")
             rows = list(conn.execute(
                 f"select {_DOCUMENT_COLUMNS} from stock.documents where site_id = %s order by insert_seq",
                 (site_id,),
@@ -375,6 +390,15 @@ class PgInventoryRepository:
 
     def get_transfer(self, transfer_id: UUID) -> Transfer | None:
         with self._connection() as conn:
+            row = conn.execute(
+                "select id, from_wh_id, to_wh_id, lot_id, shipped, received, state, sender_id, "
+                "sender_confirmed_by_id, receiver_confirmed_by_id from stock.transfers where id = %s",
+                (transfer_id,),
+            ).fetchone()
+        return Transfer(*row) if row else None
+
+    def get_transfer_for_update(self, transfer_id: UUID) -> Transfer | None:
+        with self._connection() as conn:
             self._lock(conn, f"transfer:{transfer_id}")
             row = conn.execute(
                 "select id, from_wh_id, to_wh_id, lot_id, shipped, received, state, sender_id, "
@@ -410,7 +434,6 @@ class PgInventoryRepository:
 
     def list_consumptions(self, issue_id: UUID) -> list[Consumption]:
         with self._connection() as conn:
-            self._lock(conn, f"consumption:{issue_id}")
             rows = conn.execute(
                 "select id, issue_id, qty, held_qty, returned_qty, source, verified_by_id, at, status "
                 "from stock.consumptions where issue_id = %s order by at, id", (issue_id,),
@@ -438,6 +461,18 @@ class PgInventoryRepository:
             raise InventoryRuleError("không thể chuyển báo cáo tiêu hao giữa các cơ sở")
 
     def get_count(self, site_id: UUID, count_id: UUID) -> Count | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                "select id, warehouse_id, lot_id, expected, actual, counted_by_id, balance_ver, state, approved_by_id, "
+                "before_qty, after_qty, adjustment_id, decision_reason from stock.counts "
+                "where site_id = %s and id = %s", (site_id, count_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return Count(row[0], row[1], row[2], row[3], row[4], row[5], row[6], CountState(row[7]),
+                     row[8], row[9], row[10], row[11], row[12])
+
+    def get_count_for_update(self, site_id: UUID, count_id: UUID) -> Count | None:
         with self._connection() as conn:
             row = conn.execute(
                 "select id, warehouse_id, lot_id, expected, actual, counted_by_id, balance_ver, state, approved_by_id, "

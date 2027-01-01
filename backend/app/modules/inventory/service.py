@@ -286,13 +286,13 @@ class InventoryService:
 
     @_atomic
     def post_document(self, site_id: UUID, document_id: UUID, *, today: date | None = None) -> StockDocument:
-        document = self._document(site_id, document_id)
+        document = self._document(site_id, document_id, for_update=True)
         if document.state is DocumentState.POSTED:
             return document
         line = document.lines[0]
         lot = self._lot(line.lot_id)
         material = self._material(lot.material_id)
-        balance = self._balance_for(site_id, document.warehouse_id, lot.id)
+        balance = self._balance_for(site_id, document.warehouse_id, lot.id, for_update=True)
         next_balance, posted = apply_document(balance, document, material=material, lot=lot, today=today or date.today())
         self.repository.put_balance(next_balance)
         self.repository.put_document(posted)
@@ -307,7 +307,7 @@ class InventoryService:
         quantity: Decimal, *, actor_id: UUID, transfer_id: UUID | None = None,
     ) -> Transfer:
         transfer_id = transfer_id or uuid4()
-        existing = self.repository.get_transfer(transfer_id)
+        existing = self.repository.get_transfer_for_update(transfer_id)
         if existing is not None:
             source, destination = self._warehouse(existing.from_warehouse_id), self._warehouse(existing.to_warehouse_id)
             if source.site_id != site_id or destination.site_id != site_id:
@@ -319,11 +319,13 @@ class InventoryService:
         source_wh, destination_wh = self._warehouse(from_warehouse_id), self._warehouse(to_warehouse_id)
         if source_wh.site_id != site_id or destination_wh.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
+        if from_warehouse_id == to_warehouse_id:
+            raise InventoryRuleError("kho gửi và kho nhận phải khác nhau")
         transfer = Transfer(
             transfer_id, from_warehouse_id, to_warehouse_id, lot_id, quantity,
             sender_id=actor_id, sender_confirmed_by_id=actor_id,
         )
-        source = self._balance_for(site_id, from_warehouse_id, lot_id)
+        source = self._balance_for(site_id, from_warehouse_id, lot_id, for_update=True)
         next_source, shipped = ship_transfer(source, transfer)
         self.repository.put_balance(next_source)
         self.repository.put_transfer(shipped)
@@ -333,7 +335,7 @@ class InventoryService:
     def receive_transfer(
         self, site_id: UUID, transfer_id: UUID, quantity: Decimal, *, code: str, actor_id: UUID
     ) -> Transfer:
-        transfer = self._transfer(transfer_id)
+        transfer = self._transfer(transfer_id, for_update=True)
         from_wh, to_wh = self._warehouse(transfer.from_warehouse_id), self._warehouse(transfer.to_warehouse_id)
         if from_wh.site_id != site_id or to_wh.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy điều chuyển trong cơ sở")
@@ -348,7 +350,7 @@ class InventoryService:
                     or not existing.lines or existing.lines[0].base_quantity != quantity:
                 raise InventoryConflictError("mã nhận điều chuyển đã dùng cho nội dung khác")
             return transfer
-        destination = self._balance_for(site_id, transfer.to_warehouse_id, transfer.lot_id)
+        destination = self._balance_for(site_id, transfer.to_warehouse_id, transfer.lot_id, for_update=True)
         next_destination, received = receive_transfer(destination, transfer, quantity)
         received = replace(received, receiver_confirmed_by_id=actor_id)
         receipt = StockDocument(
@@ -464,8 +466,8 @@ class InventoryService:
         self, *, site_id: UUID, count_id: UUID, reviewer_id: UUID, approve: bool = True,
         reason: str | None = None,
     ) -> Count:
-        count = self._count(site_id, count_id)
-        current = self._balance_for(site_id, count.warehouse_id, count.lot_id)
+        count = self._count(site_id, count_id, for_update=True)
+        current = self._balance_for(site_id, count.warehouse_id, count.lot_id, for_update=approve)
         if approve and count.state is CountState.PENDING and (
             current.version != count.balance_version or current.on_hand != count.expected
         ):
@@ -532,26 +534,32 @@ class InventoryService:
             raise InventoryNotFoundError("không tìm thấy lô")
         return value
 
-    def _document(self, site_id: UUID, document_id: UUID) -> StockDocument:
-        value = self.repository.get_document(site_id, document_id)
+    def _document(self, site_id: UUID, document_id: UUID, *, for_update: bool = False) -> StockDocument:
+        getter = self.repository.get_document_for_update if for_update else self.repository.get_document
+        value = getter(site_id, document_id)
         if value is None:
             raise InventoryNotFoundError("không tìm thấy chứng từ")
         return value
 
-    def _transfer(self, transfer_id: UUID) -> Transfer:
-        value = self.repository.get_transfer(transfer_id)
+    def _transfer(self, transfer_id: UUID, *, for_update: bool = False) -> Transfer:
+        getter = self.repository.get_transfer_for_update if for_update else self.repository.get_transfer
+        value = getter(transfer_id)
         if value is None:
             raise InventoryNotFoundError("không tìm thấy điều chuyển")
         return value
 
-    def _count(self, site_id: UUID, count_id: UUID) -> Count:
-        value = self.repository.get_count(site_id, count_id)
+    def _count(self, site_id: UUID, count_id: UUID, *, for_update: bool = False) -> Count:
+        getter = self.repository.get_count_for_update if for_update else self.repository.get_count
+        value = getter(site_id, count_id)
         if value is None:
             raise InventoryNotFoundError("không tìm thấy phiếu kiểm kê")
         return value
 
-    def _balance_for(self, site_id: UUID, warehouse_id: UUID, lot_id: UUID) -> Balance:
-        current = self.repository.get_balance(site_id, warehouse_id, lot_id)
+    def _balance_for(
+        self, site_id: UUID, warehouse_id: UUID, lot_id: UUID, *, for_update: bool = False
+    ) -> Balance:
+        getter = self.repository.get_balance_for_update if for_update else self.repository.get_balance
+        current = getter(site_id, warehouse_id, lot_id)
         if current is not None:
             return current
         material_id = self._lot(lot_id).material_id

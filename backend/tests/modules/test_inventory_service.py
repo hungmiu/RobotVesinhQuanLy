@@ -134,6 +134,18 @@ def test_transfer_decrements_source_and_only_increments_destination_on_receipt(i
     assert receipt.transfer_id == transfer.id
 
 
+def test_transfer_sender_cannot_receive_without_router(inventory):
+    repo, service, site, sender, warehouse, destination, _, lot = inventory
+    transfer = service.create_transfer(
+        site, warehouse.id, destination.id, lot.id, Decimal("2"), actor_id=sender,
+    )
+
+    with pytest.raises(ValueError, match="không được tự xác nhận"):
+        service.receive_transfer(site, transfer.id, Decimal("1"), code="RCV-SELF", actor_id=sender)
+
+    assert repo.get_balance(site, destination.id, lot.id) is None
+
+
 def test_return_and_usage_reconcile_issue_without_double_decrementing_stock(inventory):
     repo, service, site, actor, warehouse, _, _, lot = inventory
     issue = service.create_document(

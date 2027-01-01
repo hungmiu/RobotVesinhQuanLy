@@ -11,7 +11,7 @@ from app.modules.admin.domain import SITE_WIDE, Grant, Role, Session
 NOW = datetime.now(timezone.utc)
 SITE, OTHER_SITE, ORG, USER = uuid4(), uuid4(), uuid4(), uuid4()
 PATHS = ("/api/resources/employees", "/api/operations/freshness", "/api/field/assignments",
-         "/api/cleaning/orders", "/api/inventory/balances")
+         "/api/cleaning/orders", "/api/inventory/balances", "/api/contracts/customers")
 
 
 def repo():

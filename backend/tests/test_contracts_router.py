@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.modules.admin.domain import Grant, Role, SITE_WIDE
 from app.modules.cleaning.domain import Cadence
-from app.modules.contracts.domain import OccurrenceOrderResult, ZoneVersionRef
+from app.modules.contracts.domain import OccurrenceOrderResult, Settlement, SettlementState, ZoneVersionRef
 from app.modules.contracts.repository import InMemoryContractsRepository
 from app.modules.contracts.router import ContractsAccessContext, router
 from app.modules.contracts.service import ContractsService
@@ -116,7 +116,7 @@ def test_customer_and_contract_routes_enforce_org_site_and_sitewide_permission()
     outsider_site = bearer(client, "hd", "GET", f"/contracts/{contract_b.id}", headers={"X-Site-Id": str(site_b)})
     assert outsider_site.status_code == 404
     no_sitewide = bearer(client, "narrow", "GET", "/contracts")
-    assert no_sitewide.status_code == 403
+    assert no_sitewide.status_code == 404
     no_auth = client.get("/api/contracts/contracts", headers={"X-User-Id": str(user_id), "X-Site-Id": str(site_id)})
     assert no_auth.status_code == 401
 
@@ -131,7 +131,10 @@ def test_customer_only_sees_approved_contract_terms_and_not_internal_obligations
     kh_id = uuid4()
     contexts = {
         "kh": ContractsAccessContext(
-            kh_id, site_id, [make_grant(kh_id, site_id, Role.KH, explicit=frozenset({"05.respond_sign"}))], NOW, org_id,
+            kh_id, site_id, [make_grant(
+                kh_id, site_id, Role.KH, scopes=frozenset({("contract", contract.id)}),
+                explicit=frozenset({"05.respond_sign"}),
+            )], NOW, org_id,
         ),
         "kh-no-explicit": ContractsAccessContext(
             uuid4(), site_id, [make_grant(uuid4(), site_id, Role.KH)], NOW, org_id,
@@ -146,7 +149,7 @@ def test_customer_only_sees_approved_contract_terms_and_not_internal_obligations
     assert [row["id"] for row in terms.json()] == [str(term.id)]
     assert draft.id not in {row["id"] for row in terms.json()}
     assert bearer(client, "kh", "GET", "/obligations").status_code == 403
-    assert bearer(client, "kh-no-explicit", "GET", f"/contracts/{contract.id}/terms").status_code == 403
+    assert bearer(client, "kh-no-explicit", "GET", f"/contracts/{contract.id}/terms").status_code == 404
     assert bearer(client, "vh", "POST", "/customers", json={"code": "X", "name": "Denied"}).status_code == 403
 
 
@@ -230,7 +233,10 @@ def test_settlement_router_checks_conditional_party_authority_and_masks_customer
         OccurrenceOrderResult(occurrence.id, order_id, inspection_id, Decimal("9")),
     ])
     same_as_maker = ContractsAccessContext(
-        maker_id, site_id, [make_grant(maker_id, site_id, Role.KH, explicit=frozenset({"05.respond_sign"}))], NOW, org_id,
+        maker_id, site_id, [make_grant(
+            maker_id, site_id, Role.KH, scopes=frozenset({("contract", contract.id)}),
+            explicit=frozenset({"05.respond_sign"}),
+        )], NOW, org_id,
     )
     hd = ContractsAccessContext(maker_id, site_id, [make_grant(maker_id, site_id, Role.HD)], NOW, org_id)
     kh_no = ContractsAccessContext(
@@ -238,7 +244,10 @@ def test_settlement_router_checks_conditional_party_authority_and_masks_customer
     )
     kh_id = uuid4()
     kh = ContractsAccessContext(
-        kh_id, site_id, [make_grant(kh_id, site_id, Role.KH, explicit=frozenset({"05.respond_sign"}))], NOW, org_id,
+        kh_id, site_id, [make_grant(
+            kh_id, site_id, Role.KH, scopes=frozenset({("contract", contract.id)}),
+            explicit=frozenset({"05.respond_sign"}),
+        )], NOW, org_id,
     )
     submitter_id = uuid4()
     submitter = ContractsAccessContext(
@@ -246,7 +255,8 @@ def test_settlement_router_checks_conditional_party_authority_and_masks_customer
     )
     submitter_as_customer = ContractsAccessContext(
         submitter_id, site_id,
-        [make_grant(submitter_id, site_id, Role.KH, explicit=frozenset({"05.respond_sign"}))], NOW, org_id,
+            [make_grant(submitter_id, site_id, Role.KH, scopes=frozenset({("contract", contract.id)}),
+                        explicit=frozenset({"05.respond_sign"}))], NOW, org_id,
     )
     ql_no_id, ql_id = uuid4(), uuid4()
     ql_no = ContractsAccessContext(ql_no_id, site_id, [make_grant(ql_no_id, site_id, Role.QL)], NOW, org_id)
@@ -276,7 +286,7 @@ def test_settlement_router_checks_conditional_party_authority_and_masks_customer
     }).status_code == 409
     assert bearer(client, "kh-no", "POST", f"/settlements/{settlement_id}/confirmations", json={
         "side": "customer", "decision": "confirm",
-    }).status_code == 403
+    }).status_code == 404
     assert bearer(client, "ql-no", "POST", f"/settlements/{settlement_id}/confirmations", json={
         "side": "provider", "decision": "confirm",
     }).status_code == 403
@@ -297,4 +307,70 @@ def test_settlement_router_checks_conditional_party_authority_and_masks_customer
     reopened = bearer(client, "qt", "POST", f"/settlements/{settlement_id}/reopen", json={"reason": "review"})
     assert reopened.status_code == 200 and reopened.json()["revision"] == 2
     assert reopened.json()["previous_id"] == settlement_id
+
+
+def test_customer_contract_scope_is_required_for_published_docs_settlement_and_confirmation():
+    repo, service, org_id, site_id, maker_id, customer_a, contract_a, term_a = setup_service()
+    service.approve_term(contract_id=contract_a.id, term_id=term_a.id, approver_id=maker_id)
+    customer_b = service.create_customer(org_id=org_id, code="BETA", name="Beta")
+    contract_b = service.create_contract(
+        customer_id=customer_b.id, code="C-02", start=date(2026, 1, 1), end=date(2026, 12, 31),
+        site_ids=frozenset({site_id}),
+    )
+    term_b = service.add_term(
+        contract_id=contract_b.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=maker_id,
+    )
+    service.approve_term(contract_id=contract_b.id, term_id=term_b.id, approver_id=maker_id)
+
+    def published_settlement(contract_id):
+        row = Settlement(
+            uuid4(), site_id, contract_id, date(2026, 1, 1), date(2026, 1, 1), 1,
+            SettlementState.SUBMITTED, maker_id, submitted_by_id=uuid4(),
+        )
+        repo.put_settlement(row)
+        repo.put_settlement_lines(row.id, [])
+        return row
+
+    settlement_a = published_settlement(contract_a.id)
+    settlement_b = published_settlement(contract_b.id)
+    sitewide_id, scoped_id, staff_id = uuid4(), uuid4(), uuid4()
+    response_permission = frozenset({"05.respond_sign"})
+    contexts = {
+        "customer-sitewide": ContractsAccessContext(
+            sitewide_id, site_id,
+            [make_grant(sitewide_id, site_id, Role.KH, explicit=response_permission)], NOW, org_id,
+        ),
+        "customer-a": ContractsAccessContext(
+            scoped_id, site_id,
+            [make_grant(scoped_id, site_id, Role.KH, scopes=frozenset({("contract", contract_a.id)}),
+                        explicit=response_permission)], NOW, org_id,
+        ),
+        "staff": ContractsAccessContext(
+            staff_id, site_id, [make_grant(staff_id, site_id, Role.HD)], NOW, org_id,
+        ),
+    }
+    client = build_client(service, contexts)
+
+    assert bearer(client, "customer-sitewide", "GET", f"/contracts/{contract_a.id}").status_code == 404
+    assert bearer(client, "customer-sitewide", "GET", f"/settlements/{settlement_a.id}").status_code == 404
+    assert bearer(client, "customer-sitewide", "POST", f"/settlements/{settlement_a.id}/confirmations", json={
+        "side": "customer", "decision": "confirm",
+    }).status_code == 404
+
+    visible_contract = bearer(client, "customer-a", "GET", f"/contracts/{contract_a.id}")
+    assert visible_contract.status_code == 200, visible_contract.text
+    visible_settlement = bearer(client, "customer-a", "GET", f"/settlements/{settlement_a.id}")
+    assert visible_settlement.status_code == 200, visible_settlement.text
+    assert visible_settlement.json()["maker_id"] is None
+    assert bearer(client, "customer-a", "GET", f"/settlements/{settlement_b.id}").status_code == 404
+    confirmed = bearer(client, "customer-a", "POST", f"/settlements/{settlement_a.id}/confirmations", json={
+        "side": "customer", "decision": "confirm",
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["confirmations"][0]["actor_id"] is None
+
+    staff_read = bearer(client, "staff", "GET", f"/settlements/{settlement_b.id}")
+    assert staff_read.status_code == 200, staff_read.text
+    assert staff_read.json()["maker_id"] == str(maker_id)
 

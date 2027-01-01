@@ -185,7 +185,7 @@ class ConfirmationRead(ApiModel):
     id: UUID
     settlement_id: UUID
     side: str
-    actor_id: UUID
+    actor_id: UUID | None = None
     revision: int
     decision: str
     at: datetime
@@ -200,7 +200,7 @@ class SettlementRead(ApiModel):
     period_end: date
     revision: int
     state: str
-    maker_id: UUID
+    maker_id: UUID | None = None
     submitted_by_id: UUID | None = None
     previous_id: UUID | None = None
     reopened_by_id: UUID | None = None

@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
-from app.modules.admin.domain import Grant, is_allowed
+from app.modules.admin.domain import Grant, Role, is_allowed
 
 from .domain import (
     ContractsDependencyUnavailable, ContractsNotFoundError, ContractsRuleError,
@@ -60,6 +60,39 @@ def get_contracts_service(request: Request) -> ContractsService:
 def _allowed_at(context: ContractsAccessContext, site_id: UUID, permission: str) -> bool:
     # resource=None requires the explicit SITE_WIDE scope in is_allowed().
     return is_allowed(context.grants, context.user_id, site_id, permission, context.now)
+
+
+def _customer_allowed_for_contract(
+    context: ContractsAccessContext, contract_id: UUID, permission: str = "05.respond_sign",
+) -> bool:
+    """Customer authority is always pinned to an explicit contract grant."""
+    resource = ("contract", contract_id)
+    customer_grants = [
+        grant for grant in context.grants
+        if grant.role is Role.KH and resource in grant.scopes
+    ]
+    return is_allowed(
+        customer_grants, context.user_id, context.site_id, permission, context.now, resource=resource,
+    )
+
+
+def _internal_read_allowed(context: ContractsAccessContext, permissions: tuple[str, ...]) -> bool:
+    return any(_allowed_at(context, context.site_id, permission) for permission in permissions)
+
+
+def _require_contract_read(
+    contract_id: UUID, context: ContractsAccessContext, *, internal_permissions: tuple[str, ...],
+) -> bool:
+    """Authorize by an internal site grant or the customer's exact contract grant.
+
+    Returns whether the caller is acting through the customer permission, which controls
+    publication filtering and response masking.
+    """
+    if _internal_read_allowed(context, internal_permissions):
+        return False
+    if _customer_allowed_for_contract(context, contract_id):
+        return True
+    raise HTTPException(status_code=404, detail="không tìm thấy tài nguyên trong phạm vi được cấp")
 
 
 def _require(context: ContractsAccessContext, permission: str, site_id: UUID | None = None) -> None:
@@ -148,12 +181,15 @@ def _settlement_read(view: SettlementView, *, customer_view: bool = False) -> Se
     return SettlementRead(
         id=settlement.id, site_id=settlement.site_id, contract_id=settlement.contract_id,
         period_start=settlement.period_start, period_end=settlement.period_end,
-        revision=settlement.revision, state=settlement.state.value, maker_id=settlement.maker_id,
-        submitted_by_id=settlement.submitted_by_id,
-        previous_id=settlement.previous_id, reopened_by_id=settlement.reopened_by_id,
-        reopen_reason=settlement.reopen_reason, lines=tuple(lines),
+        revision=settlement.revision, state=settlement.state.value,
+        maker_id=None if customer_view else settlement.maker_id,
+        submitted_by_id=None if customer_view else settlement.submitted_by_id,
+        previous_id=settlement.previous_id,
+        reopened_by_id=None if customer_view else settlement.reopened_by_id,
+        reopen_reason=None if customer_view else settlement.reopen_reason, lines=tuple(lines),
         confirmations=tuple(ConfirmationRead(
-            id=row.id, settlement_id=row.settlement_id, side=row.side, actor_id=row.actor_id,
+            id=row.id, settlement_id=row.settlement_id, side=row.side,
+            actor_id=None if customer_view else row.actor_id,
             revision=row.revision, decision=row.decision, at=row.at, reason=row.reason,
         ) for row in view.confirmations),
     )
@@ -165,6 +201,10 @@ READ_PERMISSIONS = (
 )
 OBLIGATION_READ_PERMISSIONS = ("05.manage_contract", "05.reconcile", "05.view_targets")
 SETTLEMENT_READ_PERMISSIONS = ("05.make_settlement", "05.reconcile", "05.confirm_provider", "05.respond_sign")
+INTERNAL_READ_PERMISSIONS = tuple(permission for permission in READ_PERMISSIONS if permission != "05.respond_sign")
+INTERNAL_SETTLEMENT_READ_PERMISSIONS = tuple(
+    permission for permission in SETTLEMENT_READ_PERMISSIONS if permission != "05.respond_sign"
+)
 
 
 @router.post("/customers", response_model=CustomerRead, status_code=status.HTTP_201_CREATED)
@@ -208,14 +248,22 @@ def list_contracts(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
-    _require_any(context, READ_PERMISSIONS)
     org_id = _require_org(context)
     rows = _call(lambda: service.list_contracts(org_id=org_id, site_id=context.site_id))
-    if _allowed_at(context, context.site_id, "05.respond_sign"):
-        rows = [row for row in rows if row.state == "active" and any(
+    can_read_internal = _internal_read_allowed(context, INTERNAL_READ_PERMISSIONS)
+    result = []
+    for row in rows:
+        customer_view = _customer_allowed_for_contract(context, row.id)
+        if not can_read_internal and not customer_view:
+            continue
+        if customer_view and (row.state != "active" or not any(
             term.state.value == "approved" for term in service.list_terms(row.id)
-        )]
-    return rows
+        )):
+            continue
+        result.append(row)
+    if not can_read_internal and not any(_customer_allowed_for_contract(context, row.id) for row in rows):
+        raise HTTPException(status_code=404, detail="không tìm thấy tài nguyên trong phạm vi được cấp")
+    return result
 
 
 @router.get("/contracts/{contract_id}", response_model=ContractRead)
@@ -224,8 +272,11 @@ def get_contract(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
+    customer_view = _require_contract_read(
+        contract_id, context, internal_permissions=INTERNAL_READ_PERMISSIONS,
+    )
     contract = _contract_in_context(contract_id, context, service)
-    if _allowed_at(context, context.site_id, "05.respond_sign"):
+    if customer_view:
         if contract.state != "active" or not any(term.state.value == "approved" for term in service.list_terms(contract.id)):
             raise HTTPException(status_code=404, detail="không tìm thấy hồ sơ đã công bố")
     else:
@@ -239,10 +290,13 @@ def list_terms(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
+    customer_view = _require_contract_read(
+        contract_id, context,
+        internal_permissions=("05.manage_contract", "05.view_targets", "05.reconcile"),
+    )
     contract = _contract_in_context(contract_id, context, service)
-    _require_any(context, ("05.manage_contract", "05.view_targets", "05.reconcile", "05.respond_sign"))
     rows = _call(lambda: service.list_terms(contract.id))
-    if _allowed_at(context, context.site_id, "05.respond_sign"):
+    if customer_view:
         rows = [row for row in rows if row.state.value == "approved"]
     return rows
 
@@ -384,24 +438,38 @@ def list_settlements(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
-    _require_any(context, SETTLEMENT_READ_PERMISSIONS)
     if contract_id is not None:
+        customer_view = _require_contract_read(
+            contract_id, context, internal_permissions=INTERNAL_SETTLEMENT_READ_PERMISSIONS,
+        )
         _contract_in_context(contract_id, context, service)
+    else:
+        customer_view = not _internal_read_allowed(context, INTERNAL_SETTLEMENT_READ_PERMISSIONS)
+        if customer_view and not any(
+            grant.role is Role.KH and ("contract", resource_id) in grant.scopes
+            for grant in context.grants
+            for scope_kind, resource_id in grant.scopes if scope_kind == "contract" and resource_id is not None
+        ):
+            raise HTTPException(status_code=404, detail="không tìm thấy tài nguyên trong phạm vi được cấp")
     rows = _call(lambda: service.list_settlement_views(site_id=context.site_id, contract_id=contract_id))
-    customer_view = _allowed_at(context, context.site_id, "05.respond_sign")
     result = []
     for view in rows:
         contract = _call(lambda: service.get_contract(view.settlement.contract_id))
         customer = _call(lambda: service.get_customer(contract.customer_id))
         if customer.org_id != _require_org(context):
             continue
-        if customer_view and view.settlement.state.value == "draft":
+        row_customer_view = not _internal_read_allowed(context, INTERNAL_SETTLEMENT_READ_PERMISSIONS)
+        if row_customer_view and not _customer_allowed_for_contract(context, contract.id):
             continue
-        if customer_view and (contract.state != "active" or not any(
+        if row_customer_view and view.settlement.state.value == "draft":
+            continue
+        if row_customer_view and (contract.state != "active" or not any(
             term.state.value == "approved" for term in service.list_terms(contract.id)
         )):
             continue
-        result.append(_settlement_read(view, customer_view=customer_view))
+        result.append(_settlement_read(view, customer_view=row_customer_view))
+    if contract_id is not None and customer_view and not result:
+        raise HTTPException(status_code=404, detail="không tìm thấy kỳ đối soát đã công bố")
     return result
 
 
@@ -411,10 +479,11 @@ def get_settlement(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
-    _require_any(context, SETTLEMENT_READ_PERMISSIONS)
     view = _call(lambda: service.get_settlement_view(site_id=context.site_id, settlement_id=settlement_id))
     contract = _contract_in_context(view.settlement.contract_id, context, service)
-    customer_view = _allowed_at(context, context.site_id, "05.respond_sign")
+    customer_view = _require_contract_read(
+        contract.id, context, internal_permissions=INTERNAL_SETTLEMENT_READ_PERMISSIONS,
+    )
     if customer_view and (view.settlement.state.value == "draft" or contract.state != "active"
                           or not any(term.state.value == "approved" for term in service.list_terms(contract.id))):
         raise HTTPException(status_code=404, detail="không tìm thấy kỳ đối soát đã công bố")
@@ -458,9 +527,16 @@ def confirm_settlement(
     service: ContractsService = Depends(get_contracts_service),
 ):
     view = _call(lambda: service.get_settlement_view(site_id=context.site_id, settlement_id=settlement_id))
-    _contract_in_context(view.settlement.contract_id, context, service)
-    permission = "05.respond_sign" if body.side == "customer" else "05.confirm_provider"
-    _require(context, permission)
+    contract = _contract_in_context(view.settlement.contract_id, context, service)
+    if body.side == "customer":
+        if not _customer_allowed_for_contract(context, contract.id):
+            raise HTTPException(status_code=404, detail="không tìm thấy kỳ đối soát trong phạm vi được cấp")
+        if view.settlement.state.value == "draft" or contract.state != "active" or not any(
+            term.state.value == "approved" for term in service.list_terms(contract.id)
+        ):
+            raise HTTPException(status_code=404, detail="không tìm thấy kỳ đối soát đã công bố")
+    else:
+        _require(context, "05.confirm_provider")
     updated = _call(lambda: service.confirm_settlement(
         site_id=context.site_id, settlement_id=settlement_id, side=body.side,
         actor_id=context.user_id, decision=body.decision, reason=body.reason, now=context.now,

@@ -66,3 +66,9 @@
 - `fleet.runs.obligation_recorded` không thể backfill đáng tin cậy vì schema cũ không lưu nghĩa vụ đã được tính. Migration đặt false; lượt đã hoàn tất cần đối soát nếu phải tái tạo lịch sử tính nghĩa vụ.
 
 - [P02/T3 resolved] Repository treats `fleet.models` as a shared fleet catalog; model reads are global. Robot lookup/list calls require `site_id` and only expose robots placed at that site. This resolves the T3 catalog scope choice; the older question above remains as historical spec follow-up for multi-organization write policy.
+
+## P01/T3 (cleaning PostgreSQL) — câu hỏi còn mở
+- `Item` chưa mang `service_id`, `qty`, `unit`, còn `clean.items` yêu cầu dữ liệu này. Tạm ghi `service_id=NULL`, `qty=1`, `unit='task'`; cần chốt nếu phần việc phải gắn dịch vụ/định mức.
+- `Order` biểu diễn khiếu nại bằng `source='complaint'` và `pending_verification`, nhưng chưa có complaint ID, khách hàng hay nội dung phản ánh. Tạm giữ trạng thái trên order; cần chốt entity/liên kết trước khi mở luồng KH.
+- `Order` không mang checklist kiểm tra hoặc lịch sử bàn giao. Tạm lưu verdict/inspector/attempt cho inspection và trạng thái người nhận đang chờ trên order; cần xác nhận trường audit bắt buộc.
+- `CleaningZoneVersionProvider` của P05 chỉ truyền `zone_version_id`, không truyền `site_id`. Adapter ngoài phạm vi task này nên lookup tương thích vẫn dùng exact UUID toàn cục; cần đổi provider/caller sang lookup có site trước khi xem đây là ranh giới tenant.

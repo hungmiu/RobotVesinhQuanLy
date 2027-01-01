@@ -128,3 +128,38 @@ app.state.contracts_access_context_provider = contracts_access_context_provider
 ```
 
 Các provider phải lấy site, timezone, quyền và kết quả phiếu từ dịch vụ sở hữu phía máy chủ. Khi thiếu provider, UC tương ứng tiếp tục fail closed bằng 503.
+
+## Cleaning (UC 01.01–01.05)
+
+| Domain | PostgreSQL | Ghi chú |
+|---|---|---|
+| `ZoneVersion` | `org.zone_versions` | `valid_from/valid_to` ánh xạ sang `valid` `[)`; `hours` và `polygon` là JSONB. `site_id` được truyền bắt buộc vào truy vấn và khóa ghép site/version được giữ nguyên. `insert_seq` giữ thứ tự chèn. |
+| `Plan` | `clean.plans` | Lưu `site_id`, `zone_id`, `owner_id`, cadence, ngày đầu/cuối, ngày loại trừ, trạng thái và `approver_id`. `valid` được tạo theo timezone của site. `approval_id` không được suy ra vì domain chưa có mandate duyệt. |
+| `Order` | `clean.orders` | `created_by → maker_id`; `zone_id` được xác định qua phiên bản vùng có hiệu lực tại `start_at`; lưu `due_at`, `plan_id`, `occurrence_id`, `pending_receiver_id`, `required_evidence`, `inspection_id` và `inspected_by`. Unique index ngăn lặp slot kế hoạch và occurrence; partial unique index giữ một phiếu ngoài lịch cho mỗi `(site, zone_version, start_at)`. |
+| Người được giao / người làm | `clean.order_people` | Hai tập `assignees` và `workers` được ghi theo `role`; mỗi lần thay đổi thứ tự được xóa/chèn trong cùng transaction. Các UUID được sort ổn định trước khi insert. |
+| `Item` | `clean.items` | `progress` là `numeric(18,4)`; `rework_open` và `evidence_count` được lưu trực tiếp. `state` schema được suy ra từ rework/progress. Domain chưa có `service_id`, `qty`, `unit`; repository ghi `service_id=NULL`, `qty=1`, `unit='task'`. |
+| Kiểm tra | `clean.inspections` | Khi phiếu nhận `inspection_id`, repository ghi attempt, inspector, verdict và thời điểm trong cùng transaction với cập nhật order. Domain chưa mang checklist nên hiện lưu JSON rỗng. |
+| Khiếu nại | `clean.orders` | Domain biểu diễn khiếu nại bằng `source='complaint'` và trạng thái ban đầu `pending_verification`; chưa có complaint ID hay thông tin khách hàng riêng. Xác minh chuyển trạng thái phiếu theo service. |
+| Thứ tự danh sách | `insert_seq` trên zone versions, plans, orders và items; `insert_seq` trên `order_people` | PostgreSQL và InMemory trả danh sách theo thứ tự chèn; cập nhật không đổi vị trí cũ. |
+
+Migration 0011 kiểm tra state, progress, assignments, approver và khóa liên kết site trước khi thêm constraint. Nó backfill cột miền từ dữ liệu hiện có, chỉ backfill người hợp lệ theo tổ chức của site và đặt `service_id=NULL` cho tham chiếu không thể khôi phục an toàn. Migration thêm CHECK, composite FK và index cho các khóa ngoại mới. Downgrade kiểm tra dữ liệu miền mới trước khi xóa cột/bảng để tránh mất dữ liệu âm thầm.
+
+Mỗi lời gọi ghi của `PgCleaningRepository` chạy trong SAVEPOINT; service bọc thao tác nhiều bước trong transaction. Đọc thường không khóa; service chỉ yêu cầu `FOR UPDATE` cho hàng cha trước khi đổi trạng thái/hàng con. Lỗi unique/FK/CHECK/NOT NULL/dữ liệu trở thành `CleaningRuleError`; deadlock, serialization, timeout, lỗi driver và quyền DB trở thành `CleaningUnavailableError` (HTTP 503). Decimal của `Item.progress` và diện tích vùng được kiểm tra tương thích `numeric(18,4)` trong domain và trong schema.
+
+### Cấu hình trong `create_app()`
+
+Khi nối PostgreSQL, tạo repository và service trước khi gọi factory hiện có; không cần thay đổi `main.py` trong task này:
+
+```python
+from app.core.pg import connect_from_dsn
+from app.main import create_app
+from app.modules.cleaning.repository_pg import PgCleaningRepository
+from app.modules.cleaning.service import CleaningService
+
+connect = connect_from_dsn(database_url)
+cleaning_repository = PgCleaningRepository(connect)
+cleaning_service = CleaningService(cleaning_repository, site_timezone_provider)
+app = create_app(auth_repo, cleaning_service=cleaning_service)
+```
+
+`site_timezone_provider` phải đọc timezone đã xác thực của site từ nguồn server-side. Provider P05 hiện gọi zone-version lookup không kèm `site_id`; do adapter đó nằm ngoài phạm vi sở hữu của task này, lookup tương thích này vẫn là phạm vi cần siết tiếp theo.

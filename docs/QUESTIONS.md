@@ -47,6 +47,12 @@
 - [P06/DB] `stock.consumptions.verified_by_id` là cột duy nhất đang chứa người gửi báo cáo sử dụng; repository ánh xạ `Consumption.recorded_by` vào đây. Cần xác nhận đây là người nhập/ghi nhận hay người kiểm chứng độc lập; tạm coi là người ghi nhận báo cáo, không cấp ngữ nghĩa duyệt riêng.
 - [P03/security] Cần chốt HT và KT có được đọc `/dashboard`, `/alerts`, `/signals` không và phạm vi theo cơ sở/thiết bị nào. Tạm chưa đổi các route khi chưa có quy tắc scope rõ.
 - [P06/DB] Transfer cũ không lưu sender. Migration 0006 để `sender_id` rỗng khi không suy ra được từ dữ liệu và service từ chối nhận các phiếu này; cần quyết định quy trình đối soát người gửi, hủy phiếu hoặc nhập lại.
+
+## P03 (operations PostgreSQL) — câu hỏi mở
+- [P03/DB] `FreshnessSource` trước đây không mang `endpoint_id` hoặc `kind`, trong khi `iot.sources.endpoint_id` bắt buộc. Domain nay có `endpoint_id` tùy chọn và `kind` mặc định `operations`; migration 0008 cho phép nguồn chưa gắn endpoint để tương thích contract service. Cần chốt nguồn nào được phép thiếu endpoint và danh mục `kind` hợp lệ.
+- [P03/DB] `ReportJob` chỉ mang một site cùng actual/comparison/units, còn thiết kế `report.jobs/job_sites/facts` cho phạm vi có thể gồm nhiều cơ sở và definition BC01–BC08 theo revision. Repository hiện dùng definition nội bộ `OPS_SNAPSHOT` và ba fact snapshot từ `ReportDataProvider`; cần chốt API/domain mang definition code/revision, coverage đa cơ sở và facts truy ngược.
+- [P03/DB] Domain `ReportJob`/`ReportExport` không có `expires_at`. Tạm đặt hạn lưu 365 ngày từ mốc chốt job/yêu cầu export; cần chốt thời hạn và hành vi tải sau hạn.
+- [P03/DB] Báo cáo cũ không thể khôi phục actual/comparison/units nếu không có ba snapshot facts theo contract operations; export cũ không lưu content trong `report.exports`. Migration giữ nguyên dữ liệu và đánh dấu `legacy_unavailable`; cần quy trình tái lập hoặc dọn các bản ghi này.
 # P02 — PostgreSQL resources (T3-resources-pg)
 
 - `fleet.shifts.team_id` là bắt buộc nhưng `Shift` chưa có `team_id`. Tạm chọn tổ đầu tiên của cơ sở theo `(created_at,id)` để dữ liệu ổn định. Cần xác nhận ca thuộc một tổ cụ thể hay cần thêm `team_id` vào domain/API.

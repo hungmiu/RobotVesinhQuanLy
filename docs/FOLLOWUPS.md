@@ -64,3 +64,9 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 ## P02 PostgreSQL repository follow-ups
 - [ ] P02: finalize the mapping to `fleet.shifts.team_id`; the current adapter picks the first team by `(created_at,id)` and sets `code=str(shift.id)` because the domain has no `team_id`/`code`.
 - [ ] P02: the unique constraint `(site_id,obligation_id)` is the backstop for one counted run per obligation; the advisory lock serializes application updates and status changes.
+
+## P03 PostgreSQL operations repository
+- [x] `PgOperationsRepository` persists freshness, rules/recipients, alerts/signals/receipts, incidents/actions, report jobs/facts/exports. Migration 0008 adds the missing domain columns, report site scope, stable insertion sequence and open-alert uniqueness; it backfills or marks unrecoverable legacy snapshots unavailable.
+- [ ] When Claude connects `main.py`, create `connect = connect_from_dsn(settings.database_url)`, `operations_repository = PgOperationsRepository(connect)`, then `operations_service = OperationsService(operations_repository, work_summary=..., incident_assignees=..., report_data=..., resources=..., maps=..., inventory_summary=..., robot_summary=...)`. Pass `operations_service` and the server-owned `operations_access_context_provider` into `create_app(...)`. Required provider omissions must keep the existing 503 fail-closed behavior.
+- [ ] Decide how the real BC01–BC08 definition/revision and multi-site job contract should extend `ReportJob`; the current `OPS_SNAPSHOT` definition stores one site snapshot supplied by `ReportDataProvider`.
+- [ ] Confirm report/export retention policy. Until the domain carries an expiry field, repository writes use `as_of + 365 days` for jobs and `requested_at + 365 days` for exports.

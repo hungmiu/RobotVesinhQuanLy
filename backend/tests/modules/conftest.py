@@ -19,6 +19,8 @@ from app.modules.resources.domain import (
 )
 from app.modules.resources.repository import InMemoryResourcesRepository
 from app.modules.resources.repository_pg import PgResourcesRepository
+from app.modules.operations.repository import InMemoryOperationsRepository
+from app.modules.operations.repository_pg import PgOperationsRepository
 
 
 @dataclass
@@ -471,3 +473,134 @@ def resources_backend(request) -> ResourcesBackend:
 @pytest.fixture
 def resources_repo(resources_backend) -> ResourcesTestRepository:
     return ResourcesTestRepository(resources_backend)
+
+
+@dataclass
+class OperationsBackend:
+    repository: object
+    connect: object | None = None
+    org_groups: dict[UUID, UUID] = field(default_factory=dict)
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.connect is not None
+
+    def _run(self, sql: str, params=()):
+        if self.connect is None:
+            return None
+        with self.connect() as conn:
+            cursor = conn.execute(sql, params)
+            return cursor.fetchone() if cursor.description is not None else None
+
+    def ensure_site(self, site_id: UUID) -> None:
+        if self.connect is None:
+            return
+        org_id = UUID(int=site_id.int ^ 0x4E80DA390B27C1F5)
+        self._run(
+            "insert into org.organizations(id,code,name) values (%s,%s,'Operations test organization') "
+            "on conflict (id) do nothing", (org_id, f"OPSORG-{org_id.hex}"),
+        )
+        group_id = self.org_groups.setdefault(org_id, UUID(int=org_id.int ^ 0x10C934F2A67D81B3))
+        self._run(
+            "insert into org.site_groups(id,org_id,code,name) values (%s,%s,%s,'Operations test group') "
+            "on conflict (id) do nothing", (group_id, org_id, f"OPSG-{group_id.hex}"),
+        )
+        self._run(
+            "insert into org.sites(id,group_id,code,name,timezone,active) values (%s,%s,%s,'Operations test site','UTC',true) "
+            "on conflict (id) do nothing", (site_id, group_id, f"OPSS-{site_id.hex}"),
+        )
+
+    def ensure_user(self, user_id: UUID) -> None:
+        if self.connect is None:
+            return
+        self._run(
+            "insert into iam.users(id,issuer,subject,display_name,state) values (%s,'operations-test',%s,'Operations test user','active') "
+            "on conflict (id) do nothing", (user_id, str(user_id)),
+        )
+
+
+class OperationsTestRepository:
+    """Seeds only owner rows needed to run operations contracts on PostgreSQL."""
+
+    def __init__(self, backend: OperationsBackend):
+        self._backend = backend
+        self._repository = backend.repository
+
+    def __getattr__(self, name):
+        return getattr(self._repository, name)
+
+    def transaction(self):
+        return self._repository.transaction()
+
+    def put_rule(self, rule):
+        self._backend.ensure_site(rule.site_id)
+        for user_id in rule.recipients:
+            self._backend.ensure_user(user_id)
+        return self._repository.put_rule(rule)
+
+    def put_fresh_source(self, source):
+        self._backend.ensure_site(source.site_id)
+        return self._repository.put_fresh_source(source)
+
+    def add_fresh_check(self, check):
+        self._backend.ensure_site(check.site_id)
+        return self._repository.add_fresh_check(check)
+
+    def put_alert(self, alert):
+        self._backend.ensure_site(alert.site_id)
+        if alert.owner_id is not None:
+            self._backend.ensure_user(alert.owner_id)
+        return self._repository.put_alert(alert)
+
+    def put_signal(self, signal):
+        self._backend.ensure_site(signal.site_id)
+        return self._repository.put_signal(signal)
+
+    def put_receipt(self, receipt):
+        self._backend.ensure_site(receipt.site_id)
+        self._backend.ensure_user(receipt.recipient_id)
+        return self._repository.put_receipt(receipt)
+
+    def put_incident(self, incident):
+        self._backend.ensure_site(incident.site_id)
+        for user_id in (incident.assignee_id, incident.confirmed_by_id, incident.closed_by_id):
+            if user_id is not None:
+                self._backend.ensure_user(user_id)
+        return self._repository.put_incident(incident)
+
+    def add_incident_action(self, action):
+        self._backend.ensure_site(action.site_id)
+        self._backend.ensure_user(action.actor_id)
+        return self._repository.add_incident_action(action)
+
+    def put_report(self, report):
+        self._backend.ensure_site(report.site_id)
+        self._backend.ensure_user(report.creator_id)
+        return self._repository.put_report(report)
+
+    def add_report_export(self, site_id, export):
+        self._backend.ensure_site(site_id)
+        self._backend.ensure_user(export.requester_id)
+        return self._repository.add_report_export(site_id, export)
+
+    def remove_rule_for_test(self, site_id: UUID, rule_id: UUID) -> None:
+        if self._backend.connect is None:
+            del self._repository.rules[(site_id, rule_id)]
+            return
+        with self._backend.connect() as conn:
+            conn.execute("set session_replication_role=replica")
+            conn.execute("delete from ops.rule_recipients where site_id=%s and rule_id=%s", (site_id, rule_id))
+            conn.execute("delete from ops.rules where site_id=%s and id=%s", (site_id, rule_id))
+            conn.execute("set session_replication_role=origin")
+
+
+@pytest.fixture(params=("memory", "postgres"), ids=("memory", "postgres"))
+def operations_repository_contract(request, monkeypatch):
+    if request.param == "memory":
+        backend = OperationsBackend(InMemoryOperationsRepository())
+    else:
+        connect = connect_from_dsn(request.getfixturevalue("pg_uri"))
+        backend = OperationsBackend(PgOperationsRepository(connect), connect)
+    repository = OperationsTestRepository(backend)
+    monkeypatch.setattr(request.module, "InMemoryOperationsRepository", lambda: repository, raising=False)
+    return backend, repository

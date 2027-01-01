@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
+from functools import wraps
 from typing import Callable
 from uuid import UUID, uuid4
 
@@ -17,6 +18,7 @@ from .domain import (
     DocumentKind,
     DocumentLine,
     DocumentState,
+    InventoryConflictError,
     InventoryRuleError,
     Lot,
     Material,
@@ -37,10 +39,6 @@ from .repository import InventoryRepository
 
 
 class InventoryNotFoundError(LookupError):
-    pass
-
-
-class InventoryConflictError(InventoryRuleError):
     pass
 
 
@@ -89,6 +87,14 @@ class LowStockAlert:
     lot_count: int
 
 
+def _atomic(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self.repository.transaction():
+            return method(self, *args, **kwargs)
+    return wrapped
+
+
 class InventoryService:
     def __init__(
         self,
@@ -100,6 +106,7 @@ class InventoryService:
         # Inject the resources owner's site-scoped lookup. A client cannot supply this value.
         self.robot_machine_type_lookup = robot_machine_type_lookup
 
+    @_atomic
     def add_warehouse(self, warehouse: Warehouse) -> Warehouse:
         if not warehouse.code.strip() or not warehouse.name.strip():
             raise InventoryRuleError("mã và tên kho là bắt buộc")
@@ -108,6 +115,7 @@ class InventoryService:
         self.repository.put_warehouse(warehouse)
         return warehouse
 
+    @_atomic
     def add_material(self, material: Material) -> Material:
         if not material.code.strip() or not material.name.strip() or not material.base_unit.strip():
             raise InventoryRuleError("mã, tên và đơn vị gốc là bắt buộc")
@@ -122,6 +130,7 @@ class InventoryService:
     def lot_org_id(self, lot_id: UUID) -> UUID:
         return self._material(self._lot(lot_id).material_id).org_id
 
+    @_atomic
     def add_lot(self, lot: Lot) -> Lot:
         material = self._material(lot.material_id)
         if not lot.code.strip():
@@ -131,6 +140,7 @@ class InventoryService:
         self.repository.put_lot(lot)
         return lot
 
+    @_atomic
     def add_conversion(self, conversion: Conversion) -> Conversion:
         self._material(conversion.material_id)
         if any(conversion_windows_overlap(existing, conversion) for existing in self.repository.list_conversions(conversion.material_id, conversion.pack)):
@@ -167,6 +177,7 @@ class InventoryService:
             )
         return positions
 
+    @_atomic
     def set_minimum(
         self, *, site_id: UUID, warehouse_id: UUID, material_id: UUID, minimum: Decimal,
         today: date | None = None,
@@ -223,6 +234,7 @@ class InventoryService:
             ))
         return alerts
 
+    @_atomic
     def create_document(
         self,
         *,
@@ -272,6 +284,7 @@ class InventoryService:
         self.repository.put_document(document)
         return document
 
+    @_atomic
     def post_document(self, site_id: UUID, document_id: UUID, *, today: date | None = None) -> StockDocument:
         document = self._document(site_id, document_id)
         if document.state is DocumentState.POSTED:
@@ -288,6 +301,7 @@ class InventoryService:
     def get_document(self, site_id: UUID, document_id: UUID) -> StockDocument:
         return self._document(site_id, document_id)
 
+    @_atomic
     def create_transfer(
         self, site_id: UUID, from_warehouse_id: UUID, to_warehouse_id: UUID, lot_id: UUID,
         quantity: Decimal, *, actor_id: UUID, transfer_id: UUID | None = None,
@@ -315,6 +329,7 @@ class InventoryService:
         self.repository.put_transfer(shipped)
         return shipped
 
+    @_atomic
     def receive_transfer(
         self, site_id: UUID, transfer_id: UUID, quantity: Decimal, *, code: str, actor_id: UUID
     ) -> Transfer:
@@ -354,6 +369,7 @@ class InventoryService:
             raise InventoryNotFoundError("không tìm thấy điều chuyển trong cơ sở")
         return transfer.from_warehouse_id, transfer.to_warehouse_id
 
+    @_atomic
     def return_to_stock(
         self, *, site_id: UUID, warehouse_id: UUID, code: str, actor_id: UUID,
         original_line_id: UUID, quantity: Decimal,
@@ -394,6 +410,7 @@ class InventoryService:
         self.repository.put_document(document)
         return self.post_document(site_id, document.id)
 
+    @_atomic
     def record_usage(
         self, *, site_id: UUID, issue_line_id: UUID, used: Decimal | None, held: Decimal | None,
         source: str, recorded_by: UUID,
@@ -429,6 +446,7 @@ class InventoryService:
         document, _ = self._issue_line(site_id, issue_line_id)
         return document.team_id, document.robot_id
 
+    @_atomic
     def create_count(self, *, site_id: UUID, warehouse_id: UUID, lot_id: UUID, actual: Decimal, counted_by: UUID) -> Count:
         warehouse = self._warehouse(warehouse_id)
         if warehouse.site_id != site_id:
@@ -441,6 +459,7 @@ class InventoryService:
         self.repository.put_count(site_id, count)
         return count
 
+    @_atomic
     def decide_count(
         self, *, site_id: UUID, count_id: UUID, reviewer_id: UUID, approve: bool = True,
         reason: str | None = None,
@@ -475,6 +494,7 @@ class InventoryService:
     def list_counts(self, site_id: UUID) -> list[Count]:
         return self.repository.list_counts(site_id)
 
+    @_atomic
     def request_replenishment(
         self, *, site_id: UUID, warehouse_id: UUID, material_id: UUID, quantity: Decimal, maker_id: UUID
     ) -> Replenishment:

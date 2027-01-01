@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
@@ -10,6 +11,8 @@ from .domain import Balance, Consumption, Conversion, Count, Lot, Material, Repl
 
 
 class InventoryRepository(Protocol):
+    def transaction(self): ...
+
     def list_balances(self, site_id: UUID, warehouse_id: UUID | None = None) -> list[Balance]: ...
     def get_balance(self, site_id: UUID, warehouse_id: UUID, lot_id: UUID) -> Balance | None: ...
     def put_balance(self, balance: Balance) -> None: ...
@@ -59,6 +62,11 @@ class InMemoryInventoryRepository:
         self.consumptions: dict[UUID, Consumption] = {}
         self.counts: dict[tuple[UUID, UUID], Count] = {}
         self.replenishments: dict[UUID, Replenishment] = {}
+
+    @contextmanager
+    def transaction(self):
+        """In-memory writes are immediate; this keeps the repository contract uniform."""
+        yield
 
     def list_balances(self, site_id: UUID, warehouse_id: UUID | None = None) -> list[Balance]:
         return [b for b in self.balances.values() if b.site_id == site_id and (warehouse_id is None or b.warehouse_id == warehouse_id)]

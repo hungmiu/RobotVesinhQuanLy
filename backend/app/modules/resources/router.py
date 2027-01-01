@@ -47,7 +47,7 @@ from .schemas import (
     RunRead,
     ShiftRead,
 )
-from .service import CommandUnavailableError, ResourcesNotFoundError, ResourcesService
+from .service import CommandUnavailableError, ResourcesForbiddenError, ResourcesNotFoundError, ResourcesService
 
 
 router = APIRouter(prefix="/api/resources", tags=["resources"])
@@ -97,6 +97,8 @@ def _call(operation):
         return operation()
     except ResourcesNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ResourcesForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

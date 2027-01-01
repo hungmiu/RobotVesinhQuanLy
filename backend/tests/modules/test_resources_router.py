@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.modules.admin.domain import Grant, Role
-from app.modules.resources.domain import Employee, Placement, Robot, RobotModel, Roster, Shift, WearableDevice
+from app.modules.resources.domain import Assignment, Employee, Placement, Robot, RobotModel, Roster, Shift, WearableDevice
 from app.modules.resources.repository import InMemoryResourcesRepository
 from app.modules.resources.router import (
     AssignmentCreate,
@@ -42,6 +42,7 @@ from app.modules.resources.router import (
     create_rework,
     reassign_assignment,
     reconcile_run,
+    request_robot_command,
     update_robot_state,
 )
 
@@ -114,6 +115,61 @@ def test_robot_command_contract_forbids_unknown_fields_and_actions():
         RobotCommandCreate(assignment_id=uuid4(), action="unrestricted-action")
     with pytest.raises(ValidationError):
         RobotCommandCreate(assignment_id=uuid4(), action="start", robot_id=uuid4())
+
+
+def test_robot_command_is_limited_to_the_assigned_employee():
+    context, service, employee, robot, shift, _ = setup(Role.VH)
+    now = datetime.now(timezone.utc)
+    assignment = Assignment(
+        uuid4(), context.site_id, uuid4(), employee.id, robot.id, shift.id,
+        now - timedelta(minutes=1), now + timedelta(hours=1), "cleaning", "wet_scrub", uuid4(),
+    )
+    service.repository.put_assignment(assignment)
+
+    class Adapter:
+        submitted = []
+
+        def submit(self, *, placement, request_id, action):
+            self.submitted.append((request_id, action))
+            return "accepted"
+
+        def lookup(self, *, placement, request_id):
+            return None
+
+    class Verifier:
+        def is_verified(self, *, site_id, model_id, capability, action):
+            return True
+
+    adapter = Adapter()
+    service.commands_enabled = True
+    service.command_adapter = adapter
+    service.command_capability_verifier = Verifier()
+
+    other_user = uuid4()
+    other_context = ResourcesAccessContext(
+        other_user, context.site_id,
+        [Grant(
+            other_user, context.site_id, Role.VH, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}), explicit=frozenset({"02.run_robot"}),
+        )],
+        NOW, context.org_id,
+    )
+    with pytest.raises(HTTPException) as error:
+        request_robot_command(
+            RobotCommandCreate(assignment_id=assignment.id, action="start"),
+            context=other_context,
+            service=service,
+        )
+    assert error.value.status_code == 403
+    assert adapter.submitted == []
+
+    command = request_robot_command(
+        RobotCommandCreate(assignment_id=assignment.id, action="start"),
+        context=context,
+        service=service,
+    )
+    assert command.actor_id == context.user_id
+    assert adapter.submitted == [(command.request_id, "start")]
 
 
 def test_qt_can_ingest_position_with_03_configure_permission():

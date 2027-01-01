@@ -42,6 +42,10 @@ class ResourcesConflictError(ValueError):
     """A resource operation conflicts with an existing state or schedule."""
 
 
+class ResourcesForbiddenError(PermissionError):
+    """The caller is authenticated but is not assigned to this resource operation."""
+
+
 class CommandUnavailableError(RuntimeError):
     """Robot command integration is not configured and explicitly enabled."""
 
@@ -645,6 +649,9 @@ class ResourcesService:
         if not self.commands_enabled or self.command_adapter is None:
             raise CommandUnavailableError("API điều khiển robot chưa được bật bởi tích hợp hãng")
         assignment = self._assignment(site_id, assignment_id)
+        assigned_employee = self._employee(assignment.employee_id)
+        if assigned_employee.user_id is None or assigned_employee.user_id != actor_id:
+            raise ResourcesForbiddenError("chỉ nhân viên được giao mới được điều khiển robot cho phân công này")
         if assignment.robot_id is None:
             raise ResourcesConflictError("phân công hiện không đủ điều kiện điều khiển robot")
         model = self._model(self._robot(assignment.robot_id).model_id)

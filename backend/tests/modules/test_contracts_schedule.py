@@ -13,22 +13,29 @@ from app.modules.contracts.domain import ZoneVersionRef
 
 
 UTC = timezone.utc
+pytestmark = pytest.mark.usefixtures("contracts_repository_backend")
+
+
+class SiteZoneProvider:
+    def __init__(self, repository, site_id):
+        self.repository, self.site_id = repository, site_id
+
+    def get_zone_version(self, zone_version_id):
+        return self.repository.get_zone_version(self.site_id, zone_version_id)
 
 
 def setup_service():
     repo = InMemoryContractsRepository()
-    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=repo)
     org_id, site_id, user_id = uuid4(), uuid4(), uuid4()
+    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo, site_id))
     customer = service.create_customer(org_id=org_id, code="ACME", name="Acme")
-    contract = service.create_contract(
-        customer_id=customer.id, code="C-01", start=date(2026, 1, 1), end=date(2026, 12, 31),
+    contract = service.create_contract(org_id=org_id, customer_id=customer.id, code="C-01", start=date(2026, 1, 1), end=date(2026, 12, 31),
         site_ids=frozenset({site_id}),
     )
-    repo.put_zone_version(ZoneVersionRef(
+    repo.put_zone_version(site_id, ZoneVersionRef(
         uuid4(), site_id, datetime(2026, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC),
     ))
-    term = service.add_term(
-        contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
+    term = service.add_term(site_id=site_id, contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
         valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=uuid4(),
     )
     return repo, service, org_id, site_id, user_id, customer, contract, term
@@ -48,7 +55,7 @@ class BrokenPublisher:
 
 
 def approved_obligation(service, repo, site_id, user_id, contract, term, *, code="FLOOR", at=time(8, 0), unit="m2"):
-    service.approve_term(contract_id=contract.id, term_id=term.id, approver_id=user_id)
+    service.approve_term(site_id=site_id, contract_id=contract.id, term_id=term.id, approver_id=user_id)
     zone_version_id = next(iter(repo.zone_versions))
     row = service.create_obligation(
         site_id=site_id, term_id=term.id, zone_version_id=zone_version_id, service_id=uuid4(),
@@ -60,7 +67,7 @@ def approved_obligation(service, repo, site_id, user_id, contract, term, *, code
 
 def test_schedule_preview_does_not_generate_unapproved_obligations():
     repo, service, _, site_id, user_id, _, contract, term = setup_service()
-    service.approve_term(contract_id=contract.id, term_id=term.id, approver_id=user_id)
+    service.approve_term(site_id=site_id, contract_id=contract.id, term_id=term.id, approver_id=user_id)
     row = service.create_obligation(
         site_id=site_id, term_id=term.id, zone_version_id=next(iter(repo.zone_versions)), service_id=uuid4(),
         code="DRAFT", unit="luot", qty=Decimal("1"),
@@ -129,7 +136,7 @@ def test_occurrence_repository_enforces_unique_obligation_slot_under_concurrency
 
     def insert(row):
         barrier.wait()
-        results.append(repo.put_occurrence(row))
+        results.append(repo.put_occurrence(site_id, row))
 
     threads = [Thread(target=insert, args=(row,)) for row in candidates]
     for thread in threads:
@@ -218,11 +225,10 @@ def test_preview_requires_timezone_and_valid_period():
 def test_new_approved_appendix_reports_future_schedule_adjustment_and_keeps_old_occurrence():
     repo, service, _, site_id, user_id, _, contract, _ = setup_service()
     service.slot_publisher = RecordingPublisher()
-    first_term = service.add_term(
-        contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
+    first_term = service.add_term(site_id=site_id, contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
         valid_to=datetime(2026, 7, 1, tzinfo=UTC), maker_id=uuid4(),
     )
-    service.approve_term(contract_id=contract.id, term_id=first_term.id, approver_id=user_id)
+    service.approve_term(site_id=site_id, contract_id=contract.id, term_id=first_term.id, approver_id=user_id)
     zone_version_id = next(iter(repo.zone_versions))
     service_id = uuid4()
     prior = service.create_obligation(
@@ -236,11 +242,10 @@ def test_new_approved_appendix_reports_future_schedule_adjustment_and_keeps_old_
         now=datetime(2026, 6, 1, tzinfo=UTC),
     )
     old_occurrence = repo.list_occurrences(site_id, contract.id)[0]
-    next_term = service.add_term(
-        contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 7, 1, tzinfo=UTC),
+    next_term = service.add_term(site_id=site_id, contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 7, 1, tzinfo=UTC),
         valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=uuid4(),
     )
-    service.approve_term(contract_id=contract.id, term_id=next_term.id, approver_id=user_id)
+    service.approve_term(site_id=site_id, contract_id=contract.id, term_id=next_term.id, approver_id=user_id)
     replacement = service.create_obligation(
         site_id=site_id, term_id=next_term.id, zone_version_id=zone_version_id, service_id=service_id,
         code="SERIES", unit="m2", qty=Decimal("25"),

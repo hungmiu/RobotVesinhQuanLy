@@ -16,7 +16,7 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 
 ## Nghiệp vụ chưa đầy đủ
 - [ ] P01: lịch sử bàn giao/kiểm tra/làm lại chưa lưu; KH chưa xem được phiếu (Order chưa gắn khách hàng/hợp đồng, chờ P05); chưa có dữ liệu ca để kiểm "thuộc ca mới".
-- [ ] P05 Hợp đồng chưa làm; kịch bản e2e liên phân hệ và review bảo mật 10 vai trò chưa làm.
+- [ ] P05: nối router/service vào `create_app()` qua provider IAM và các provider CleaningService; kịch bản e2e liên phân hệ và review bảo mật 10 vai trò chưa làm.
 - [ ] Frontend P01 (giao diện cleaning) chưa làm; frontend P02/P03/P04/P06 do Codex, chưa e2e với backend thật.
 
 ## Rủi ro chấp nhận (P04 offline)
@@ -30,7 +30,7 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - Quyền mới tự thêm vào ma trận (`admin/domain.py`): `03.export_report` (có điều kiện), `01.submit_complaint` (KH). Cần người dùng xác nhận.
 - `develop` từng bị đẩy lên khi test đỏ một lần (đã sửa ở 9402e7b); luôn nối lệnh bằng `&&`.
 - Merge `develop` vào `main` là quyết định của người dùng; chưa ai merge.
-- [ ] P05: nối router qua P07 sau khi cung cấp context IAM và repository PostgreSQL; nối timezone cơ sở, phiên bản vùng qua `CleaningService`, phát occurrence hợp lệ sang UC 01.02, và kết quả order/inspection theo occurrence qua service chủ sở hữu. Hiện P05 chỉ có repository in-memory để test; tích hợp provider thiếu phải trả 503.
+- [ ] P05: nối router qua P07 sau khi cung cấp context IAM; `PgContractsRepository` đã có nhưng chưa được khởi tạo trong app. Nối timezone cơ sở, phiên bản vùng qua `CleaningService`, phát occurrence hợp lệ sang UC 01.02, và kết quả order/inspection theo occurrence qua service chủ sở hữu. Tích hợp provider thiếu phải trả 503.
 - [ ] P05/A3: P01 cần bổ sung unit vào projection `OrderResultProvider`; trước tích hợp, P05 chưa thể xác minh unit của kết quả phiếu khớp đơn vị obligation.
 - [ ] P05/A11: thống nhất cách ánh xạ ngày hiệu lực hợp đồng sang ngày địa phương tại biên múi giờ; kỳ đối soát hiện kiểm ngày theo calendar của hợp đồng và mốc slot theo timezone site.
 - [ ] P05/A13: slot giờ địa phương không tồn tại khi chuyển DST (ví dụ 02:30) hiện bị bỏ theo `cleaning.expand_cadence`; P01 cần xác nhận/quy định chính sách chung.
@@ -98,3 +98,10 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - `put_sync_receipt` ON CONFLICT DO NOTHING không đích + advisory lock chỉ khi trong transaction; `submit_evidence` gọi file_store.put_file trong transaction DB (file mồ côi nếu rollback); field ghi trực tiếp clean.inspections (vi phạm sở hữu module, đã có từ Protocol cũ).
 - core/pg.py: ProgrammingError→503 không retry che lỗi lập trình cho mọi module; `SET LOCAL lock_timeout` mỗi savepoint thêm round trip và biến chờ khóa dài của module khác thành 503 — xem lại.
 - Test field: fixture PG seed clean.* bằng session_replication_role=replica + zone_ver_id ngẫu nhiên (chuỗi FK thật chỉ kiểm ở migration tests); chưa có test cho các advisory trên.
+
+## T3 contracts PG — advisories để theo dõi
+- `contract.obligations.state` mặc định `draft`; `maker_id` nullable để tương thích writer P02 tạo obligation trực tiếp. Trước khi mở sửa obligation qua flow contracts, cần chuyển P02 sang owner service contracts hoặc gửi kèm maker đã xác thực; service hiện chặn duyệt obligation thiếu maker.
+- Migration 0010 dừng khi `contract.settlements` có dữ liệu cũ vì schema không lưu `maker_id`; phải đối soát/bổ sung ánh xạ tác nhân trước khi nâng cấp DB đã có settlement.
+- `contract.confirmations.mandate_id` bắt buộc nhưng access context hiện không cung cấp ID mandate/grant. Repository tạo một approval marker `pending` để giữ FK; cần P07 cung cấp mandate đã xác minh và thay marker này trước khi dùng dữ liệu ký thật.
+- `ZoneVersionRef` vẫn phải đọc qua provider `CleaningService`; không dùng `PgContractsRepository.put_zone_version` để ghi bảng `org`.
+- Kiểm tra lại CREATE APP wiring ở `docs/DB_MAPPING.md` khi Claude/P07 nối provider, đặc biệt provider timezone và `OrderResultProvider` theo site/occurrence.

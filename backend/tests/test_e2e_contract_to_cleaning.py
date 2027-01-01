@@ -40,11 +40,11 @@ def build():
         order_result_provider=CleaningOrderResultProvider(cleaning, qty_of))
     box["svc"] = contracts
     customer = contracts.create_customer(org_id=ORG, code="ACME", name="Acme")
-    contract = contracts.create_contract(customer_id=customer.id, code="C1", start=date(2026, 1, 1),
+    contract = contracts.create_contract(org_id=ORG, customer_id=customer.id, code="C1", start=date(2026, 1, 1),
                                          end=date(2026, 12, 31), site_ids=frozenset({SITE}))
-    term = contracts.add_term(contract_id=contract.id, file_id=uuid4(), valid_from=T0,
+    term = contracts.add_term(site_id=SITE, contract_id=contract.id, file_id=uuid4(), valid_from=T0,
                               valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=HD)
-    contracts.approve_term(contract_id=contract.id, term_id=term.id, approver_id=PD)
+    contracts.approve_term(site_id=SITE, contract_id=contract.id, term_id=term.id, approver_id=PD)
     ob = contracts.create_obligation(
         site_id=SITE, term_id=term.id, zone_version_id=version.id, service_id=uuid4(), code="LAU", unit="luot",
         qty=D("1"), cadence=Cadence("daily", (time(8, 0),), timedelta(hours=1)), criteria={}, maker_id=HD)

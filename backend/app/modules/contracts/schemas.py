@@ -103,7 +103,7 @@ class ObligationRead(ApiModel):
     qty: Decimal
     cadence: CadenceCreate
     criteria: dict[str, object]
-    maker_id: UUID
+    maker_id: UUID | None
     state: Literal["draft", "approved"]
     approved_by_id: UUID | None = None
 

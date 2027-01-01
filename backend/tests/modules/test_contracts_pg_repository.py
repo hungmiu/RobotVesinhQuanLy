@@ -389,12 +389,50 @@ def test_pg_repository_rejects_stale_confirmations_and_cross_contract_or_locked_
     confirmed = service.get_settlement_view(site_id=site_id, settlement_id=current.settlement.id)
     with pytest.raises(ContractsRuleError, match="đã chốt hoặc được thay thế"):
         repo.put_settlement_lines(site_id, confirmed.settlement.id, list(confirmed.lines))
-
     service.reopen_settlement(
         site_id=site_id, settlement_id=confirmed.settlement.id, reviewer_id=uuid4(), reason="Reconcile sample",
     )
     with pytest.raises(ContractsRuleError, match="đã chốt hoặc được thay thế"):
         repo.put_settlement_lines(site_id, confirmed.settlement.id, list(confirmed.lines))
+
+
+def test_create_settlement_locks_contract_before_snapshot_reads(contracts_repository_backend):
+    service, repo, _, site_id, maker_id, _, contract, _, _, obligation = build_contracts(
+        contracts_repository_backend,
+    )
+    slot = datetime(2026, 6, 10, 8, tzinfo=UTC)
+    assert repo.put_occurrence(
+        site_id,
+        Occurrence(uuid4(), site_id, obligation.id, slot, slot + timedelta(minutes=30), Decimal("1.0000"),
+                   OccurrenceState.PLANNED),
+    )
+    events = []
+
+    for method, event in (
+        ("lock_settlement_contract", "lock"),
+        ("list_settlements", "settlements"),
+        ("list_occurrences", "occurrences"),
+        ("list_obligations", "obligations"),
+        ("put_settlement_lines", "lines"),
+    ):
+        original = getattr(repo, method)
+
+        def record(*args, _original=original, _event=event, **kwargs):
+            events.append(_event)
+            return _original(*args, **kwargs)
+
+        setattr(repo, method, record)
+
+    class RecordingResults:
+        def results_for_occurrences(self, *, site_id, occurrence_ids):
+            events.append("order_results")
+            return ()
+
+    service.order_result_provider = RecordingResults()
+    service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=slot.date(), period_end=slot.date(), maker_id=maker_id,
+    )
+    assert events == ["lock", "settlements", "occurrences", "order_results", "obligations", "lines"]
 
 
 def test_failed_second_settlement_line_insert_rolls_back_the_whole_replacement(contracts_repository_backend):

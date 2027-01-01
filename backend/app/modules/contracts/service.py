@@ -373,66 +373,63 @@ class ContractsService:
             raise ContractsDependencyUnavailable("site timezone is invalid or unavailable") from exc
         period_from = datetime.combine(period_start, datetime.min.time(), zone).astimezone(timezone.utc)
         period_to = datetime.combine(period_end + timedelta(days=1), datetime.min.time(), zone).astimezone(timezone.utc)
-        existing = [row for row in self.repository.list_settlements(site_id, contract.id)
-                    if row.state is not SettlementState.SUPERSEDED
-                    and row.period_start <= period_end and period_start <= row.period_end]
-        if existing:
-            raise ContractsRuleError("kỳ đối soát giao với kỳ đã có; dùng mở lại để tạo phiên bản mới")
-        occurrences = [row for row in self.repository.list_occurrences(site_id, contract.id)
-                       if period_from <= row.slot_at < period_to]
-        occurrence_ids = [row.id for row in occurrences]
-        try:
-            results = self.order_result_provider.results_for_occurrences(
-                site_id=site_id, occurrence_ids=occurrence_ids,
-            ) if occurrence_ids else ()
-        except Exception as exc:
-            raise ContractsDependencyUnavailable("order result provider failed") from exc
-        by_occurrence: dict[UUID, list[OccurrenceOrderResult]] = {}
-        valid_ids = set(occurrence_ids)
-        for result in results:
-            if not result.accepted_qty.is_finite():
-                raise ContractsRuleError("kết quả phiếu có khối lượng không hữu hạn")
-            if result.occurrence_id in valid_ids:
-                by_occurrence.setdefault(result.occurrence_id, []).append(result)
-
-        settlement = Settlement(
-            uuid4(), site_id, contract.id, period_start, period_end, 1,
-            SettlementState.DRAFT, maker_id,
-        )
-        lines: list[SettlementLine] = []
-        obligation_by_id = {row.id: row for row in self.repository.list_obligations(site_id)}
-        for occurrence in occurrences:
-            obligation = obligation_by_id.get(occurrence.obligation_id)
-            if obligation is None:
-                raise ContractsRuleError("lần đến hạn không còn nghĩa vụ tham chiếu")
-            successful = [item for item in by_occurrence.get(occurrence.id, ())
-                          if item.accepted and not item.cancelled]
-            if any(item.accepted_qty < 0 for item in successful):
-                raise ContractsRuleError("kết quả phiếu có khối lượng âm")
-            accepted = min(occurrence.qty, max((item.accepted_qty for item in successful), default=Decimal("0")))
-            selected = max(successful, key=lambda item: item.accepted_qty, default=None)
-            basis: dict[str, object] = {
-                "obligation_id": str(obligation.id),
-                "order_ids": sorted({str(item.order_id) for item in by_occurrence.get(occurrence.id, ())}),
-                "inspection_ids": sorted({str(item.inspection_id) for item in by_occurrence.get(occurrence.id, ())
-                                           if item.inspection_id is not None}),
-                "accepted_order_id": str(selected.order_id) if selected is not None else None,
-                "accepted_inspection_id": str(selected.inspection_id) if selected and selected.inspection_id else None,
-            }
-            lines.append(SettlementLine(
-                uuid4(), settlement.id, occurrence.id, occurrence.qty, accepted, obligation.unit, basis,
-                "không có kết quả phiếu đủ điều kiện" if accepted == 0 else None,
-            ))
         with self.repository.atomic():
             self.repository.lock_settlement_contract(site_id, contract.id)
-            if any(row.state is not SettlementState.SUPERSEDED
-                   and row.period_start <= period_end and period_start <= row.period_end
-                   for row in self.repository.list_settlements(site_id, contract.id)):
-                raise ContractsRuleError("kỳ đối soát giao với kỳ đã được tạo đồng thời; hãy tải lại dữ liệu")
+            existing = [row for row in self.repository.list_settlements(site_id, contract.id)
+                        if row.state is not SettlementState.SUPERSEDED
+                        and row.period_start <= period_end and period_start <= row.period_end]
+            if existing:
+                raise ContractsRuleError("kỳ đối soát giao với kỳ đã có; dùng mở lại để tạo phiên bản mới")
+            occurrences = [row for row in self.repository.list_occurrences(site_id, contract.id)
+                           if period_from <= row.slot_at < period_to]
+            occurrence_ids = [row.id for row in occurrences]
+            try:
+                results = self.order_result_provider.results_for_occurrences(
+                    site_id=site_id, occurrence_ids=occurrence_ids,
+                ) if occurrence_ids else ()
+            except Exception as exc:
+                raise ContractsDependencyUnavailable("order result provider failed") from exc
+            by_occurrence: dict[UUID, list[OccurrenceOrderResult]] = {}
+            valid_ids = set(occurrence_ids)
+            for result in results:
+                if not result.accepted_qty.is_finite():
+                    raise ContractsRuleError("kết quả phiếu có khối lượng không hữu hạn")
+                if result.occurrence_id in valid_ids:
+                    by_occurrence.setdefault(result.occurrence_id, []).append(result)
+
+            settlement = Settlement(
+                uuid4(), site_id, contract.id, period_start, period_end, 1,
+                SettlementState.DRAFT, maker_id,
+            )
+            lines: list[SettlementLine] = []
+            obligation_by_id = {row.id: row for row in self.repository.list_obligations(site_id)}
+            for occurrence in occurrences:
+                obligation = obligation_by_id.get(occurrence.obligation_id)
+                if obligation is None:
+                    raise ContractsRuleError("lần đến hạn không còn nghĩa vụ tham chiếu")
+                successful = [item for item in by_occurrence.get(occurrence.id, ())
+                              if item.accepted and not item.cancelled]
+                if any(item.accepted_qty < 0 for item in successful):
+                    raise ContractsRuleError("kết quả phiếu có khối lượng âm")
+                accepted = min(occurrence.qty, max((item.accepted_qty for item in successful), default=Decimal("0")))
+                selected = max(successful, key=lambda item: item.accepted_qty, default=None)
+                basis: dict[str, object] = {
+                    "obligation_id": str(obligation.id),
+                    "order_ids": sorted({str(item.order_id) for item in by_occurrence.get(occurrence.id, ())}),
+                    "inspection_ids": sorted({str(item.inspection_id) for item in by_occurrence.get(occurrence.id, ())
+                                               if item.inspection_id is not None}),
+                    "accepted_order_id": str(selected.order_id) if selected is not None else None,
+                    "accepted_inspection_id": str(selected.inspection_id)
+                    if selected and selected.inspection_id else None,
+                }
+                lines.append(SettlementLine(
+                    uuid4(), settlement.id, occurrence.id, occurrence.qty, accepted, obligation.unit, basis,
+                    "không có kết quả phiếu đủ điều kiện" if accepted == 0 else None,
+                ))
             if not self.repository.put_settlement(site_id, settlement):
                 raise ContractsRuleError("kỳ đối soát đã được tạo đồng thời; hãy tải lại dữ liệu")
             self.repository.put_settlement_lines(site_id, settlement.id, lines)
-        return SettlementView(settlement, tuple(lines))
+            return SettlementView(settlement, tuple(lines))
 
     def get_settlement_view(
         self, *, site_id: UUID, settlement_id: UUID, for_update: bool = False,

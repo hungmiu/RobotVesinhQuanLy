@@ -12,9 +12,10 @@ from zoneinfo import ZoneInfo
 from app.modules.cleaning.domain import Cadence, expand_cadence
 
 from .domain import (
-    Contract, ContractsDependencyUnavailable, ContractsNotFoundError, ContractsRuleError,
-    Customer, Obligation, ObligationState, Occurrence, OccurrenceState, SchedulePreview,
-    Term, TermState, ZoneVersionRef, validate_contract_dates, validate_obligation,
+    Confirmation, Contract, ContractsDependencyUnavailable, ContractsNotFoundError,
+    ContractsRuleError, Customer, Obligation, ObligationState, Occurrence, OccurrenceState,
+    OccurrenceOrderResult, SchedulePreview, Settlement, SettlementLine, SettlementState,
+    SettlementView, Term, TermState, ZoneVersionRef, validate_contract_dates, validate_obligation,
     validate_term_approval, validate_term_window,
 )
 from .repository import ContractsRepository
@@ -33,7 +34,9 @@ class SlotPublisher(Protocol):
 class OrderResultProvider(Protocol):
     """Returns order/inspection results keyed by occurrence, never raw robot runs."""
 
-    def results_for_occurrences(self, *, site_id: UUID, occurrence_ids: Sequence[UUID]): ...
+    def results_for_occurrences(
+        self, *, site_id: UUID, occurrence_ids: Sequence[UUID],
+    ) -> Sequence[OccurrenceOrderResult]: ...
 
 
 class ContractsService:
@@ -125,6 +128,12 @@ class ContractsService:
     def list_terms(self, contract_id: UUID) -> list[Term]:
         self.get_contract(contract_id)
         return self.repository.list_terms(contract_id)
+
+    def get_term(self, term_id: UUID) -> Term:
+        term = self.repository.get_term(term_id)
+        if term is None:
+            raise ContractsNotFoundError("không tìm thấy phụ lục")
+        return term
 
     def term_at(self, contract_id: UUID, at: datetime) -> Term | None:
         from .domain import term_at
@@ -300,3 +309,176 @@ class ContractsService:
         if site_id not in contract.site_ids:
             raise ContractsNotFoundError("không tìm thấy hợp đồng tại cơ sở")
         return contract
+
+    def create_settlement(
+        self, *, site_id: UUID, contract_id: UUID, period_start: date, period_end: date,
+        maker_id: UUID,
+    ) -> SettlementView:
+        if period_end <= period_start:
+            raise ContractsRuleError("kỳ đối soát phải có ngày kết thúc sau ngày bắt đầu")
+        contract = self._contract_at_site(contract_id, site_id)
+        if self.site_timezone is None:
+            raise ContractsDependencyUnavailable("site timezone provider is not configured")
+        if self.order_result_provider is None:
+            raise ContractsDependencyUnavailable("order result provider is not configured")
+        try:
+            zone = ZoneInfo(self.site_timezone(site_id))
+        except Exception as exc:
+            raise ContractsDependencyUnavailable("site timezone is invalid or unavailable") from exc
+        period_from = datetime.combine(period_start, datetime.min.time(), zone).astimezone(timezone.utc)
+        period_to = datetime.combine(period_end, datetime.min.time(), zone).astimezone(timezone.utc)
+        existing = [row for row in self.repository.list_settlements(site_id, contract.id)
+                    if row.period_start == period_start and row.period_end == period_end]
+        if existing:
+            raise ContractsRuleError("kỳ đối soát đã có; dùng mở lại để tạo phiên bản mới")
+        occurrences = [row for row in self.repository.list_occurrences(site_id, contract.id)
+                       if period_from <= row.slot_at < period_to]
+        occurrence_ids = [row.id for row in occurrences]
+        try:
+            results = self.order_result_provider.results_for_occurrences(
+                site_id=site_id, occurrence_ids=occurrence_ids,
+            ) if occurrence_ids else ()
+        except Exception as exc:
+            raise ContractsDependencyUnavailable("order result provider failed") from exc
+        by_occurrence: dict[UUID, list[OccurrenceOrderResult]] = {}
+        valid_ids = set(occurrence_ids)
+        for result in results:
+            if result.occurrence_id in valid_ids:
+                by_occurrence.setdefault(result.occurrence_id, []).append(result)
+
+        settlement = Settlement(
+            uuid4(), site_id, contract.id, period_start, period_end, 1,
+            SettlementState.DRAFT, maker_id,
+        )
+        lines: list[SettlementLine] = []
+        obligation_by_id = {row.id: row for row in self.repository.list_obligations(site_id)}
+        for occurrence in occurrences:
+            obligation = obligation_by_id.get(occurrence.obligation_id)
+            if obligation is None:
+                raise ContractsRuleError("lần đến hạn không còn nghĩa vụ tham chiếu")
+            successful = [item for item in by_occurrence.get(occurrence.id, ())
+                          if item.accepted and not item.cancelled]
+            if any(item.accepted_qty < 0 for item in successful):
+                raise ContractsRuleError("kết quả phiếu có khối lượng âm")
+            accepted = min(occurrence.qty, max((item.accepted_qty for item in successful), default=Decimal("0")))
+            selected = max(successful, key=lambda item: item.accepted_qty, default=None)
+            basis: dict[str, object] = {
+                "obligation_id": str(obligation.id),
+                "order_ids": sorted({str(item.order_id) for item in by_occurrence.get(occurrence.id, ())}),
+                "inspection_ids": sorted({str(item.inspection_id) for item in by_occurrence.get(occurrence.id, ())
+                                           if item.inspection_id is not None}),
+                "accepted_order_id": str(selected.order_id) if selected is not None else None,
+                "accepted_inspection_id": str(selected.inspection_id) if selected and selected.inspection_id else None,
+            }
+            lines.append(SettlementLine(
+                uuid4(), settlement.id, occurrence.id, occurrence.qty, accepted, obligation.unit, basis,
+            ))
+        self.repository.put_settlement(settlement)
+        self.repository.put_settlement_lines(settlement.id, lines)
+        return SettlementView(settlement, tuple(lines))
+
+    def get_settlement_view(self, *, site_id: UUID, settlement_id: UUID) -> SettlementView:
+        settlement = self.repository.get_settlement(site_id, settlement_id)
+        if settlement is None:
+            raise ContractsNotFoundError("không tìm thấy kỳ đối soát tại cơ sở")
+        return SettlementView(
+            settlement,
+            tuple(self.repository.get_settlement_lines(settlement.id)),
+            tuple(self.repository.list_confirmations(settlement.id)),
+        )
+
+    def list_settlement_views(self, *, site_id: UUID, contract_id: UUID | None = None) -> list[SettlementView]:
+        return [self.get_settlement_view(site_id=site_id, settlement_id=row.id)
+                for row in self.repository.list_settlements(site_id, contract_id)]
+
+    def update_settlement_lines(
+        self, *, site_id: UUID, settlement_id: UUID,
+        updates: Sequence[tuple[UUID, Decimal, str | None]],
+    ) -> SettlementView:
+        view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
+        settlement = view.settlement
+        if settlement.state is not SettlementState.DRAFT:
+            raise ContractsRuleError("bản đối soát đã khóa, không thể sửa trực tiếp")
+        if len({row[0] for row in updates}) != len(updates):
+            raise ContractsRuleError("mỗi occurrence chỉ được cập nhật một lần")
+        by_occurrence = {line.occurrence_id: line for line in view.lines}
+        revised: list[SettlementLine] = []
+        for occurrence_id, accepted_qty, reason in updates:
+            line = by_occurrence.get(occurrence_id)
+            if line is None:
+                raise ContractsRuleError("dòng cập nhật không thuộc kỳ đối soát")
+            if accepted_qty < 0 or accepted_qty > line.due_qty:
+                raise ContractsRuleError("khối lượng được chấp nhận phải trong 0..đến hạn")
+            revised.append(replace(line, accepted_qty=accepted_qty, reason=reason))
+        revised_by_id = {line.occurrence_id: line for line in revised}
+        lines = [revised_by_id.get(line.occurrence_id, line) for line in view.lines]
+        self.repository.put_settlement_lines(settlement.id, lines)
+        return SettlementView(settlement, tuple(lines), view.confirmations)
+
+    def submit_settlement(self, *, site_id: UUID, settlement_id: UUID) -> SettlementView:
+        view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
+        if view.settlement.state is not SettlementState.DRAFT:
+            raise ContractsRuleError("chỉ bản nháp mới được trình xác nhận")
+        if any(line.accepted_qty > line.due_qty for line in view.lines):
+            raise ContractsRuleError("khối lượng được chấp nhận vượt mức đến hạn")
+        submitted = replace(view.settlement, state=SettlementState.SUBMITTED)
+        self.repository.put_settlement(submitted)
+        return SettlementView(submitted, view.lines, view.confirmations)
+
+    def confirm_settlement(
+        self, *, site_id: UUID, settlement_id: UUID, side: str, actor_id: UUID,
+        decision: str, now: datetime, reason: str | None = None,
+    ) -> SettlementView:
+        if side not in {"customer", "provider"} or decision not in {"confirm", "return"}:
+            raise ContractsRuleError("bên xác nhận hoặc quyết định không hợp lệ")
+        if decision == "return" and not (reason and reason.strip()):
+            raise ContractsRuleError("trả lại đối soát phải có lý do")
+        view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
+        settlement = view.settlement
+        if settlement.state is not SettlementState.SUBMITTED:
+            raise ContractsRuleError("chỉ kỳ đã trình mới được xác nhận")
+        if settlement.maker_id == actor_id:
+            raise ContractsRuleError("người trình không được tự xác nhận")
+        if self.repository.get_confirmation(settlement.id, side) is not None:
+            raise ContractsRuleError("bên này đã phản hồi phiên bản đối soát")
+        confirmation = Confirmation(
+            uuid4(), settlement.id, side, actor_id, settlement.revision, decision, now,
+            reason.strip() if reason else None,
+        )
+        self.repository.put_confirmation(confirmation)
+        confirmations = tuple(self.repository.list_confirmations(settlement.id))
+        if decision == "return":
+            settlement = replace(settlement, state=SettlementState.RETURNED)
+        elif len(confirmations) == 2 and all(
+            row.decision == "confirm" and row.revision == settlement.revision for row in confirmations
+        ):
+            settlement = replace(settlement, state=SettlementState.CONFIRMED)
+        self.repository.put_settlement(settlement)
+        return SettlementView(settlement, view.lines, confirmations)
+
+    def reopen_settlement(
+        self, *, site_id: UUID, settlement_id: UUID, reviewer_id: UUID, reason: str,
+    ) -> SettlementView:
+        if not reason.strip():
+            raise ContractsRuleError("mở lại kỳ phải có lý do")
+        previous_view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
+        previous = previous_view.settlement
+        if previous.state not in {SettlementState.SUBMITTED, SettlementState.RETURNED, SettlementState.CONFIRMED}:
+            raise ContractsRuleError("chỉ kỳ đã trình hoặc đã chốt mới được mở lại")
+        siblings = self.repository.list_settlements(site_id, previous.contract_id)
+        if any(row.previous_id == previous.id for row in siblings):
+            raise ContractsRuleError("kỳ này đã có phiên bản thay thế")
+        new_revision = max(
+            (row.revision for row in siblings if row.period_start == previous.period_start
+             and row.period_end == previous.period_end), default=previous.revision,
+        ) + 1
+        superseded = replace(previous, state=SettlementState.SUPERSEDED)
+        reopened = Settlement(
+            uuid4(), previous.site_id, previous.contract_id, previous.period_start, previous.period_end,
+            new_revision, SettlementState.DRAFT, previous.maker_id, previous.id, reviewer_id, reason.strip(),
+        )
+        copied = [replace(line, id=uuid4(), settlement_id=reopened.id) for line in previous_view.lines]
+        self.repository.put_settlement(superseded)
+        self.repository.put_settlement(reopened)
+        self.repository.put_settlement_lines(reopened.id, copied)
+        return SettlementView(reopened, tuple(copied))

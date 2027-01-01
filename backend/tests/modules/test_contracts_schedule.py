@@ -6,11 +6,31 @@ import pytest
 
 from app.modules.cleaning.domain import Cadence
 from app.modules.contracts.domain import ContractsDependencyUnavailable, ContractsRuleError
+from app.modules.contracts.repository import InMemoryContractsRepository
 from app.modules.contracts.service import ContractsService
-from test_contracts_service import setup_service
+from app.modules.contracts.domain import ZoneVersionRef
 
 
 UTC = timezone.utc
+
+
+def setup_service():
+    repo = InMemoryContractsRepository()
+    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=repo)
+    org_id, site_id, user_id = uuid4(), uuid4(), uuid4()
+    customer = service.create_customer(org_id=org_id, code="ACME", name="Acme")
+    contract = service.create_contract(
+        customer_id=customer.id, code="C-01", start=date(2026, 1, 1), end=date(2026, 12, 31),
+        site_ids=frozenset({site_id}),
+    )
+    repo.put_zone_version(ZoneVersionRef(
+        uuid4(), site_id, datetime(2026, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC),
+    ))
+    term = service.add_term(
+        contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=user_id,
+    )
+    return repo, service, org_id, site_id, user_id, customer, contract, term
 
 
 class RecordingPublisher:

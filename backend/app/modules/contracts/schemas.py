@@ -31,6 +31,12 @@ class ContractCreate(ApiModel):
     end: date
     site_ids: frozenset[UUID] = Field(min_length=1)
 
+    @model_validator(mode="after")
+    def validate_dates(self):
+        if self.end < self.start:
+            raise ValueError("ngày kết thúc phải bằng hoặc sau ngày bắt đầu")
+        return self
+
 
 class ContractRead(ContractCreate):
     id: UUID
@@ -41,6 +47,16 @@ class TermCreate(ApiModel):
     file_id: UUID
     valid_from: datetime
     valid_to: datetime | None = None
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.valid_from.tzinfo is None or self.valid_from.utcoffset() is None:
+            raise ValueError("valid_from phải có múi giờ")
+        if self.valid_to is not None and (
+            self.valid_to.tzinfo is None or self.valid_to.utcoffset() is None or self.valid_to <= self.valid_from
+        ):
+            raise ValueError("valid_to phải có múi giờ và sau valid_from")
+        return self
 
 
 class TermRead(TermCreate):
@@ -125,6 +141,12 @@ class SettlementCreate(ApiModel):
     period_start: date
     period_end: date
 
+    @model_validator(mode="after")
+    def validate_period(self):
+        if self.period_end <= self.period_start:
+            raise ValueError("period_end phải sau period_start")
+        return self
+
 
 class SettlementLineUpdate(ApiModel):
     occurrence_id: UUID
@@ -152,6 +174,12 @@ class ConfirmationCreate(ApiModel):
     decision: Literal["confirm", "return"]
     reason: str | None = Field(default=None, max_length=1000)
 
+    @model_validator(mode="after")
+    def require_return_reason(self):
+        if self.decision == "return" and not (self.reason and self.reason.strip()):
+            raise ValueError("trả lại đối soát phải có lý do")
+        return self
+
 
 class ConfirmationRead(ApiModel):
     id: UUID
@@ -174,6 +202,8 @@ class SettlementRead(ApiModel):
     state: str
     maker_id: UUID
     previous_id: UUID | None = None
+    reopened_by_id: UUID | None = None
+    reopen_reason: str | None = None
     lines: tuple[SettlementLineRead, ...] = ()
     confirmations: tuple[ConfirmationRead, ...] = ()
 

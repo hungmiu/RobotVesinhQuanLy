@@ -1,0 +1,220 @@
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+
+from app.modules.cleaning.domain import Cadence
+from app.modules.contracts.domain import (
+    ContractsDependencyUnavailable, ContractsNotFoundError, ContractsRuleError,
+    OccurrenceOrderResult, SettlementState,
+)
+from app.modules.contracts.schemas import ConfirmationCreate, SettlementCreate
+from app.modules.contracts.repository import InMemoryContractsRepository
+from app.modules.contracts.service import ContractsService
+from app.modules.contracts.domain import ZoneVersionRef
+
+
+UTC = timezone.utc
+
+
+def setup_service():
+    repo = InMemoryContractsRepository()
+    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=repo)
+    org_id, site_id, user_id = uuid4(), uuid4(), uuid4()
+    customer = service.create_customer(org_id=org_id, code="ACME", name="Acme")
+    contract = service.create_contract(
+        customer_id=customer.id, code="C-01", start=date(2026, 1, 1), end=date(2026, 12, 31),
+        site_ids=frozenset({site_id}),
+    )
+    repo.put_zone_version(ZoneVersionRef(
+        uuid4(), site_id, datetime(2026, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC),
+    ))
+    term = service.add_term(
+        contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=user_id,
+    )
+    return repo, service, org_id, site_id, user_id, customer, contract, term
+
+
+class FixedResults:
+    def __init__(self, rows=()):
+        self.rows = tuple(rows)
+        self.calls = []
+
+    def results_for_occurrences(self, *, site_id, occurrence_ids):
+        self.calls.append((site_id, tuple(occurrence_ids)))
+        return self.rows
+
+
+class Publisher:
+    def publish(self, *, site_id, occurrences):
+        return None
+
+
+def populated(*, results=()):
+    repo, service, org_id, site_id, maker_id, customer, contract, term = setup_service()
+    service.slot_publisher = Publisher()
+    service.order_result_provider = FixedResults(results)
+    service.approve_term(contract_id=contract.id, term_id=term.id, approver_id=maker_id)
+    obligation = service.create_obligation(
+        site_id=site_id, term_id=term.id, zone_version_id=next(iter(repo.zone_versions)),
+        service_id=uuid4(), code="CLEAN", unit="m2", qty=Decimal("80"),
+        cadence=Cadence("daily", (time(8),), timedelta(minutes=30)),
+        criteria={"threshold": "pass"}, maker_id=maker_id,
+    )
+    obligation = service.approve_obligation(site_id=site_id, obligation_id=obligation.id, reviewer_id=uuid4())
+    service.create_occurrences(
+        site_id=site_id, contract_id=contract.id, first_day=date(2026, 1, 1),
+        last_day=date(2026, 1, 1), now=datetime(2025, 12, 1, tzinfo=UTC),
+    )
+    occurrence = repo.list_occurrences(site_id, contract.id)[0]
+    return repo, service, site_id, maker_id, customer, contract, obligation, occurrence
+
+
+def test_settlement_counts_one_accepted_result_per_occurrence_and_caps_at_due():
+    result_rows = []
+    repo, service, site_id, maker_id, customer, contract, obligation, occurrence = populated()
+    order_a, order_b, inspection_a, inspection_b = uuid4(), uuid4(), uuid4(), uuid4()
+    service.order_result_provider = FixedResults([
+        OccurrenceOrderResult(occurrence.id, order_a, inspection_a, Decimal("60")),
+        OccurrenceOrderResult(occurrence.id, order_b, inspection_b, Decimal("25")),
+        OccurrenceOrderResult(occurrence.id, uuid4(), None, Decimal("100")),
+    ])
+    view = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    assert len(view.lines) == 1
+    line = view.lines[0]
+    assert line.due_qty == Decimal("80") and line.accepted_qty == Decimal("80")
+    assert line.unit == obligation.unit
+    assert set(line.basis["order_ids"]) == {str(order_a), str(order_b), line.basis["accepted_order_id"]}
+    assert len(line.basis["inspection_ids"]) == 2
+    assert line.basis["obligation_id"] == str(obligation.id)
+
+
+def test_cancelled_order_does_not_reduce_due_quantity_and_units_stay_separate():
+    repo, service, site_id, maker_id, _, contract, obligation, occurrence = populated()
+    service.order_result_provider = FixedResults([
+        OccurrenceOrderResult(occurrence.id, uuid4(), uuid4(), Decimal("70"), accepted=True, cancelled=True),
+    ])
+    other_obligation = service.create_obligation(
+        site_id=site_id, term_id=obligation.term_id, zone_version_id=obligation.zone_version_id,
+        service_id=uuid4(), code="RUNS", unit="luot", qty=Decimal("2"),
+        cadence=Cadence("daily", (time(9),), timedelta(minutes=15)), criteria={}, maker_id=maker_id,
+    )
+    service.approve_obligation(site_id=site_id, obligation_id=other_obligation.id, reviewer_id=uuid4())
+    service.create_occurrences(
+        site_id=site_id, contract_id=contract.id, first_day=date(2026, 1, 1), last_day=date(2026, 1, 1),
+        now=datetime(2025, 12, 1, tzinfo=UTC),
+    )
+    first = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    amounts = {line.unit: (line.due_qty, line.accepted_qty) for line in first.lines}
+    assert amounts == {"m2": (Decimal("80"), Decimal("0")), "luot": (Decimal("2"), Decimal("0"))}
+
+
+def test_settlement_requires_order_result_provider_and_site_contract_scope():
+    _, service, site_id, maker_id, _, contract, _, _ = populated()
+    service.order_result_provider = None
+    with pytest.raises(ContractsDependencyUnavailable, match="order result provider"):
+        service.create_settlement(
+            site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+            period_end=date(2026, 1, 2), maker_id=maker_id,
+        )
+    with pytest.raises(ContractsNotFoundError, match="cơ sở"):
+        service.create_settlement(
+            site_id=uuid4(), contract_id=contract.id, period_start=date(2026, 1, 1),
+            period_end=date(2026, 1, 2), maker_id=maker_id,
+        )
+    with pytest.raises(ValidationError):
+        SettlementCreate(contract_id=contract.id, period_start="2026-01-02", period_end="2026-01-01")
+
+
+def test_locked_settlement_rejects_edit_and_maker_cannot_confirm():
+    _, service, site_id, maker_id, _, contract, _, occurrence = populated()
+    view = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    line = view.lines[0]
+    with pytest.raises(ContractsRuleError, match="0..đến hạn"):
+        service.update_settlement_lines(
+            site_id=site_id, settlement_id=view.settlement.id,
+            updates=[(occurrence.id, Decimal("81"), None)],
+        )
+    submitted = service.submit_settlement(site_id=site_id, settlement_id=view.settlement.id)
+    with pytest.raises(ContractsRuleError, match="đã khóa"):
+        service.update_settlement_lines(
+            site_id=site_id, settlement_id=view.settlement.id,
+            updates=[(line.occurrence_id, Decimal("50"), "corrected")],
+        )
+    with pytest.raises(ContractsRuleError, match="người trình"):
+        service.confirm_settlement(
+            site_id=site_id, settlement_id=submitted.settlement.id, side="customer", actor_id=maker_id,
+            decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
+        )
+
+
+def test_two_parties_confirm_same_revision_and_return_requires_reason():
+    _, service, site_id, maker_id, _, contract, _, _ = populated()
+    view = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    service.submit_settlement(site_id=site_id, settlement_id=view.settlement.id)
+    with pytest.raises(ContractsRuleError, match="phải có lý do"):
+        service.confirm_settlement(
+            site_id=site_id, settlement_id=view.settlement.id, side="customer", actor_id=uuid4(),
+            decision="return", now=datetime(2026, 1, 3, tzinfo=UTC),
+        )
+    with pytest.raises(ValidationError):
+        ConfirmationCreate(side="customer", decision="return")
+    first = service.confirm_settlement(
+        site_id=site_id, settlement_id=view.settlement.id, side="customer", actor_id=uuid4(),
+        decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
+    )
+    assert first.settlement.state is SettlementState.SUBMITTED
+    final = service.confirm_settlement(
+        site_id=site_id, settlement_id=view.settlement.id, side="provider", actor_id=uuid4(),
+        decision="confirm", now=datetime(2026, 1, 4, tzinfo=UTC),
+    )
+    assert final.settlement.state is SettlementState.CONFIRMED
+    assert {row.revision for row in final.confirmations} == {1}
+
+
+def test_reopen_creates_new_revision_and_keeps_previous_signed_version_immutable():
+    repo, service, site_id, maker_id, _, contract, _, occurrence = populated()
+    original = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    service.submit_settlement(site_id=site_id, settlement_id=original.settlement.id)
+    service.confirm_settlement(
+        site_id=site_id, settlement_id=original.settlement.id, side="customer", actor_id=uuid4(),
+        decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
+    )
+    service.confirm_settlement(
+        site_id=site_id, settlement_id=original.settlement.id, side="provider", actor_id=uuid4(),
+        decision="confirm", now=datetime(2026, 1, 4, tzinfo=UTC),
+    )
+    old_line = original.lines[0]
+    reopened = service.reopen_settlement(
+        site_id=site_id, settlement_id=original.settlement.id, reviewer_id=uuid4(), reason="Đối chiếu lại",
+    )
+    assert reopened.settlement.revision == 2 and reopened.settlement.previous_id == original.settlement.id
+    assert reopened.settlement.state is SettlementState.DRAFT
+    assert service.get_settlement_view(site_id=site_id, settlement_id=original.settlement.id).settlement.state is SettlementState.SUPERSEDED
+    assert len(service.get_settlement_view(site_id=site_id, settlement_id=original.settlement.id).confirmations) == 2
+    changed = service.update_settlement_lines(
+        site_id=site_id, settlement_id=reopened.settlement.id,
+        updates=[(occurrence.id, Decimal("70"), "reviewed")],
+    )
+    assert changed.lines[0].accepted_qty == Decimal("70")
+    assert service.get_settlement_view(site_id=site_id, settlement_id=original.settlement.id).lines[0] == old_line
+    assert changed.settlement.reopen_reason == "Đối chiếu lại"
+

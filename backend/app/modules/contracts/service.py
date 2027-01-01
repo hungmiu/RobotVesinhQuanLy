@@ -318,9 +318,11 @@ class ContractsService:
         self, *, site_id: UUID, contract_id: UUID, period_start: date, period_end: date,
         maker_id: UUID,
     ) -> SettlementView:
-        if period_end <= period_start:
-            raise ContractsRuleError("kỳ đối soát phải có ngày kết thúc sau ngày bắt đầu")
+        if period_end < period_start:
+            raise ContractsRuleError("kỳ đối soát phải có ngày kết thúc bằng hoặc sau ngày bắt đầu")
         contract = self._contract_at_site(contract_id, site_id)
+        if period_start < contract.start or period_end > contract.end:
+            raise ContractsRuleError("kỳ đối soát phải nằm trong thời hạn hợp đồng")
         if self.site_timezone is None:
             raise ContractsDependencyUnavailable("site timezone provider is not configured")
         if self.order_result_provider is None:
@@ -330,11 +332,12 @@ class ContractsService:
         except Exception as exc:
             raise ContractsDependencyUnavailable("site timezone is invalid or unavailable") from exc
         period_from = datetime.combine(period_start, datetime.min.time(), zone).astimezone(timezone.utc)
-        period_to = datetime.combine(period_end, datetime.min.time(), zone).astimezone(timezone.utc)
+        period_to = datetime.combine(period_end + timedelta(days=1), datetime.min.time(), zone).astimezone(timezone.utc)
         existing = [row for row in self.repository.list_settlements(site_id, contract.id)
-                    if row.period_start == period_start and row.period_end == period_end]
+                    if row.state is not SettlementState.SUPERSEDED
+                    and row.period_start <= period_end and period_start <= row.period_end]
         if existing:
-            raise ContractsRuleError("kỳ đối soát đã có; dùng mở lại để tạo phiên bản mới")
+            raise ContractsRuleError("kỳ đối soát giao với kỳ đã có; dùng mở lại để tạo phiên bản mới")
         occurrences = [row for row in self.repository.list_occurrences(site_id, contract.id)
                        if period_from <= row.slot_at < period_to]
         occurrence_ids = [row.id for row in occurrences]
@@ -378,9 +381,10 @@ class ContractsService:
                 uuid4(), settlement.id, occurrence.id, occurrence.qty, accepted, obligation.unit, basis,
             ))
         with self.repository.atomic():
-            if any(row.period_start == period_start and row.period_end == period_end
+            if any(row.state is not SettlementState.SUPERSEDED
+                   and row.period_start <= period_end and period_start <= row.period_end
                    for row in self.repository.list_settlements(site_id, contract.id)):
-                raise ContractsRuleError("kỳ đối soát đã được tạo đồng thời; hãy tải lại dữ liệu")
+                raise ContractsRuleError("kỳ đối soát giao với kỳ đã được tạo đồng thời; hãy tải lại dữ liệu")
             if not self.repository.put_settlement(settlement):
                 raise ContractsRuleError("kỳ đối soát đã được tạo đồng thời; hãy tải lại dữ liệu")
             self.repository.put_settlement_lines(settlement.id, lines)
@@ -432,6 +436,8 @@ class ContractsService:
             view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
             if view.settlement.state is not SettlementState.DRAFT:
                 raise ContractsRuleError("chỉ bản nháp mới được trình xác nhận")
+            if not view.lines:
+                raise ContractsRuleError("không thể trình kỳ đối soát không có dòng nghĩa vụ")
             if any(line.accepted_qty > line.due_qty for line in view.lines):
                 raise ContractsRuleError("khối lượng được chấp nhận vượt mức đến hạn")
             submitted = replace(

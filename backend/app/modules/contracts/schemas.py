@@ -143,8 +143,8 @@ class SettlementCreate(ApiModel):
 
     @model_validator(mode="after")
     def validate_period(self):
-        if self.period_end <= self.period_start:
-            raise ValueError("period_end phải sau period_start")
+        if self.period_end < self.period_start:
+            raise ValueError("period_end phải bằng hoặc sau period_start")
         return self
 
 

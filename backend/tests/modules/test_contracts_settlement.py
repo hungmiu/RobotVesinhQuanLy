@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from threading import Barrier, Thread
@@ -320,4 +321,70 @@ def test_concurrent_creation_of_same_settlement_period_has_one_winner():
     assert sum(not isinstance(row, ContractsRuleError) for row in outcomes) == 1
     assert sum(isinstance(row, ContractsRuleError) for row in outcomes) == 1
     assert len(repo.list_settlements(site_id, contract.id)) == 1
+
+
+def test_overlapping_settlement_periods_conflict_but_adjacent_and_superseded_do_not():
+    repo, service, site_id, maker_id, _, contract, _, _ = populated()
+    service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 3, 1),
+        period_end=date(2026, 3, 4), maker_id=maker_id,
+    )
+    with pytest.raises(ContractsRuleError, match="giao"):
+        service.create_settlement(
+            site_id=site_id, contract_id=contract.id, period_start=date(2026, 3, 2),
+            period_end=date(2026, 3, 5), maker_id=maker_id,
+        )
+    adjacent = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 3, 5),
+        period_end=date(2026, 3, 6), maker_id=maker_id,
+    )
+    old = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 3, 10),
+        period_end=date(2026, 3, 12), maker_id=maker_id,
+    )
+    assert repo.put_settlement(
+        replace(old.settlement, state=SettlementState.SUPERSEDED),
+        expected_state=SettlementState.DRAFT, expected_revision=old.settlement.revision,
+    )
+    replacement = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 3, 11),
+        period_end=date(2026, 3, 13), maker_id=maker_id,
+    )
+    assert adjacent.settlement.period_start == date(2026, 3, 5)
+    assert replacement.settlement.period_start == date(2026, 3, 11)
+
+
+def test_settlement_period_includes_last_day_stays_in_contract_and_cannot_submit_empty():
+    repo, service, site_id, maker_id, _, contract, _, _ = populated()
+    service.create_occurrences(
+        site_id=site_id, contract_id=contract.id, first_day=date(2026, 1, 2),
+        last_day=date(2026, 1, 2), now=datetime(2025, 12, 1, tzinfo=UTC),
+    )
+    last_day = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 2),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    assert len(last_day.lines) == 1
+    assert last_day.lines[0].occurrence_id == repo.list_occurrences(site_id, contract.id)[-1].id
+
+    with pytest.raises(ContractsRuleError, match="thời hạn hợp đồng"):
+        service.create_settlement(
+            site_id=site_id, contract_id=contract.id, period_start=date(2025, 12, 31),
+            period_end=date(2025, 12, 31), maker_id=maker_id,
+        )
+    with pytest.raises(ContractsRuleError, match="thời hạn hợp đồng"):
+        service.create_settlement(
+            site_id=site_id, contract_id=contract.id, period_start=date(2026, 12, 31),
+            period_end=date(2027, 1, 1), maker_id=maker_id,
+        )
+
+    empty = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 3),
+        period_end=date(2026, 1, 3), maker_id=maker_id,
+    )
+    assert empty.lines == ()
+    with pytest.raises(ContractsRuleError, match="không có dòng"):
+        service.submit_settlement(
+            site_id=site_id, settlement_id=empty.settlement.id, submitted_by_id=uuid4(),
+        )
 

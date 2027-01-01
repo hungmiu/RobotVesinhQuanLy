@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
 from uuid import UUID
@@ -42,6 +42,8 @@ class FreshnessSource:
     last_measured_at: datetime | None = None
     last_received_at: datetime | None = None
     last_finalized_at: datetime | None = None
+    endpoint_id: UUID | None = None
+    kind: str = "operations"
 
     def __post_init__(self) -> None:
         if self.period_s <= 0 or self.grace_s < 0:
@@ -90,6 +92,7 @@ class AlertRule:
     ack_seconds: int
     recipients: frozenset[UUID]
     enabled: bool = True
+    threshold: dict[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.ack_seconds <= 0:

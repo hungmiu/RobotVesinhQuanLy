@@ -12,10 +12,14 @@ from psycopg.errors import (
     CheckViolation,
     DataError,
     DeadlockDetected,
+    ExclusionViolation,
     ForeignKeyViolation,
+    IntegrityError,
     InvalidTextRepresentation,
+    LockNotAvailable,
     NotNullViolation,
     OperationalError,
+    QueryCanceled,
     SerializationFailure,
     UniqueViolation,
 )
@@ -42,7 +46,7 @@ class DatabaseUnavailableError(RuntimeError):
 
 
 def _raise_safe_integrity_error(error: Exception) -> None:
-    if isinstance(error, UniqueViolation):
+    if isinstance(error, (UniqueViolation, ExclusionViolation)):
         raise DatabaseConflictError("Dữ liệu đã tồn tại hoặc xung đột với khóa duy nhất") from None
     if isinstance(error, ForeignKeyViolation):
         raise DatabaseReferenceError("Tham chiếu dữ liệu không tồn tại hoặc không thuộc phạm vi hợp lệ") from None
@@ -50,7 +54,9 @@ def _raise_safe_integrity_error(error: Exception) -> None:
         raise DatabaseConstraintError("Dữ liệu không đáp ứng ràng buộc nghiệp vụ") from None
     if isinstance(error, (NotNullViolation, InvalidTextRepresentation, DataError)):
         raise DatabaseConstraintError("Dữ liệu không đúng định dạng hoặc giới hạn nghiệp vụ") from None
-    if isinstance(error, (DeadlockDetected, SerializationFailure)):
+    if isinstance(error, IntegrityError):
+        raise DatabaseConstraintError("Dữ liệu không đáp ứng ràng buộc nghiệp vụ") from None
+    if isinstance(error, (DeadlockDetected, SerializationFailure, LockNotAvailable, QueryCanceled)):
         raise DatabaseUnavailableError(retryable=True) from None
     if isinstance(error, OperationalError):
         raise DatabaseUnavailableError() from None
@@ -86,7 +92,7 @@ class PgConnectionFactory:
                 yield conn
         except (UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation,
                 InvalidTextRepresentation, DataError, DeadlockDetected, SerializationFailure,
-                OperationalError) as error:
+                LockNotAvailable, QueryCanceled, ExclusionViolation, IntegrityError, OperationalError) as error:
             _raise_safe_integrity_error(error)
 
     @contextmanager
@@ -98,7 +104,7 @@ class PgConnectionFactory:
                     yield active
             except (UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation,
                     InvalidTextRepresentation, DataError, DeadlockDetected, SerializationFailure,
-                    OperationalError) as error:
+                    LockNotAvailable, QueryCanceled, ExclusionViolation, IntegrityError, OperationalError) as error:
                 _raise_safe_integrity_error(error)
             return
 
@@ -113,7 +119,7 @@ class PgConnectionFactory:
                     self._active.reset(token)
         except (UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation,
                 InvalidTextRepresentation, DataError, DeadlockDetected, SerializationFailure,
-                OperationalError) as error:
+                LockNotAvailable, QueryCanceled, ExclusionViolation, IntegrityError, OperationalError) as error:
             _raise_safe_integrity_error(error)
 
 

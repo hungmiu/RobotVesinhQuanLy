@@ -139,14 +139,15 @@ class OperationsService:
             site_id, alert_id=alert_id, order_id=order_id, placement_id=placement_id,
         ):
             raise OperationsConflictError("tài nguyên liên kết không thuộc cơ sở")
-        if any(row.site_id == site_id and row.code == code for row in self.repository.list_incidents(site_id)):
-            raise OperationsConflictError("mã sự cố đã tồn tại tại cơ sở")
         incident = Incident(
             uuid4(), site_id, code, normalized_kind, assignee_id, due_at,
             alert_id=alert_id, order_id=order_id, placement_id=placement_id,
             requires_confirmation=normalized_kind in {IncidentKind.CLEANING, IncidentKind.HYGIENE},
         )
-        self.repository.put_incident(incident)
+        with self.repository.transaction():
+            if any(row.site_id == site_id and row.code == code for row in self.repository.list_incidents(site_id)):
+                raise OperationsConflictError("mã sự cố đã tồn tại tại cơ sở")
+            self.repository.put_incident(incident)
         return incident
 
     def record_incident_action(
@@ -156,47 +157,56 @@ class OperationsService:
         self._aware(at, "thời điểm xử lý")
         self._required(action, "thao tác")
         self._required(note, "ghi chú")
-        incident = self._incident(site_id, incident_id)
-        if incident.state == "closed":
-            raise OperationsConflictError("sự cố đã đóng")
-        if action == "resolved" and incident.state != "assigned":
-            raise OperationsConflictError("chỉ sự cố ở trạng thái assigned mới được ghi nhận đã xử lý")
-        if actor_id != incident.assignee_id:
-            raise OperationsConflictError("chỉ người được giao mới được ghi xử lý sự cố")
-        record = IncidentAction(uuid4(), site_id, incident_id, actor_id, at, action, note, file_id)
-        self.repository.add_incident_action(record)
-        if action == "resolved":
-            self.repository.put_incident(replace(incident, state="resolved"))
+        with self.repository.transaction():
+            incident = self.repository.get_incident_for_update(site_id, incident_id)
+            if incident is None:
+                raise OperationsNotFoundError("không tìm thấy sự cố tại cơ sở")
+            if incident.state == "closed":
+                raise OperationsConflictError("sự cố đã đóng")
+            if action == "resolved" and incident.state != "assigned":
+                raise OperationsConflictError("chỉ sự cố ở trạng thái assigned mới được ghi nhận đã xử lý")
+            if actor_id != incident.assignee_id:
+                raise OperationsConflictError("chỉ người được giao mới được ghi xử lý sự cố")
+            record = IncidentAction(uuid4(), site_id, incident_id, actor_id, at, action, note, file_id)
+            self.repository.add_incident_action(record)
+            if action == "resolved":
+                self.repository.put_incident(replace(incident, state="resolved"))
         return record
 
     def confirm_incident(self, site_id: UUID, incident_id: UUID, *, confirmer_id: UUID, at: datetime) -> Incident:
         self._aware(at, "thời điểm xác nhận")
-        incident = self._incident(site_id, incident_id)
-        if not incident.requires_confirmation:
-            raise OperationsConflictError("loại sự cố này không yêu cầu xác nhận")
-        if incident.assignee_id == confirmer_id:
-            raise OperationsConflictError("người xử lý không được xác nhận kết quả sự cố của mình")
-        if incident.state != "resolved":
-            raise OperationsConflictError("sự cố chưa được xử lý để xác nhận")
-        if incident.confirmed_by_id is not None:
-            raise OperationsConflictError("sự cố đã được xác nhận")
-        updated = replace(incident, state="confirmed", confirmed_by_id=confirmer_id, confirmed_at=at)
-        self.repository.put_incident(updated)
+        with self.repository.transaction():
+            incident = self.repository.get_incident_for_update(site_id, incident_id)
+            if incident is None:
+                raise OperationsNotFoundError("không tìm thấy sự cố tại cơ sở")
+            if not incident.requires_confirmation:
+                raise OperationsConflictError("loại sự cố này không yêu cầu xác nhận")
+            if incident.assignee_id == confirmer_id:
+                raise OperationsConflictError("người xử lý không được xác nhận kết quả sự cố của mình")
+            if incident.state != "resolved":
+                raise OperationsConflictError("sự cố chưa được xử lý để xác nhận")
+            if incident.confirmed_by_id is not None:
+                raise OperationsConflictError("sự cố đã được xác nhận")
+            updated = replace(incident, state="confirmed", confirmed_by_id=confirmer_id, confirmed_at=at)
+            self.repository.put_incident(updated)
         return updated
 
     def close_incident(self, site_id: UUID, incident_id: UUID, *, actor_id: UUID, at: datetime) -> Incident:
         self._aware(at, "thời điểm đóng sự cố")
-        incident = self._incident(site_id, incident_id)
-        if incident.assignee_id == actor_id:
-            raise OperationsConflictError("người xử lý không được tự đóng sự cố của mình")
-        if incident.state == "closed":
-            raise OperationsConflictError("sự cố đã đóng")
-        if incident.requires_confirmation and incident.confirmed_by_id is None:
-            raise OperationsConflictError("sự cố chưa được xác nhận độc lập")
-        if not incident.requires_confirmation and incident.state != "resolved":
-            raise OperationsConflictError("sự cố chưa được ghi nhận xử lý")
-        updated = replace(incident, state="closed", closed_by_id=actor_id, closed_at=at)
-        self.repository.put_incident(updated)
+        with self.repository.transaction():
+            incident = self.repository.get_incident_for_update(site_id, incident_id)
+            if incident is None:
+                raise OperationsNotFoundError("không tìm thấy sự cố tại cơ sở")
+            if incident.assignee_id == actor_id:
+                raise OperationsConflictError("người xử lý không được tự đóng sự cố của mình")
+            if incident.state == "closed":
+                raise OperationsConflictError("sự cố đã đóng")
+            if incident.requires_confirmation and incident.confirmed_by_id is None:
+                raise OperationsConflictError("sự cố chưa được xác nhận độc lập")
+            if not incident.requires_confirmation and incident.state != "resolved":
+                raise OperationsConflictError("sự cố chưa được ghi nhận xử lý")
+            updated = replace(incident, state="closed", closed_by_id=actor_id, closed_at=at)
+            self.repository.put_incident(updated)
         return updated
 
     def list_incidents(self, site_id: UUID) -> list[Incident]:
@@ -339,7 +349,7 @@ class OperationsService:
                 job.units.get(metric, ""),
             )))
         record = ReportExport(uuid4(), report_id, requester_id, format, at, output.getvalue())
-        self.repository.add_report_export(record)
+        self.repository.add_report_export(site_id, record)
         return record
 
     def get_report_export(self, site_id: UUID, export_id: UUID) -> ReportExport:
@@ -402,37 +412,38 @@ class OperationsService:
         This write path is intended for a scheduled worker. API reads use
         ``check_freshness`` so polling cannot create audit rows or alert signals.
         """
-        rows = self.check_freshness(site_id, now=now)
-        sources = {source.id: source for source in self.repository.list_fresh_sources(site_id)}
         recorded: list[Freshness] = []
-        for row in rows:
-            source = sources[row.source_id]
-            suppression_reason = row.alert_suppression_reason
-            if row.state == "stale" and source.alert_rule_id is not None and suppression_reason is None:
-                try:
-                    self.publish_signal(
-                        site_id, source.alert_rule_id,
-                        event_key=f"freshness:{source.id}:{source.last_received_at.isoformat()}",
-                        fingerprint=f"freshness:{source.id}",
-                        summary=f"Nguồn {source.code} đã quá hạn cập nhật",
-                        at=now, source_id=source.id,
-                    )
-                except OperationsNotFoundError:
-                    suppression_reason = "missing_rule"
-                except OperationsConflictError as exc:
-                    if "đang tắt" not in str(exc):
-                        raise
-                    suppression_reason = "disabled_rule"
-            check = FreshnessCheck(
-                uuid4(), site_id, source.id, now, source.last_measured_at, row.state,
-                alert_suppressed=suppression_reason is not None,
-                suppression_reason=suppression_reason,
-            )
-            self.repository.add_fresh_check(check)
-            recorded.append(replace(
-                row, alert_suppressed=suppression_reason is not None,
-                alert_suppression_reason=suppression_reason,
-            ))
+        with self.repository.transaction():
+            rows = self.check_freshness(site_id, now=now)
+            sources = {source.id: source for source in self.repository.list_fresh_sources(site_id)}
+            for row in rows:
+                source = sources[row.source_id]
+                suppression_reason = row.alert_suppression_reason
+                if row.state == "stale" and source.alert_rule_id is not None and suppression_reason is None:
+                    try:
+                        self.publish_signal(
+                            site_id, source.alert_rule_id,
+                            event_key=f"freshness:{source.id}:{source.last_received_at.isoformat()}",
+                            fingerprint=f"freshness:{source.id}",
+                            summary=f"Nguồn {source.code} đã quá hạn cập nhật",
+                            at=now, source_id=source.id,
+                        )
+                    except OperationsNotFoundError:
+                        suppression_reason = "missing_rule"
+                    except OperationsConflictError as exc:
+                        if "đang tắt" not in str(exc):
+                            raise
+                        suppression_reason = "disabled_rule"
+                check = FreshnessCheck(
+                    uuid4(), site_id, source.id, now, source.last_measured_at, row.state,
+                    alert_suppressed=suppression_reason is not None,
+                    suppression_reason=suppression_reason,
+                )
+                self.repository.add_fresh_check(check)
+                recorded.append(replace(
+                    row, alert_suppressed=suppression_reason is not None,
+                    alert_suppression_reason=suppression_reason,
+                ))
         return recorded
 
     def receive_source_data(
@@ -452,14 +463,17 @@ class OperationsService:
             raise OperationsConflictError("mốc dữ liệu vượt dung sai thời gian tương lai")
         if measured_at > received_at:
             raise OperationsConflictError("thời điểm đo không thể sau thời điểm nhận")
-        source = self._source(site_id, source_id)
-        if source.last_measured_at is not None and measured_at <= source.last_measured_at:
-            return source
-        updated = replace(
-            source, last_measured_at=measured_at, last_received_at=received_at,
-            last_finalized_at=finalized_at,
-        )
-        self.repository.put_fresh_source(updated)
+        with self.repository.transaction():
+            source = self.repository.get_fresh_source_for_update(site_id, source_id)
+            if source is None:
+                raise OperationsNotFoundError("không tìm thấy nguồn dữ liệu tại cơ sở")
+            if source.last_measured_at is not None and measured_at <= source.last_measured_at:
+                return source
+            updated = replace(
+                source, last_measured_at=measured_at, last_received_at=received_at,
+                last_finalized_at=finalized_at,
+            )
+            self.repository.put_fresh_source(updated)
         return updated
 
     def publish_signal(
@@ -473,6 +487,7 @@ class OperationsService:
         if len(event_key) > 200 or len(fingerprint) > 200 or len(summary) > 1000:
             raise OperationsConflictError("thông tin cảnh báo vượt giới hạn")
         with self.repository.transaction():
+            self.repository.lock_signal_event(site_id, event_key)
             prior_signal = self.repository.find_signal_by_event_key(site_id, event_key)
             if prior_signal is not None:
                 prior_alert = self.repository.get_alert(site_id, prior_signal.alert_id)
@@ -482,14 +497,14 @@ class OperationsService:
             rule = self._rule(site_id, rule_id)
             if not rule.enabled:
                 raise OperationsConflictError("quy tắc cảnh báo đang tắt")
-            alert = self.repository.find_open_alert(site_id, rule.id, fingerprint)
+            alert = self.repository.find_open_alert_for_update(site_id, rule.id, fingerprint)
             if alert is None:
                 alert = Alert(
                     uuid4(), site_id, rule.id, fingerprint, at, at, 1, "open",
                     at + timedelta(seconds=rule.ack_seconds),
                 )
                 self.repository.put_alert(alert)
-                for recipient_id in rule.recipients:
+                for recipient_id in sorted(rule.recipients, key=str):
                     self.repository.put_receipt(Receipt(uuid4(), site_id, alert.id, recipient_id))
             else:
                 alert = replace(alert, last_at=max(alert.last_at, at), count=alert.count + 1)
@@ -507,7 +522,9 @@ class OperationsService:
     def acknowledge_alert(self, site_id: UUID, alert_id: UUID, user_id: UUID, *, now: datetime) -> Alert:
         self._aware(now, "thời điểm nhận cảnh báo")
         with self.repository.transaction():
-            alert = self._alert(site_id, alert_id)
+            alert = self.repository.get_alert_for_update(site_id, alert_id)
+            if alert is None:
+                raise OperationsNotFoundError("không tìm thấy cảnh báo tại cơ sở")
             receipt = self.repository.get_receipt(site_id, alert_id, user_id)
             if receipt is None:
                 raise OperationsConflictError("người nhận không thuộc danh sách cảnh báo")

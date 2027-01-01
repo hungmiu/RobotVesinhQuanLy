@@ -322,6 +322,81 @@ def test_concurrent_same_side_settlement_confirmations_have_one_winner(contracts
     assert len(current.confirmations) == 1
 
 
+def test_pg_repository_rejects_stale_confirmations_and_cross_contract_or_locked_lines(contracts_repository_backend):
+    backend, repo = contracts_repository_backend
+    if not backend.is_postgres:
+        pytest.skip("repository invariants are enforced by PostgreSQL")
+
+    service, repo, org_id, site_id, maker_id, customer, contract, _, zone, obligation = build_contracts(
+        contracts_repository_backend,
+    )
+    other_contract = service.create_contract(
+        org_id=org_id, customer_id=customer.id, code="PG-OTHER-SETTLEMENT", start=date(2026, 1, 1),
+        end=date(2026, 12, 31), site_ids=frozenset({site_id}),
+    )
+    other_term = service.add_term(
+        site_id=site_id, contract_id=other_contract.id, file_id=uuid4(),
+        valid_from=datetime(2026, 1, 1, tzinfo=UTC), valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=maker_id,
+    )
+    service.approve_term(site_id=site_id, contract_id=other_contract.id, term_id=other_term.id, approver_id=uuid4())
+    other_obligation = service.create_obligation(
+        site_id=site_id, term_id=other_term.id, zone_version_id=zone.id, service_id=uuid4(),
+        code="OTHER-FLOOR", unit="m2", qty=Decimal("2.0000"),
+        cadence=Cadence("daily", (time(8),), timedelta(minutes=30)), criteria={}, maker_id=maker_id,
+    )
+    slot = datetime(2026, 5, 1, 8, tzinfo=UTC)
+    for row in (obligation, other_obligation):
+        assert repo.put_occurrence(
+            site_id,
+            Occurrence(uuid4(), site_id, row.id, slot, slot + timedelta(minutes=30), Decimal("2.0000"),
+                       OccurrenceState.PLANNED),
+        )
+
+    current = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=slot.date(), period_end=slot.date(), maker_id=maker_id,
+    )
+    other = service.create_settlement(
+        site_id=site_id, contract_id=other_contract.id, period_start=slot.date(), period_end=slot.date(), maker_id=maker_id,
+    )
+    other_line = repo.get_settlement_lines(site_id, other.settlement.id)[0]
+    with pytest.raises(ContractsRuleError, match="cùng hợp đồng"):
+        repo.put_settlement_lines(
+            site_id, current.settlement.id, [replace(other_line, settlement_id=current.settlement.id)],
+        )
+
+    with pytest.raises(ContractsRuleError, match="chỉ kỳ đã trình"):
+        repo.put_confirmation(
+            site_id,
+            Confirmation(uuid4(), current.settlement.id, "customer", uuid4(), current.settlement.revision,
+                         "confirm", datetime(2026, 5, 2, tzinfo=UTC)),
+        )
+
+    submitted = service.submit_settlement(
+        site_id=site_id, settlement_id=current.settlement.id, submitted_by_id=uuid4(),
+    )
+    with pytest.raises(ContractsRuleError, match="revision xác nhận không khớp"):
+        repo.put_confirmation(
+            site_id,
+            Confirmation(uuid4(), current.settlement.id, "customer", uuid4(), submitted.settlement.revision + 1,
+                         "confirm", datetime(2026, 5, 2, tzinfo=UTC)),
+        )
+
+    for side in ("customer", "provider"):
+        service.confirm_settlement(
+            site_id=site_id, settlement_id=current.settlement.id, side=side, actor_id=uuid4(), decision="confirm",
+            now=datetime(2026, 5, 2, tzinfo=UTC),
+        )
+    confirmed = service.get_settlement_view(site_id=site_id, settlement_id=current.settlement.id)
+    with pytest.raises(ContractsRuleError, match="đã chốt hoặc được thay thế"):
+        repo.put_settlement_lines(site_id, confirmed.settlement.id, list(confirmed.lines))
+
+    service.reopen_settlement(
+        site_id=site_id, settlement_id=confirmed.settlement.id, reviewer_id=uuid4(), reason="Reconcile sample",
+    )
+    with pytest.raises(ContractsRuleError, match="đã chốt hoặc được thay thế"):
+        repo.put_settlement_lines(site_id, confirmed.settlement.id, list(confirmed.lines))
+
+
 def test_failed_second_settlement_line_insert_rolls_back_the_whole_replacement(contracts_repository_backend):
     service, repo, _, site_id, maker_id, _, contract, _, _, obligation = build_contracts(contracts_repository_backend)
     slot = datetime(2026, 4, 1, 8, tzinfo=UTC)

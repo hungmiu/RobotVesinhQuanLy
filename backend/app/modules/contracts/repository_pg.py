@@ -583,11 +583,26 @@ class PgContractsRepository:
             _numeric_18_4(line.accepted_qty, "khối lượng được chấp nhận")
         with self._connection(savepoint=True) as conn:
             row = conn.execute(
-                "select 1 from contract.settlements where site_id=%s and id=%s for update",
+                "select contract_id,state from contract.settlements where site_id=%s and id=%s for update",
                 (site_id, settlement_id),
             ).fetchone()
             if row is None:
                 raise ContractsRuleError("không tìm thấy kỳ đối soát tại cơ sở")
+            contract_id, state = row
+            if state in {SettlementState.CONFIRMED.value, SettlementState.SUPERSEDED.value}:
+                raise ContractsRuleError("kỳ đối soát đã chốt hoặc được thay thế, không thể sửa dòng")
+            if lines:
+                invalid_occurrence = conn.execute(
+                    "select requested.id from unnest(%s::uuid[]) as requested(id) "
+                    "left join contract.occurrences occurrence on occurrence.site_id=%s and occurrence.id=requested.id "
+                    "left join contract.obligations obligation on obligation.site_id=occurrence.site_id "
+                    "and obligation.id=occurrence.obligation_id "
+                    "left join contract.terms term on term.id=obligation.term_id "
+                    "where occurrence.id is null or term.contract_id is distinct from %s limit 1",
+                    ([line.occurrence_id for line in lines], site_id, contract_id),
+                ).fetchone()
+                if invalid_occurrence is not None:
+                    raise ContractsRuleError("dòng đối soát phải thuộc cùng hợp đồng và cơ sở")
             conn.execute("delete from contract.settlement_lines where site_id=%s and settlement_id=%s",
                          (site_id, settlement_id))
             for line in lines:
@@ -629,11 +644,15 @@ class PgContractsRepository:
         )
         with self._connection(savepoint=True) as conn:
             settlement = conn.execute(
-                "select contract_id from contract.settlements where site_id=%s and id=%s for update",
+                "select state,revision from contract.settlements where site_id=%s and id=%s for update",
                 (site_id, confirmation.settlement_id),
             ).fetchone()
             if settlement is None:
                 raise ContractsRuleError("không tìm thấy kỳ đối soát tại cơ sở")
+            if settlement[0] != SettlementState.SUBMITTED.value:
+                raise ContractsRuleError("chỉ kỳ đã trình mới được xác nhận")
+            if settlement[1] != confirmation.revision:
+                raise ContractsRuleError("revision xác nhận không khớp với kỳ đối soát")
             conn.execute(
                 "insert into iam.approvals(id,site_id,kind,target_type,target_id,revision,maker_id,decision) "
                 "values (%s,%s,'contract_confirmation_self_asserted','settlement',%s,%s,%s,'self_asserted') "

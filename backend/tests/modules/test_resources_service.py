@@ -224,13 +224,28 @@ def test_resource_codes_are_unique_and_relocation_keeps_placement_history(resour
         service.machine_type_for_robot(site, robot.id)
 
 
+def test_placement_repository_rejects_overlap_with_closed_history(resources):
+    repo, _, site, _, robot, _, _ = resources
+    other_robot = Robot(uuid4(), robot.model_id, "SN-HISTORY", "RB-HISTORY")
+    repo.put_robot(other_robot)
+    closed = Placement(uuid4(), site, other_robot.id, "old", "old-vendor",
+                       NOW - timedelta(days=5), NOW - timedelta(days=4))
+    repo.put_placement(closed)
+    overlap = Placement(uuid4(), uuid4(), other_robot.id, "overlap", "new-vendor",
+                        NOW - timedelta(days=6), NOW - timedelta(days=4, hours=12))
+    with pytest.raises(ResourcesConflictError, match="chồng"):
+        repo.put_placement(overlap)
+
+
 def test_place_robot_does_not_close_another_sites_open_placement(resources):
     repo, service, site_a, _, robot, placement_a, _ = resources
     site_b = uuid4()
     placement_b = Placement(
         uuid4(), site_b, robot.id, "RB-B", "vendor-b", NOW - timedelta(days=2),
     )
-    repo.put_placement(placement_b)
+    # Seed an invalid historical state directly to exercise the service's
+    # cross-site guard without asking the repository to accept that write.
+    repo.placements[placement_b.id] = placement_b
 
     with pytest.raises(ResourcesConflictError, match="cơ sở khác"):
         service.place_robot(

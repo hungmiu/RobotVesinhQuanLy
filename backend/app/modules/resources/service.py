@@ -18,6 +18,7 @@ from .domain import (
     Position,
     Rework,
     ReworkState,
+    ResourcesConflictError,
     Robot,
     RobotCommand,
     RobotModel,
@@ -38,16 +39,20 @@ class ResourcesNotFoundError(LookupError):
     """The requested resource is outside the caller's site or does not exist."""
 
 
-class ResourcesConflictError(ValueError):
-    """A resource operation conflicts with an existing state or schedule."""
-
-
 class ResourcesForbiddenError(PermissionError):
     """The caller is authenticated but is not assigned to this resource operation."""
 
 
 class CommandUnavailableError(RuntimeError):
     """Robot command integration is not configured and explicitly enabled."""
+
+
+class ResourcesUnavailableError(RuntimeError):
+    """A transient PostgreSQL failure blocked a resource operation."""
+
+    def __init__(self, retryable: bool = False):
+        super().__init__("dịch vụ nguồn lực tạm thời không khả dụng")
+        self.retryable = retryable
 
 
 class RobotCommandAdapter(Protocol):
@@ -130,12 +135,6 @@ class ResourcesService:
         self._aware(at, "thời điểm bố trí")
         self._robot(robot_id)
         with self.repository.transaction():
-            active_elsewhere = [
-                old for old in self.repository.list_all_placements()
-                if old.robot_id == robot_id and old.removed_at is None and old.site_id != site_id
-            ]
-            if active_elsewhere:
-                raise ResourcesConflictError("robot đang bố trí tại cơ sở khác; cơ sở đó phải rút bố trí trước")
             for old in self.repository.list_placements(site_id):
                 if old.robot_id == robot_id and old.removed_at is None:
                     if at <= old.placed_at:
@@ -159,14 +158,14 @@ class ResourcesService:
 
     def add_shift(self, shift: Shift) -> Shift:
         with self.repository.transaction():
-            if self.repository.get_shift(shift.id) is not None:
+            if self.repository.get_shift(shift.id, shift.site_id) is not None:
                 raise ResourcesConflictError("ca đã tồn tại")
             self.repository.put_shift(shift)
         return shift
 
     def add_roster(self, roster: Roster) -> Roster:
         employee = self._employee(roster.employee_id)
-        shift = self._shift(roster.shift_id)
+        shift = self._shift(roster.shift_id, roster.site_id)
         if shift.site_id != roster.site_id or employee.state != "active":
             raise ResourcesConflictError("nhân viên hoặc ca không hợp lệ tại cơ sở")
         self._window(roster.start_at, roster.end_at, "lịch trực")
@@ -176,7 +175,7 @@ class ResourcesService:
             if any(
                 r.employee_id == roster.employee_id and r.state == "active"
                 and overlaps(roster.start_at, roster.end_at, r.start_at, r.end_at)
-                for r in self.repository.list_all_rosters()
+                for r in self.repository.list_all_rosters(roster.site_id)
             ):
                 raise ResourcesConflictError("lịch trực nhân viên bị trùng")
             self.repository.put_roster(roster)
@@ -207,19 +206,16 @@ class ResourcesService:
         return matches[0]
 
     def list_robots(self, site_id: UUID | None = None) -> list[Robot]:
-        if site_id is None:
-            return self.repository.list_robots()
-        robot_ids = {placement.robot_id for placement in self.repository.list_placements(site_id)}
-        return [robot for robot in self.repository.list_robots() if robot.id in robot_ids]
+        return self.repository.list_robots(site_id)
 
-    def list_models(self) -> list[RobotModel]:
-        return self.repository.list_models()
+    def list_models(self, site_id: UUID | None = None) -> list[RobotModel]:
+        return self.repository.list_models(site_id)
 
     def list_placements(self, site_id: UUID) -> list[Placement]:
         return self.repository.list_placements(site_id)
 
     def list_shifts(self, site_id: UUID) -> list[Shift]:
-        return [shift for shift in self.repository.list_shifts() if shift.site_id == site_id]
+        return self.repository.list_shifts(site_id)
 
     def machine_type_for_robot(self, site_id: UUID, robot_id: UUID) -> str:
         """Resolve inventory compatibility from a robot placed at this site."""
@@ -229,12 +225,12 @@ class ResourcesService:
         ]
         if not placements:
             raise ResourcesNotFoundError("không tìm thấy robot trong cơ sở")
-        robot = self._robot(robot_id)
-        return self._model(robot.model_id).machine_type
+        robot = self._robot(robot_id, site_id)
+        return self._model(robot.model_id, site_id).machine_type
 
     def robot_capabilities_for_site(self, site_id: UUID, robot_id: UUID) -> frozenset[str]:
         self.machine_type_for_robot(site_id, robot_id)
-        return self._model(self._robot(robot_id).model_id).capabilities
+        return self._model(self._robot(robot_id, site_id).model_id, site_id).capabilities
 
     # UC 02.02: schedules must fit both the shift and the employee's roster.
     def create_assignment(
@@ -254,8 +250,8 @@ class ResourcesService:
         _ignore_assignment_id: UUID | None = None,
     ) -> Assignment:
         self._window(start_at, end_at, "phân công")
-        employee = self._employee(employee_id)
-        shift = self._shift(shift_id)
+        employee = self._employee(employee_id, site_id)
+        shift = self._shift(shift_id, site_id)
         if shift.site_id != site_id or start_at < shift.start_at or end_at > shift.end_at:
             raise ResourcesConflictError("thời gian phân công phải nằm trong ca tại cơ sở")
         if employee.state != "active":
@@ -269,10 +265,10 @@ class ResourcesService:
         ):
             raise ResourcesConflictError("nhân viên không có lịch trực trong khung giờ này")
         if robot_id is not None:
-            robot = self._robot(robot_id)
+            robot = self._robot(robot_id, site_id)
             if robot.state not in {"ready", "available", "active"}:
                 raise ResourcesConflictError("robot không sẵn sàng nhận việc")
-            model = self._model(robot.model_id)
+            model = self._model(robot.model_id, site_id)
             if required_capability and required_capability not in model.capabilities:
                 raise ResourcesConflictError("robot không có chức năng yêu cầu")
             if not any(
@@ -288,7 +284,7 @@ class ResourcesService:
                 for m in self.repository.list_maintenance(site_id)
             ):
                 raise ResourcesConflictError("robot đang bảo trì")
-            for old in self.repository.list_all_assignments():
+            for old in self.repository.list_all_assignments(site_id):
                 if old.id == _ignore_assignment_id:
                     continue
                 if old.state not in {"assigned", "active"} or not overlaps(start_at, end_at, old.start_at, old.end_at):
@@ -308,6 +304,7 @@ class ResourcesService:
     ) -> Assignment:
         old = self._assignment(site_id, assignment_id)
         with self.repository.transaction():
+            self.repository.put_assignment(replace(old, state="handed_over"))
             created = self.create_assignment(
                 site_id=old.site_id, item_id=old.item_id, employee_id=employee_id, robot_id=robot_id,
                 shift_id=old.shift_id, start_at=old.start_at, end_at=old.end_at,
@@ -315,7 +312,6 @@ class ResourcesService:
                 assigned_by=assigned_by, obligation_id=old.obligation_id,
                 _ignore_assignment_id=old.id,
             )
-            self.repository.put_assignment(replace(old, state="handed_over"))
             return created
 
     def list_assignments(self, site_id: UUID) -> list[Assignment]:
@@ -362,7 +358,7 @@ class ResourcesService:
         ):
             raise ResourcesConflictError("lượt chạy không khớp robot hoặc thời gian phân công")
         with self.repository.transaction():
-            existing = self.repository.find_run(placement_id, source_id, external_run)
+            existing = self.repository.find_run(placement_id, source_id, external_run, site_id)
             if existing is not None:
                 if existing.site_id != site_id:
                     raise ResourcesConflictError("mã lượt đã tồn tại ngoài cơ sở hiện tại")
@@ -436,7 +432,7 @@ class ResourcesService:
         row = self._rework(site_id, rework_id)
         if row.state not in {ReworkState.OPEN, ReworkState.ASSIGNED}:
             raise ResourcesConflictError("phần bổ sung không ở trạng thái chờ giao")
-        self._employee(handler_id)
+        self._employee(handler_id, site_id)
         updated = replace(row, handler_id=handler_id, state=ReworkState.ASSIGNED)
         self.repository.put_rework(updated)
         return updated
@@ -445,7 +441,7 @@ class ResourcesService:
         self, site_id: UUID, rework_id: UUID, *, completed_by: UUID, completed_by_user_id: UUID | None = None,
     ) -> Rework:
         row = self._rework(site_id, rework_id)
-        employee = self._employee(completed_by)
+        employee = self._employee(completed_by, site_id)
         if (
             row.state is not ReworkState.ASSIGNED or row.handler_id != employee.id
             or (completed_by_user_id is not None and employee.user_id != completed_by_user_id)
@@ -462,7 +458,7 @@ class ResourcesService:
         row = self._rework(site_id, rework_id)
         if row.state is not ReworkState.WAITING_REVIEW:
             raise ResourcesConflictError("phần bổ sung chưa sẵn sàng để kiểm tra")
-        completed_employee = self._employee(row.completed_by) if row.completed_by is not None else None
+        completed_employee = self._employee(row.completed_by, site_id) if row.completed_by is not None else None
         reviewer_is_worker = (
             reviewer_id == row.completed_by
             or (
@@ -518,7 +514,7 @@ class ResourcesService:
         return self.repository.list_maintenance(site_id)
 
     def robot_availability(self, site_id: UUID, robot_id: UUID) -> RobotAvailability:
-        robot = self._robot(robot_id)
+        robot = self._robot(robot_id, site_id)
         placement = next((
             p for p in self.repository.list_placements(site_id)
             if p.robot_id == robot_id and p.removed_at is None
@@ -541,7 +537,7 @@ class ResourcesService:
         self.machine_type_for_robot(site_id, robot_id)
         if state not in {"ready", "available", "active", "offline", "damaged", "retired"}:
             raise ResourcesConflictError("trạng thái robot không hợp lệ")
-        updated = replace(self._robot(robot_id), state=state)
+        updated = replace(self._robot(robot_id, site_id), state=state)
         self.repository.put_robot(updated)
         return updated
 
@@ -550,7 +546,7 @@ class ResourcesService:
         self._required(device.serial, "mã thiết bị")
         self._required(device.kind, "loại thiết bị")
         with self.repository.transaction():
-            if any(d.org_id == device.org_id and d.serial == device.serial for d in self.repository.list_devices()):
+            if any(d.org_id == device.org_id and d.serial == device.serial for d in self.repository.list_devices(device.org_id)):
                 raise ResourcesConflictError("mã thiết bị đã tồn tại trong tổ chức")
             self.repository.put_device(device)
         return device
@@ -560,9 +556,11 @@ class ResourcesService:
         start_at: datetime, end_at: datetime, issued_by: UUID,
     ) -> Binding:
         self._window(start_at, end_at, "phiên thiết bị")
-        device = self._device(device_id)
-        employee = self._employee(employee_id)
-        shift = self._shift(shift_id)
+        employee = self._employee(employee_id, site_id)
+        device = self.repository.get_device(device_id, employee.org_id)
+        if device is None:
+            raise ResourcesConflictError("thiết bị và nhân viên phải thuộc cùng tổ chức")
+        shift = self._shift(shift_id, site_id)
         if device.state != "ready" or employee.state != "active" or shift.site_id != site_id:
             raise ResourcesConflictError("thiết bị, nhân viên hoặc ca không sẵn sàng")
         if device.org_id != employee.org_id:
@@ -573,7 +571,7 @@ class ResourcesService:
             if any(
                 b.state is BindingState.ACTIVE and overlaps(start_at, end_at, b.start_at, b.end_at)
                 and (b.device_id == device_id or b.employee_id == employee_id)
-                for b in self.repository.list_bindings()
+                for b in self.repository.list_bindings(site_id)
             ):
                 raise ResourcesConflictError("người hoặc thiết bị đã được gán trong khung giờ này")
             row = Binding(uuid4(), site_id, device_id, employee_id, shift_id, start_at, end_at, issued_by)
@@ -586,8 +584,8 @@ class ResourcesService:
     ) -> Binding:
         self._aware(returned_at, "thời điểm thu hồi")
         row = self._binding(site_id, binding_id)
+        employee = self._employee(row.employee_id, site_id)
         if not allow_any:
-            employee = self._employee(row.employee_id)
             if employee.user_id is None or employee.user_id != actor_id:
                 raise ResourcesForbiddenError("chỉ người giữ phiên thiết bị mới được thu hồi")
         if row.state is not BindingState.ACTIVE or returned_at < row.start_at:
@@ -598,9 +596,9 @@ class ResourcesService:
         )
         self.repository.put_binding(updated)
         if lost:
-            device = self._device(row.device_id)
+            device = self._device(row.device_id, employee.org_id)
             self.repository.put_device(replace(device, state="lost"))
-        self.repository.delete_position(row.employee_id)
+        self.repository.delete_position(row.employee_id, site_id)
         return updated
 
     def list_bindings(self, site_id: UUID, *, employee_id: UUID | None = None) -> list[Binding]:
@@ -620,12 +618,12 @@ class ResourcesService:
         self._aware(received_at, "thời điểm nhận")
         self._aware(expires_at, "hạn vị trí")
         binding = self._binding(site_id, binding_id)
-        employee = self._employee(binding.employee_id)
+        employee = self._employee(binding.employee_id, site_id)
         if employee.user_id is None or employee.user_id != actor_id:
             raise ResourcesForbiddenError("chỉ chủ sở hữu phiên thiết bị mới được gửi vị trí")
         if source_id != binding.device_id:
             raise ResourcesConflictError("nguồn vị trí không khớp thiết bị của phiên gán")
-        if self._device(binding.device_id).state != "ready":
+        if self._device(binding.device_id, employee.org_id).state != "ready":
             raise ResourcesConflictError("thiết bị gửi vị trí không hoạt động")
         if (
             binding.state is not BindingState.ACTIVE
@@ -643,7 +641,7 @@ class ResourcesService:
             raise ResourcesConflictError("mức chi tiết vị trí không khớp bản đồ đã hiệu chuẩn")
         elif precision == "floor":
             zone_id = None
-        current = self.repository.get_position(binding.employee_id)
+        current = self.repository.get_position(binding.employee_id, site_id)
         if current is not None:
             current_binding = self.repository.get_binding(current.site_id, current.binding_id)
             if (
@@ -651,7 +649,7 @@ class ResourcesService:
                 or current_binding.state is not BindingState.ACTIVE
                 or not (current_binding.start_at <= received_at < current_binding.end_at)
             ):
-                self.repository.delete_position(binding.employee_id)
+                self.repository.delete_position(binding.employee_id, site_id)
                 current = None
         if current is not None and current.measured_at >= measured_at:
             return None
@@ -664,7 +662,7 @@ class ResourcesService:
 
     def get_position(self, site_id: UUID, employee_id: UUID, *, now: datetime) -> Position | None:
         self._aware(now, "thời điểm tra cứu")
-        row = self.repository.get_position(employee_id)
+        row = self.repository.get_position(employee_id, site_id)
         if row is None:
             return None
         if row.site_id != site_id:
@@ -674,7 +672,7 @@ class ResourcesService:
             row.expires_at <= now or binding is None
             or binding.state is not BindingState.ACTIVE or not (binding.start_at <= now < binding.end_at)
         ):
-            self.repository.delete_position(employee_id)
+            self.repository.delete_position(employee_id, site_id)
             return None
         return row
 
@@ -688,12 +686,12 @@ class ResourcesService:
         if not self.commands_enabled or self.command_adapter is None:
             raise CommandUnavailableError("API điều khiển robot chưa được bật bởi tích hợp hãng")
         assignment = self._assignment(site_id, assignment_id)
-        assigned_employee = self._employee(assignment.employee_id)
+        assigned_employee = self._employee(assignment.employee_id, site_id)
         if assigned_employee.user_id is None or assigned_employee.user_id != actor_id:
             raise ResourcesForbiddenError("chỉ nhân viên được giao mới được điều khiển robot cho phân công này")
         if assignment.robot_id is None:
             raise ResourcesConflictError("phân công hiện không đủ điều kiện điều khiển robot")
-        model = self._model(self._robot(assignment.robot_id).model_id)
+        model = self._model(self._robot(assignment.robot_id, site_id).model_id, site_id)
         capability = assignment.required_capability
         if capability is None or capability not in model.capabilities:
             raise ResourcesConflictError("model không có chức năng đã phân công cho robot")
@@ -708,7 +706,7 @@ class ResourcesService:
         if placement is None:
             raise ResourcesNotFoundError("không tìm thấy robot đang bố trí tại cơ sở")
         with self.repository.transaction():
-            existing = self.repository.get_command(site_id, request_id)
+            existing = self.repository.get_command_for_update(site_id, request_id)
             if existing is not None:
                 if existing.assignment_id != assignment_id or existing.action != action:
                     raise ResourcesConflictError("mã yêu cầu đã dùng cho lệnh khác")
@@ -739,44 +737,47 @@ class ResourcesService:
                 self.repository.unmark_obligation_counted(run.site_id, assignment.obligation_id, run.id)
             uncounted = replace(run, obligation_recorded=False)
             self.repository.put_run(uncounted)
-            return uncounted
+            return self._stored_run(uncounted)
         if run.end_at is None:
             return run
         if existing is None:
             self.repository.mark_obligation_counted(run.site_id, assignment.obligation_id, run.id)
             counted = replace(run, obligation_recorded=True)
             self.repository.put_run(counted)
-            return counted
+            return self._stored_run(counted)
         counted = replace(run, obligation_recorded=existing == run.id)
         self.repository.put_run(counted)
-        return counted
+        return self._stored_run(counted)
 
-    def _employee(self, employee_id: UUID) -> Employee:
-        value = self.repository.get_employee(employee_id)
+    def _stored_run(self, run: Run) -> Run:
+        return next((stored for stored in self.repository.list_runs(run.site_id) if stored.id == run.id), run)
+
+    def _employee(self, employee_id: UUID, site_id: UUID | None = None) -> Employee:
+        value = self.repository.get_employee(employee_id, site_id)
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy nhân viên")
         return value
 
-    def _model(self, model_id: UUID) -> RobotModel:
-        value = self.repository.get_model(model_id)
+    def _model(self, model_id: UUID, site_id: UUID | None = None) -> RobotModel:
+        value = self.repository.get_model(model_id, site_id)
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy model robot")
         return value
 
-    def _robot(self, robot_id: UUID) -> Robot:
-        value = self.repository.get_robot(robot_id)
+    def _robot(self, robot_id: UUID, site_id: UUID | None = None) -> Robot:
+        value = self.repository.get_robot(robot_id, site_id)
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy robot")
         return value
 
     def _placement(self, site_id: UUID, placement_id: UUID) -> Placement:
-        value = self.repository.get_placement(placement_id)
+        value = self.repository.get_placement(placement_id, site_id)
         if value is None or value.site_id != site_id:
             raise ResourcesNotFoundError("không tìm thấy bố trí robot trong cơ sở")
         return value
 
-    def _shift(self, shift_id: UUID) -> Shift:
-        value = self.repository.get_shift(shift_id)
+    def _shift(self, shift_id: UUID, site_id: UUID | None = None) -> Shift:
+        value = self.repository.get_shift(shift_id, site_id)
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy ca")
         return value
@@ -788,7 +789,7 @@ class ResourcesService:
         return value
 
     def _require_assignment_actor(self, assignment: Assignment, actor_id: UUID) -> None:
-        employee = self._employee(assignment.employee_id)
+        employee = self._employee(assignment.employee_id, assignment.site_id)
         if employee.user_id is None or employee.user_id != actor_id:
             raise ResourcesForbiddenError("chỉ nhân viên được giao mới được ghi hoặc đối chiếu lượt này")
 
@@ -804,8 +805,8 @@ class ResourcesService:
             raise ResourcesNotFoundError("không tìm thấy bảo trì trong cơ sở")
         return value
 
-    def _device(self, device_id: UUID) -> WearableDevice:
-        value = self.repository.get_device(device_id)
+    def _device(self, device_id: UUID, org_id: UUID | None = None) -> WearableDevice:
+        value = self.repository.get_device(device_id, org_id)
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy thiết bị đeo")
         return value

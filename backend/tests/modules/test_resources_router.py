@@ -431,7 +431,7 @@ def test_placement_router_scopes_sites_and_requires_owner_withdrawal():
     placement_b = Placement(
         uuid4(), site_b, robot.id, "RB-B", "vendor-b", NOW - timedelta(days=1),
     )
-    service.repository.put_placement(placement_b)
+    service.repository.placements[placement_b.id] = placement_b
 
     listed = list_placements(context=context, service=service)
     assert placement_b.id not in {placement.id for placement in listed}
@@ -489,7 +489,7 @@ def test_router_rejects_run_write_using_another_sites_placement():
     placement_b = Placement(
         uuid4(), site_b, robot.id, "RB-B", "vendor-b", NOW - timedelta(days=1),
     )
-    service.repository.put_placement(placement_b)
+    service.repository.placements[placement_b.id] = placement_b
 
     with pytest.raises(HTTPException) as error:
         create_run(

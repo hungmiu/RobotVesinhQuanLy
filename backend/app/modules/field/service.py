@@ -327,6 +327,14 @@ class FieldService:
         with self.repository.transaction():
             old_receipt = self.repository.find_sync_receipt(receipt_key)
             if old_receipt is not None:
+                try:
+                    downloaded_ver, _ = self._authorize_sync_operation(context, client_id, operation)
+                except FieldForbiddenError as exc:
+                    return SyncResult(operation.op_id, "rejected", str(exc), code=exc.code)
+                except FieldNotFoundError as exc:
+                    return SyncResult(operation.op_id, "rejected", str(exc))
+                if downloaded_ver is None:
+                    return SyncResult(operation.op_id, "rejected", "assignment was not downloaded by this device")
                 if old_receipt.body_hash != body_hash:
                     return SyncResult(
                         operation.op_id, "conflict", "idempotency key was reused with a different payload",
@@ -348,24 +356,14 @@ class FieldService:
     ) -> SyncResult:
         current_ver: int | None = None
         try:
-            self._require_session_site(context)
-            if not self._has_site_or_zone_grant(context, WORKER_PERMISSION):
-                raise FieldForbiddenError("worker grant is no longer active", code="access_revoked")
-            downloaded_ver = self.repository.get_downloaded_assignment(
-                context.site_id, context.user_id, client_id, operation.assignment_id,
-            )
+            downloaded_ver, assignment = self._authorize_sync_operation(context, client_id, operation)
             if downloaded_ver is None:
                 return self._save_sync_result(
                     context, client_id, operation, body_hash, receipt_key, "rejected",
                     reason="assignment was not downloaded by this device",
                 )
-            assignment = self._get_assignment(context, operation.assignment_id)
+            assert assignment is not None
             current_ver = assignment.ver
-            self._require_resource(context, WORKER_PERMISSION, assignment.zone_id)
-            if not self._is_worker(assignment, context.user_id):
-                raise FieldForbiddenError(
-                    "assignment was reassigned or is outside the worker's team", code="assignment_reassigned",
-                )
             if operation.base_ver != downloaded_ver or operation.base_ver != assignment.ver:
                 return self._save_sync_result(
                     context, client_id, operation, body_hash, receipt_key, "conflict",
@@ -463,6 +461,26 @@ class FieldService:
             return self._save_sync_result(
                 context, client_id, operation, body_hash, receipt_key, "rejected", reason=str(exc),
             )
+
+    def _authorize_sync_operation(
+        self, context: FieldAccessContext, client_id: UUID, operation: OfflineOperation,
+    ) -> tuple[int | None, FieldAssignment | None]:
+        """Recheck live worker access before either applying or replaying a sync operation."""
+        self._require_session_site(context)
+        if not self._has_site_or_zone_grant(context, WORKER_PERMISSION):
+            raise FieldForbiddenError("worker grant is no longer active", code="access_revoked")
+        downloaded_ver = self.repository.get_downloaded_assignment(
+            context.site_id, context.user_id, client_id, operation.assignment_id,
+        )
+        if downloaded_ver is None:
+            return None, None
+        assignment = self._get_assignment(context, operation.assignment_id)
+        self._require_resource(context, WORKER_PERMISSION, assignment.zone_id)
+        if not self._is_worker(assignment, context.user_id):
+            raise FieldForbiddenError(
+                "assignment was reassigned or is outside the worker's team", code="assignment_reassigned",
+            )
+        return downloaded_ver, assignment
 
     def _save_sync_result(
         self, context: FieldAccessContext, client_id: UUID, operation: OfflineOperation,

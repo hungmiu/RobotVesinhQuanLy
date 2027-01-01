@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime, timezone
+from uuid import UUID
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 
@@ -68,10 +69,22 @@ def _operations_context(request: Request) -> OperationsAccessContext:
     return OperationsAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.org_id, ctx.session_site_ids)
 
 
+def _device_id(request: Request) -> UUID | None:
+    """Mã bản cài đặt ngoại tuyến do client khai (UUID). KHÔNG dùng để cấp quyền: định danh và quyền luôn lấy từ
+    phiên máy chủ; mã này chỉ tách hàng đợi/idempotency theo (cơ sở, người dùng, thiết bị)."""
+    raw = request.headers.get("X-Device-Id")
+    if raw is None:
+        return None
+    try:
+        return UUID(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="X-Device-Id không hợp lệ") from exc
+
+
 def _field_context(request: Request) -> FieldAccessContext:
     ctx = _access(request)
-    # device_id chưa được xác minh phía máy chủ nên không lấy từ header (xem docs/QUESTIONS.md).
-    return FieldAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.session_site_ids, ctx.org_id)
+    return FieldAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.session_site_ids, ctx.org_id,
+                              _device_id(request))
 
 
 def create_app(auth_repo: AuthRepository | None = None, inventory_service: InventoryService | None = None,

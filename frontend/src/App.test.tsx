@@ -33,6 +33,8 @@ test("chưa đăng nhập thì thấy màn chọn vai trò", () => {
 test("chọn vai trò hiện menu", async () => {
   renderAs(null);
   await userEvent.selectOptions(screen.getByLabelText("Vai trò"), "TK");
+  Object.defineProperty(window, "localStorage", { configurable: true, value: { removeItem: vi.fn() } });
+  await userEvent.click(screen.getByRole("button"));
   expect(screen.getByRole("link", { name: /06 Vật tư/ })).toBeInTheDocument();
 });
 

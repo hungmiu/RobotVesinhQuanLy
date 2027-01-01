@@ -1,0 +1,304 @@
+:root {
+  box-sizing: border-box;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: inherit;
+}
+
+body {
+  margin: 0;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+.field-page,
+.field-page * {
+  box-sizing: border-box;
+}
+
+.field-page {
+  color: #17211d;
+  background: #f6f8f6;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.app-shell {
+  display: flex;
+  align-items: flex-start;
+  min-height: 100vh;
+}
+
+.app-nav {
+  flex: 0 0 15rem;
+  padding: 1rem;
+  border-right: 1px solid #dce5de;
+  background: #fff;
+}
+
+.app-nav ul {
+  padding-left: 1.25rem;
+}
+
+.app-nav li {
+  margin: .45rem 0;
+}
+
+.app-nav a {
+  color: #195b40;
+}
+
+.app-content {
+  flex: 1;
+  min-width: 0;
+  padding: 1rem;
+}
+
+.field-page {
+  width: min(100%, 56rem);
+  margin: 0 auto;
+  padding: clamp(.75rem, 3vw, 1.5rem);
+}
+
+.field-header,
+.field-header > div,
+.field-sync-panel,
+.field-task-card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.field-header {
+  margin-bottom: 1rem;
+}
+
+.field-header h1,
+.field-task-card h2,
+.field-queue h2 {
+  margin: .2rem 0;
+}
+
+.field-header > div {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: .15rem;
+}
+
+.field-header p,
+.field-task-card p,
+.field-sync-panel p,
+.field-package-time {
+  margin: .3rem 0;
+  color: #52645a;
+}
+
+.field-eyebrow {
+  font-size: .8rem;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+
+.field-button,
+.field-page input,
+.field-page select {
+  min-height: 2.75rem;
+  border: 1px solid #b6c9ba;
+  border-radius: .6rem;
+  font: inherit;
+}
+
+.field-button {
+  padding: .65rem 1rem;
+  color: #fff;
+  background: #176743;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.field-button:disabled {
+  opacity: .55;
+  cursor: wait;
+}
+
+.field-button-secondary {
+  color: #184b36;
+  background: #eff7f1;
+}
+
+.field-page input,
+.field-page select {
+  width: 100%;
+  margin-top: .35rem;
+  padding: .55rem .65rem;
+  background: #fff;
+}
+
+.field-alert,
+.field-sync-panel,
+.field-task-card,
+.field-queue {
+  border: 1px solid #dce5de;
+  border-radius: .85rem;
+  background: #fff;
+}
+
+.field-alert {
+  margin: .75rem 0;
+  padding: .8rem 1rem;
+}
+
+.field-alert-error {
+  border-color: #e7b9b3;
+  color: #822f27;
+  background: #fff7f5;
+}
+
+.field-sync-panel {
+  margin: 1rem 0;
+  padding: 1rem;
+}
+
+.field-task-list {
+  display: grid;
+  gap: .9rem;
+}
+
+.field-task-card {
+  padding: 1rem;
+}
+
+.field-task-card > header {
+  align-items: flex-start;
+}
+
+.field-state {
+  flex: 0 0 auto;
+  padding: .35rem .6rem;
+  border-radius: 1rem;
+  color: #194e37;
+  background: #edf7ef;
+  font-size: .85rem;
+  font-weight: 700;
+}
+
+.field-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: .75rem;
+  margin-top: .9rem;
+}
+
+.field-reason-label,
+.field-actions > label {
+  min-width: 0;
+}
+
+.field-file-label input {
+  height: auto;
+  padding: .5rem;
+}
+
+.field-queue {
+  margin-top: 1rem;
+  padding: 1rem;
+}
+
+.field-queue ul {
+  display: grid;
+  gap: .5rem;
+  margin: .75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.field-queue-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .35rem .8rem;
+  padding: .7rem;
+  border-radius: .55rem;
+  background: #f5f8f5;
+}
+
+.field-queue-row small {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+.field-queue-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: .5rem;
+}
+
+.field-queue-actions .field-button {
+  min-height: 2.25rem;
+  padding: .4rem .7rem;
+}
+
+.field-queue-pending strong { color: #815600; }
+.field-queue-sent strong { color: #176743; }
+.field-queue-conflict strong { color: #925500; }
+.field-queue-rejected strong { color: #942e2e; }
+
+@media (max-width: 720px) {
+  .app-shell {
+    display: block;
+  }
+
+  .app-nav {
+    width: 100%;
+    padding: .7rem .85rem;
+    border-right: 0;
+    border-bottom: 1px solid #dce5de;
+  }
+
+  .app-nav p {
+    margin: .25rem 0 .55rem;
+  }
+
+  .app-nav ul {
+    display: flex;
+    gap: .75rem;
+    overflow-x: auto;
+    margin: .5rem 0;
+    padding: 0 0 .35rem;
+    list-style: none;
+    white-space: nowrap;
+  }
+
+  .app-nav li {
+    margin: 0;
+  }
+
+  .app-content {
+    padding: .35rem;
+  }
+
+  .field-page {
+    padding: .8rem;
+  }
+
+  .field-header,
+  .field-sync-panel {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .field-header > button,
+  .field-sync-panel > button {
+    width: 100%;
+  }
+
+  .field-actions {
+    grid-template-columns: 1fr;
+  }
+}

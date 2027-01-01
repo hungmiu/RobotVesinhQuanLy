@@ -17,7 +17,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | P05 | Hợp đồng (05.01–05.05) | claude | todo |
 | P02 | Robot & nhân viên (02.01–02.08) | codex | done trên develop (review chéo + sửa vòng 1); chưa có: đăng ký router main.py, 02.05 ảnh bằng chứng, 02.06 telemetry, 02.08 xóa TTL nền |
 | P03 | Giám sát tập trung (03.01–03.10) | codex | done trên develop (review chéo + sửa vòng 1); chưa có: đăng ký router main.py, provider báo cáo từ P01, tác vụ nền ghi độ mới (worker) |
-| P04 | Ứng dụng di động / offline (04.01–04.05) | codex | todo |
+| P04 | Ứng dụng di động / offline (04.01–04.05) | codex | review |
 | P06 | Vật tư (06.01–06.05) | codex | done trên develop (review chéo vòng 1 đã sửa; còn chờ tích hợp main.py + repository PostgreSQL) |
 
 ## Giai đoạn 2 — Liên thông & nghiệm thu
@@ -27,6 +27,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 | T2-2 | Review bảo mật + phân quyền 10 vai trò | claude | todo |
 
 ## Yêu cầu chéo
+- P04: P01 cần cung cấp `WorkProvider` qua `CleaningService`: đọc phần việc kèm `site_id`, `zone_id`, `ver`, `owner_employee_id`, `owner_user_id`, danh sách `team_user_ids`, trạng thái và hạn; liệt kê việc cho mobile; nhận/từ chối có điều kiện theo `expected_ver`; kiểm tra `was_performer` theo UUID tài khoản `iam.users`; ghi inspection qua service, tăng `attempt` và trả lịch sử append-only để P04 luôn hiển thị riêng kết quả `attempt=1`. P04 không đọc/sửa repository `clean` trực tiếp. P07/Claude cần đăng ký router P04, cấp access context lấy từ phiên máy chủ (`user_id`, `site_id`, grants mới, `now`, site của phiên, `org_id`, `device_id` đã xác thực) khi đồng bộ từng thao tác, cùng repository/file-store bền vững. Schema hiện thiếu `device_id` ở `mobile.checkins`, khóa idempotency ở `mobile.evidence`, metadata cần đối chiếu với `sys.files`, liên kết bảo toàn kết quả kiểm tra lần đầu và biên nhận gói offline (assignment + ver + device); cần Claude chốt schema trước repository PostgreSQL. `mobile.sync_ops` phải lưu kết quả theo `(site, actor, client, op_id)` nguyên tử cùng thao tác, không ghi đè khi xung đột. P04 nhận bytes ảnh qua API, tự kiểm MIME/hash/kích thước, không nhận path/URL; trả 503 khi provider thiếu.
 - P06: Claude/P07 cần đăng ký `backend/app/modules/inventory/router.py` trong `main.py`, cấp context IAM gồm user/site/org/grants (`inventory_access_context_provider`) và cung cấp repository PostgreSQL có ghi sổ giao dịch nguyên tử theo các bảng `stock` hiện có. Router hiện fail-closed (503) nếu chưa cấu hình provider hoặc service; Codex không sửa `main.py`/`db/` theo bảng sở hữu.
 - P06/A4: Claude/resources cần cung cấp service tra loại máy có thẩm quyền theo `robot_id`; đến khi có nguồn này, inventory từ chối `machine_type` do client gửi và cấp vật tư ràng buộc loại máy sẽ fail closed khi ghi sổ.
 - P06/A1 (P02): resources cần cung cấp truy vấn có thẩm quyền cho thành viên thuộc tổ và kỹ thuật viên đang được gắn với robot, để inventory xác minh người khai tiêu hao với `team_id`/`robot_id` của phiếu cấp. Hiện inventory so khớp phiếu cấp với grant scope IAM; không tin ID phân công do client tự gửi.

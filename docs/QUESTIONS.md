@@ -29,3 +29,11 @@
 - Múi giờ cơ sở và lưu trữ PostgreSQL cho cleaning chưa có; `create_app()` mặc định chưa tạo CleaningService (503 đến khi nối repository thật).
 - P01 vòng 2: thêm quyền `01.submit_complaint` cho KH (gửi phản ánh, 01.03). KH chưa xem được phiếu/kết quả vì Order chưa gắn khách hàng/hợp đồng (chờ P05) — hiện fail closed.
 - P01 vòng 2: bàn giao 2 bước (QL đề xuất, người nhận xác nhận). Vẫn chưa có dữ liệu ca để kiểm tra "thuộc ca mới"; lịch sử làm lại/bàn giao chưa lưu.
+
+- [P04] Ma trận `admin/domain.py` hiện chỉ có `04.upload_photo` (VH, VS) và `04.return_or_approve` (GS), trong khi use case còn nhận việc, xác nhận QR, đồng bộ offline và kiểm tra. Tạm dùng quyền worker `04.upload_photo` cho thao tác hiện trường và `04.return_or_approve` cho GS kiểm tra; P07 cần xác nhận hoặc cấp quyền riêng theo UC, giữ kiểm tra site + zone/resource.
+- [P04] Schema `mobile.checkins` chưa có thiết bị; `mobile.evidence` chưa có khóa idempotency và chỉ tham chiếu `sys.files`; `clean.inspections` có attempt nhưng chưa có liên kết bảo toàn kết quả đầu tiên khi kiểm tra lại. Tạm giữ thiết bị trong access context đã xác thực, lưu metadata do server tính và yêu cầu P01 ghi kiểm tra qua service, bất biến attempt đầu tiên; Claude cần chốt cột/liên kết schema trước repository PostgreSQL.
+- [P04/04.04] Schema chưa lưu biên nhận gói việc đã tải theo thiết bị/tài khoản và phiên bản. Tạm coi mỗi bản ghi tải trong gói là allowlist server-side có phiên bản; Claude cần chọn bảng/cột bền vững và transaction chung để ghi thao tác + `sync_ops` receipt, còn P01 cung cấp cập nhật phần việc có điều kiện theo cùng transaction.
+- [P04/A2] Thời điểm thao tác `happened_at` do client khai; cần chốt cách xác thực đồng hồ thiết bị và mức lệch cho phép ngoài giới hạn tương lai hiện tại.
+- [P04/A3] Hai thiết bị của cùng người gửi cùng loại thao tác lệch thứ tự có được chấp nhận không? Hiện thao tác có thời điểm cũ hơn thao tác đã ghi bị từ chối; cần chốt quy tắc gom thứ tự liên thiết bị.
+- [P04/A4] Mọi HTTP 401 hiện làm trống hàng đợi ngoại tuyến. Cần xác nhận có áp dụng cho mọi 401 hay chỉ khi phiên đăng nhập hết hạn/không hợp lệ.
+- [P04/A5] Có tải lại gói việc khi còn thao tác “Nhận việc” đang chờ gửi không? Cần chốt cách đối soát thao tác chờ với phiên bản/trạng thái mới trong gói.

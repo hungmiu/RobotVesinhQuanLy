@@ -41,3 +41,11 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - [ ] `CleaningSlotPublisher` tạo phiếu bằng tài khoản hệ thống (`system_actor`); cần định nghĩa tài khoản hệ thống thật khi nối vào `create_app`. Phiếu do hệ thống tạo không ràng buộc "người tạo không được kiểm tra".
 - [ ] Publish/đối soát hiện chạy trong bộ nhớ; với PostgreSQL phải nằm trong cùng giao dịch hoặc dùng outbox để tránh lệch hợp đồng<->phiếu khi lỗi giữa chừng.
 - [ ] `create_app` chưa khởi tạo các service thật và chưa nối CleaningService vào ContractsService (chỉ có trong test e2e).
+
+## Kiểm toán bảo mật T2-2 (đã sửa 7 BLOCKING; còn lại)
+- [ ] Một user QL được cấp rõ cả `05.approve_obligation` và `05.confirm_provider` có thể vừa duyệt nghĩa vụ vừa xác nhận chốt kỳ cho bên cung cấp. Cần luật ở luồng cấp quyền (07.03–07.06, chưa làm): cấm cấp đồng thời hai quyền này cho cùng người, hoặc kiểm tra thêm ở service + test.
+- [ ] Lượt chạy `needs_reconciliation` chưa ghép chỉ VH được giao đối soát được; GS/QL bị 403. Cần quy trình cho giám sát đối soát lượt chưa ghép (câu hỏi cho người dùng).
+- [ ] Lượt chạy chưa ghép (`assignment_id=None`) vẫn bị người giữ `02.record_run` khác ghi đè (chưa ảnh hưởng số đếm nghĩa vụ).
+- [ ] `GET /api/resources/commands/{request_id}` cho mọi VH cùng cơ sở đọc lệnh của người khác (UUID khó đoán): ràng buộc theo người được giao.
+- [ ] Chuyển kho: `db/schema/0001_initial.sql` bảng `stock.transfers` chưa có `sender_id`, `sender_confirmed_by_id`, `receiver_confirmed_by_id`; phải thêm cột + backfill khi làm migration. Transfer cũ không có sender bị từ chối nhận. `create_transfer`/`receive_transfer` chưa bọc giao dịch (tồn kho có thể lệch khi lỗi giữa chừng).
+- [ ] Quyền đọc: QL (`05.view_targets`) thấy customer toàn org; HT/KT đọc dashboard vận hành rộng; `/balances` dùng quyền thao tác khác để đọc; `X-Device-Id` do client khai (xem QUESTIONS.md).

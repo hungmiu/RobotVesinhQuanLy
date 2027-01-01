@@ -69,11 +69,18 @@ class PgInventoryRepository:
     def _connection(self) -> Iterator[Connection]:
         active = self._active.get()
         if active is not None:
-            yield active
+            try:
+                with active.transaction():
+                    yield active
+            except (DatabaseConflictError, DatabaseReferenceError, DatabaseConstraintError) as error:
+                self._raise_business_error(error)
+            except (UniqueViolation, ForeignKeyViolation, CheckViolation) as error:
+                self._raise_business_error(error)
             return
         try:
             with self._connect() as conn:
-                yield conn
+                with conn.transaction():
+                    yield conn
         except (DatabaseConflictError, DatabaseReferenceError, DatabaseConstraintError) as error:
             self._raise_business_error(error)
         except (UniqueViolation, ForeignKeyViolation, CheckViolation) as error:

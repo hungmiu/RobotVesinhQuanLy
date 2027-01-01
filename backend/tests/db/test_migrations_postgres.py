@@ -1,4 +1,8 @@
 """Chạy migration thật trên PostgreSQL tạm (pgserver). Bỏ qua nếu không có pgserver/psycopg."""
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from uuid import uuid4
+
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
@@ -200,6 +204,74 @@ def test_contract_migration_backfills_scope_approval_and_insert_order(tmp_path):
         )
 
 
+@pytest.mark.parametrize(
+    ("case", "marker", "message"),
+    [
+        (
+            "customer",
+            "existing contract.customers have blank code/name",
+            "existing contract.customers have blank code/name",
+        ),
+        (
+            "term_actor",
+            "existing contract.terms contain invalid maker_id/approved_by_id values",
+            "existing contract.terms contain invalid maker_id/approved_by_id values",
+        ),
+        (
+            "obligation_scope",
+            "existing obligations have a site/term pair missing from backfilled contract.term_sites",
+            "existing obligations have a site/term pair missing from backfilled contract.term_sites",
+        ),
+    ],
+)
+def test_contract_migration_prechecks_explain_legacy_data_violations(conn, case, marker, message):
+    migration_path = Path(__file__).resolve().parents[3] / "db" / "migrations" / "versions" / "0010_contracts_repository.py"
+    spec = spec_from_file_location("contracts_0010_precheck_test", migration_path)
+    migration = module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(migration)
+    precheck = next(statement for statement in migration.statements() if marker in statement)
+
+    with pytest.raises(RuntimeError, match="rollback precheck fixture"):
+        with conn.transaction():
+            conn.execute("SET LOCAL session_replication_role = 'replica'")
+            if case == "customer":
+                conn.execute("ALTER TABLE contract.customers DROP CONSTRAINT ck_contract_customers_values")
+                conn.execute(
+                    "INSERT INTO contract.customers(id,org_id,code,name) VALUES (%s,%s,'','   ')",
+                    (uuid4(), uuid4()),
+                )
+            elif case == "term_actor":
+                conn.execute("ALTER TABLE contract.terms DROP CONSTRAINT fk_contract_terms_maker")
+                conn.execute("ALTER TABLE contract.terms DROP CONSTRAINT fk_contract_terms_approver")
+                conn.execute("ALTER TABLE contract.terms DROP CONSTRAINT ck_contract_terms_values")
+                conn.execute(
+                    "INSERT INTO contract.terms(id,contract_id,revision,valid,file_id,state,maker_id,approved_by_id) "
+                    "VALUES (%s,%s,1,'[2026-01-01,2027-01-01)'::tstzrange,%s,'approved',%s,%s)",
+                    (uuid4(), uuid4(), uuid4(), uuid4(), uuid4()),
+                )
+            else:
+                site_id, term_id, approval_id, maker_id = uuid4(), uuid4(), uuid4(), uuid4()
+                conn.execute(
+                    "INSERT INTO iam.approvals(id,site_id,kind,target_type,target_id,revision,maker_id,decision) "
+                    "VALUES (%s,%s,'precheck-test','obligation',%s,1,%s,'pending')",
+                    (approval_id, site_id, uuid4(), maker_id),
+                )
+                conn.execute(
+                    "INSERT INTO contract.obligations(id,site_id,term_id,zone_ver_id,service_id,code,unit,qty,"
+                    "cadence,criteria,approval_id,maker_id,state) "
+                    "VALUES (%s,%s,%s,%s,%s,'PRECHECK','m2',1,'{}','{}',%s,%s,'draft')",
+                    (uuid4(), site_id, term_id, uuid4(), uuid4(), approval_id, maker_id),
+                )
+
+            try:
+                with conn.transaction():
+                    conn.execute(precheck)
+            except psycopg.Error as error:
+                assert message in str(error)
+            else:
+                pytest.fail(f"migration precheck accepted invalid {case} data")
+            raise RuntimeError("rollback precheck fixture")
 def test_session_token_hash_is_required_and_unique(conn):
     import uuid
     u = conn.execute("insert into iam.users(issuer,subject,display_name,state) values ('i',%s,'u','active') returning id",

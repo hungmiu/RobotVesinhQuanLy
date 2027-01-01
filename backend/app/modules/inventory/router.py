@@ -284,11 +284,10 @@ def create_transfer(
     service: InventoryService = Depends(get_inventory_service),
 ):
     _require(context, "06.post_ledger", body.from_warehouse_id)
-    _require(context, "06.post_ledger", body.to_warehouse_id)
     _require_org(context, _call(lambda: service.lot_org_id(body.lot_id)))
     return _call(lambda: service.create_transfer(
         context.site_id, body.from_warehouse_id, body.to_warehouse_id, body.lot_id, body.quantity,
-        transfer_id=body.id,
+        actor_id=context.user_id, transfer_id=body.id,
     ))
 
 

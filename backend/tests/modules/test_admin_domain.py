@@ -139,7 +139,7 @@ def test_p05_permissions_are_reachable_only_with_explicit_grant():
 
     now = datetime.now(timezone.utc)
     site, user = uuid4(), uuid4()
-    holders = {"05.approve_obligation": Role.QT, "05.confirm_provider": Role.QL, "05.respond_sign": Role.KH}
+    holders = {"05.approve_obligation": Role.QL, "05.confirm_provider": Role.QL, "05.respond_sign": Role.KH}
     for perm, role in holders.items():
         assert perm in CONDITIONAL
 

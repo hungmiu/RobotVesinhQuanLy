@@ -290,7 +290,7 @@ class InventoryService:
 
     def create_transfer(
         self, site_id: UUID, from_warehouse_id: UUID, to_warehouse_id: UUID, lot_id: UUID,
-        quantity: Decimal, *, transfer_id: UUID | None = None,
+        quantity: Decimal, *, actor_id: UUID, transfer_id: UUID | None = None,
     ) -> Transfer:
         transfer_id = transfer_id or uuid4()
         existing = self.repository.get_transfer(transfer_id)
@@ -298,14 +298,17 @@ class InventoryService:
             source, destination = self._warehouse(existing.from_warehouse_id), self._warehouse(existing.to_warehouse_id)
             if source.site_id != site_id or destination.site_id != site_id:
                 raise InventoryNotFoundError("không tìm thấy điều chuyển trong cơ sở")
-            if (existing.from_warehouse_id, existing.to_warehouse_id, existing.lot_id, existing.shipped) != \
-                    (from_warehouse_id, to_warehouse_id, lot_id, quantity):
+            if (existing.from_warehouse_id, existing.to_warehouse_id, existing.lot_id, existing.shipped,
+                    existing.sender_id) != (from_warehouse_id, to_warehouse_id, lot_id, quantity, actor_id):
                 raise InventoryConflictError("mã điều chuyển đã dùng cho nội dung khác")
             return existing
         source_wh, destination_wh = self._warehouse(from_warehouse_id), self._warehouse(to_warehouse_id)
         if source_wh.site_id != site_id or destination_wh.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
-        transfer = Transfer(transfer_id, from_warehouse_id, to_warehouse_id, lot_id, quantity)
+        transfer = Transfer(
+            transfer_id, from_warehouse_id, to_warehouse_id, lot_id, quantity,
+            sender_id=actor_id, sender_confirmed_by_id=actor_id,
+        )
         source = self._balance_for(site_id, from_warehouse_id, lot_id)
         next_source, shipped = ship_transfer(source, transfer)
         self.repository.put_balance(next_source)
@@ -319,6 +322,10 @@ class InventoryService:
         from_wh, to_wh = self._warehouse(transfer.from_warehouse_id), self._warehouse(transfer.to_warehouse_id)
         if from_wh.site_id != site_id or to_wh.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy điều chuyển trong cơ sở")
+        if transfer.sender_id is None:
+            raise InventoryConflictError("điều chuyển thiếu người xác nhận gửi")
+        if transfer.sender_id == actor_id:
+            raise InventoryConflictError("người xác nhận gửi không được tự xác nhận nhận hàng")
         existing = self.repository.get_document_by_code(site_id, code)
         if existing is not None:
             if existing.kind is not DocumentKind.RECEIPT or existing.transfer_id != transfer_id \
@@ -328,6 +335,7 @@ class InventoryService:
             return transfer
         destination = self._balance_for(site_id, transfer.to_warehouse_id, transfer.lot_id)
         next_destination, received = receive_transfer(destination, transfer, quantity)
+        received = replace(received, receiver_confirmed_by_id=actor_id)
         receipt = StockDocument(
             uuid4(), site_id, transfer.to_warehouse_id, code, DocumentKind.RECEIPT, DocumentState.POSTED,
             actor_id,

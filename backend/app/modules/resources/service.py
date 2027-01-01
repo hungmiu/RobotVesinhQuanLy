@@ -42,6 +42,10 @@ class ResourcesConflictError(ValueError):
     """A resource operation conflicts with an existing state or schedule."""
 
 
+class ResourcesForbiddenError(PermissionError):
+    """The caller is authenticated but is not assigned to this resource operation."""
+
+
 class CommandUnavailableError(RuntimeError):
     """Robot command integration is not configured and explicitly enabled."""
 
@@ -178,8 +182,21 @@ class ResourcesService:
             self.repository.put_roster(roster)
         return roster
 
-    def list_employees(self, org_id: UUID) -> list[Employee]:
-        return self.repository.list_employees(org_id)
+    def list_employees(
+        self, org_id: UUID, *, site_id: UUID | None = None, now: datetime | None = None,
+    ) -> list[Employee]:
+        employees = self.repository.list_employees(org_id)
+        if site_id is None:
+            return employees
+        if now is None:
+            raise ValueError("cần thời điểm máy chủ để lọc nhân viên theo cơ sở")
+        self._aware(now, "thời điểm lọc nhân viên")
+        rostered_ids = {
+            roster.employee_id
+            for roster in self.repository.list_rosters(site_id)
+            if roster.state == "active" and roster.start_at <= now < roster.end_at
+        }
+        return [employee for employee in employees if employee.id in rostered_ids]
 
     def employee_for_user(self, org_id: UUID, user_id: UUID) -> Employee:
         matches = [employee for employee in self.repository.list_employees(org_id) if employee.user_id == user_id]
@@ -318,6 +335,7 @@ class ResourcesService:
         minutes: Decimal | int | None,
         warning: bool,
         *,
+        actor_id: UUID,
         assignment_id: UUID | None = None,
     ) -> Run:
         self._required(external_run, "mã lượt")
@@ -333,6 +351,8 @@ class ResourcesService:
         if start_at < placement.placed_at or (placement.removed_at is not None and start_at >= placement.removed_at):
             raise ResourcesConflictError("lượt chạy nằm ngoài thời kỳ bố trí robot")
         assignment = self._assignment(site_id, assignment_id) if assignment_id is not None else None
+        if assignment is not None:
+            self._require_assignment_actor(assignment, actor_id)
         if assignment is not None and (
             assignment.robot_id != placement.robot_id
             or not overlaps(
@@ -352,6 +372,8 @@ class ResourcesService:
                     self.repository.get_assignment(site_id, existing.assignment_id)
                     if existing.assignment_id else None
                 )
+                if linked_assignment is not None:
+                    self._require_assignment_actor(linked_assignment, actor_id)
                 updated = replace(
                     existing, start_at=start_at, end_at=end_at, status=status, area_m2=area_m2,
                     minutes=Decimal(minutes) if minutes is not None else None, warning=warning,
@@ -370,11 +392,14 @@ class ResourcesService:
             self.repository.put_run(run)
             return self._count_run_obligation(run, assignment) if assignment is not None else run
 
-    def reconcile_run(self, site_id: UUID, run_id: UUID, assignment_id: UUID) -> Run:
+    def reconcile_run(self, site_id: UUID, run_id: UUID, assignment_id: UUID, *, actor_id: UUID) -> Run:
         run = next((r for r in self.repository.list_runs(site_id) if r.id == run_id), None)
         if run is None:
             raise ResourcesNotFoundError("không tìm thấy lượt chạy trong cơ sở")
         assignment = self._assignment(site_id, assignment_id)
+        if run.assignment_id is not None and run.assignment_id != assignment.id:
+            raise ResourcesConflictError("lượt chạy đã ghép với một phân công khác")
+        self._require_assignment_actor(assignment, actor_id)
         placement = self._placement(site_id, run.placement_id)
         if assignment.robot_id != placement.robot_id or not overlaps(
             assignment.start_at, assignment.end_at,
@@ -555,9 +580,16 @@ class ResourcesService:
             self.repository.put_binding(row)
         return row
 
-    def return_device(self, site_id: UUID, binding_id: UUID, *, returned_at: datetime, lost: bool = False) -> Binding:
+    def return_device(
+        self, site_id: UUID, binding_id: UUID, *, actor_id: UUID, returned_at: datetime,
+        lost: bool = False, allow_any: bool = False,
+    ) -> Binding:
         self._aware(returned_at, "thời điểm thu hồi")
         row = self._binding(site_id, binding_id)
+        if not allow_any:
+            employee = self._employee(row.employee_id)
+            if employee.user_id is None or employee.user_id != actor_id:
+                raise ResourcesForbiddenError("chỉ người giữ phiên thiết bị mới được thu hồi")
         if row.state is not BindingState.ACTIVE or returned_at < row.start_at:
             raise ResourcesConflictError("phiên thiết bị không thể thu hồi tại thời điểm này")
         updated = replace(
@@ -571,19 +603,30 @@ class ResourcesService:
         self.repository.delete_position(row.employee_id)
         return updated
 
-    def list_bindings(self, site_id: UUID) -> list[Binding]:
-        return self.repository.list_bindings(site_id)
+    def list_bindings(self, site_id: UUID, *, employee_id: UUID | None = None) -> list[Binding]:
+        bindings = self.repository.list_bindings(site_id)
+        if employee_id is None:
+            return bindings
+        return [binding for binding in bindings if binding.employee_id == employee_id]
 
     # UC 02.08: accept only coarse, already mapped identifiers; coordinates are not modeled.
     def ingest_position(
         self, *, site_id: UUID, binding_id: UUID, source_id: UUID, floor_id: UUID,
         zone_id: UUID | None, map_id: UUID | None, calibrated: bool,
         precision: str, measured_at: datetime, received_at: datetime, expires_at: datetime,
+        actor_id: UUID,
     ) -> Position | None:
         self._aware(measured_at, "thời điểm đo")
         self._aware(received_at, "thời điểm nhận")
         self._aware(expires_at, "hạn vị trí")
         binding = self._binding(site_id, binding_id)
+        employee = self._employee(binding.employee_id)
+        if employee.user_id is None or employee.user_id != actor_id:
+            raise ResourcesForbiddenError("chỉ chủ sở hữu phiên thiết bị mới được gửi vị trí")
+        if source_id != binding.device_id:
+            raise ResourcesConflictError("nguồn vị trí không khớp thiết bị của phiên gán")
+        if self._device(binding.device_id).state != "ready":
+            raise ResourcesConflictError("thiết bị gửi vị trí không hoạt động")
         if (
             binding.state is not BindingState.ACTIVE
             or not (binding.start_at <= measured_at < binding.end_at)
@@ -645,6 +688,9 @@ class ResourcesService:
         if not self.commands_enabled or self.command_adapter is None:
             raise CommandUnavailableError("API điều khiển robot chưa được bật bởi tích hợp hãng")
         assignment = self._assignment(site_id, assignment_id)
+        assigned_employee = self._employee(assignment.employee_id)
+        if assigned_employee.user_id is None or assigned_employee.user_id != actor_id:
+            raise ResourcesForbiddenError("chỉ nhân viên được giao mới được điều khiển robot cho phân công này")
         if assignment.robot_id is None:
             raise ResourcesConflictError("phân công hiện không đủ điều kiện điều khiển robot")
         model = self._model(self._robot(assignment.robot_id).model_id)
@@ -740,6 +786,11 @@ class ResourcesService:
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy phân công trong cơ sở")
         return value
+
+    def _require_assignment_actor(self, assignment: Assignment, actor_id: UUID) -> None:
+        employee = self._employee(assignment.employee_id)
+        if employee.user_id is None or employee.user_id != actor_id:
+            raise ResourcesForbiddenError("chỉ nhân viên được giao mới được ghi hoặc đối chiếu lượt này")
 
     def _rework(self, site_id: UUID, rework_id: UUID) -> Rework:
         value = self.repository.get_rework(site_id, rework_id)

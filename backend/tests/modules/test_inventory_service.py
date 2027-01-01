@@ -89,16 +89,24 @@ def test_robot_type_lookup_rejects_robot_outside_site(inventory):
 def test_transfer_decrements_source_and_only_increments_destination_on_receipt(inventory):
     repo, service, site, actor, warehouse, destination, _, lot = inventory
     transfer_id = uuid4()
-    transfer = service.create_transfer(site, warehouse.id, destination.id, lot.id, Decimal("4"), transfer_id=transfer_id)
-    assert service.create_transfer(site, warehouse.id, destination.id, lot.id, Decimal("4"), transfer_id=transfer_id) == transfer
+    transfer = service.create_transfer(
+        site, warehouse.id, destination.id, lot.id, Decimal("4"), actor_id=actor, transfer_id=transfer_id,
+    )
+    assert transfer.sender_id == actor
+    assert transfer.sender_confirmed_by_id == actor
+    assert service.create_transfer(
+        site, warehouse.id, destination.id, lot.id, Decimal("4"), actor_id=actor, transfer_id=transfer_id,
+    ) == transfer
     assert repo.get_balance(site, warehouse.id, lot.id).on_hand == Decimal("6")
     assert repo.get_balance(site, destination.id, lot.id) is None
     assert transfer.in_transit == Decimal("4")
 
-    transfer = service.receive_transfer(site, transfer.id, Decimal("3"), code="RCV-1", actor_id=actor)
+    receiver = uuid4()
+    transfer = service.receive_transfer(site, transfer.id, Decimal("3"), code="RCV-1", actor_id=receiver)
     assert repo.get_balance(site, destination.id, lot.id).on_hand == Decimal("3")
     assert transfer.in_transit == Decimal("1")
-    assert service.receive_transfer(site, transfer.id, Decimal("3"), code="RCV-1", actor_id=actor) == transfer
+    assert transfer.receiver_confirmed_by_id == receiver
+    assert service.receive_transfer(site, transfer.id, Decimal("3"), code="RCV-1", actor_id=receiver) == transfer
     assert repo.get_balance(site, destination.id, lot.id).on_hand == Decimal("3")
     receipt = repo.get_document_by_code(site, "RCV-1")
     assert receipt.transfer_id == transfer.id

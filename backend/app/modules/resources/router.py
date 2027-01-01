@@ -47,7 +47,7 @@ from .schemas import (
     RunRead,
     ShiftRead,
 )
-from .service import CommandUnavailableError, ResourcesNotFoundError, ResourcesService
+from .service import CommandUnavailableError, ResourcesForbiddenError, ResourcesNotFoundError, ResourcesService
 
 
 router = APIRouter(prefix="/api/resources", tags=["resources"])
@@ -97,6 +97,8 @@ def _call(operation):
         return operation()
     except ResourcesNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ResourcesForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -112,10 +114,14 @@ def list_employees(
     context: ResourcesAccessContext = Depends(get_access_context),
     service: ResourcesService = Depends(get_resources_service),
 ):
-    _require_any(context, ("02.catalog", "02.assign", "02.record_run", "02.view_runs", "02.maintain_robot"))
+    _require_any(context, ("02.catalog", "02.assign", "02.record_run", "02.accept_part", "02.view_runs", "02.maintain_robot"))
     if context.org_id is None:
         raise HTTPException(status_code=503, detail="resources organization context is not configured")
-    return service.list_employees(context.org_id)
+    if any(_allowed(context, permission) for permission in (
+        "02.catalog", "02.assign", "02.view_runs", "02.maintain_robot",
+    )):
+        return service.list_employees(context.org_id)
+    return service.list_employees(context.org_id, site_id=context.site_id, now=context.now)
 
 
 @router.post("/employees", response_model=EmployeeRead, status_code=status.HTTP_201_CREATED)
@@ -268,7 +274,7 @@ def create_run(
     return _call(lambda: service.record_run(
         context.site_id, body.placement_id, body.source_id, body.external_run,
         body.start_at, body.end_at, body.status, body.area_m2, body.minutes,
-        body.warning, assignment_id=body.assignment_id,
+        body.warning, actor_id=context.user_id, assignment_id=body.assignment_id,
     ))
 
 
@@ -280,7 +286,9 @@ def reconcile_run(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require(context, "02.record_run")
-    return _call(lambda: service.reconcile_run(context.site_id, run_id, body.assignment_id))
+    return _call(lambda: service.reconcile_run(
+        context.site_id, run_id, body.assignment_id, actor_id=context.user_id,
+    ))
 
 
 @router.get("/reworks", response_model=list[ReworkRead])
@@ -468,7 +476,10 @@ def list_bindings(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require_any(context, ("02.assign", "02.accept_part"))
-    return service.list_bindings(context.site_id)
+    if _allowed(context, "02.assign"):
+        return service.list_bindings(context.site_id)
+    employee = _actor_employee(context, service)
+    return service.list_bindings(context.site_id, employee_id=employee.id)
 
 
 @router.post("/bindings", response_model=BindingRead, status_code=status.HTTP_201_CREATED)
@@ -494,7 +505,8 @@ def return_binding(
 ):
     _require_any(context, ("02.assign", "02.accept_part"))
     return _call(lambda: service.return_device(
-        context.site_id, binding_id, returned_at=body.returned_at, lost=body.lost,
+        context.site_id, binding_id, actor_id=context.user_id,
+        returned_at=body.returned_at, lost=body.lost, allow_any=_allowed(context, "02.assign"),
     ))
 
 
@@ -504,13 +516,12 @@ def ingest_position(
     context: ResourcesAccessContext = Depends(get_access_context),
     service: ResourcesService = Depends(get_resources_service),
 ):
-    # Position senders use the configured integration permission available to QT.
-    _require(context, "03.configure")
+    _require_any(context, ("02.record_run", "02.accept_part"))
     return _call(lambda: service.ingest_position(
         site_id=context.site_id, binding_id=body.binding_id, source_id=body.source_id,
         floor_id=body.floor_id, zone_id=body.zone_id, map_id=body.map_id,
         calibrated=body.calibrated, precision=body.precision, measured_at=body.measured_at,
-        received_at=context.now, expires_at=body.expires_at,
+        received_at=context.now, expires_at=body.expires_at, actor_id=context.user_id,
     ))
 
 
@@ -520,5 +531,5 @@ def get_position(
     context: ResourcesAccessContext = Depends(get_access_context),
     service: ResourcesService = Depends(get_resources_service),
 ):
-    _require_any(context, ("02.assign", "02.view_runs", "02.configure"))
+    _require_any(context, ("02.assign", "02.view_runs"))
     return service.get_position(context.site_id, employee_id, now=context.now)

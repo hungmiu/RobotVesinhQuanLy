@@ -228,6 +228,9 @@ class Transfer:
     shipped: Decimal
     received: Decimal = ZERO
     state: str = "draft"
+    sender_id: UUID | None = None
+    sender_confirmed_by_id: UUID | None = None
+    receiver_confirmed_by_id: UUID | None = None
 
     def __post_init__(self) -> None:
         _positive(self.shipped, "lượng điều chuyển")

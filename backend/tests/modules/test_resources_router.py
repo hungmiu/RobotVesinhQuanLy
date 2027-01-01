@@ -7,11 +7,12 @@ import pytest
 from pydantic import ValidationError
 
 from app.modules.admin.domain import Grant, Role
-from app.modules.resources.domain import Employee, Placement, Robot, RobotModel, Roster, Shift, WearableDevice
+from app.modules.resources.domain import Assignment, Employee, Placement, Robot, RobotModel, Roster, Shift, WearableDevice
 from app.modules.resources.repository import InMemoryResourcesRepository
 from app.modules.resources.router import (
     AssignmentCreate,
     ResourcesAccessContext,
+    BindingReturn,
     create_assignment,
     create_run,
     complete_rework,
@@ -19,6 +20,8 @@ from app.modules.resources.router import (
     get_position,
     get_access_context,
     ingest_position,
+    list_employees,
+    list_bindings,
     list_placements,
     verify_rework,
     withdraw_placement,
@@ -42,6 +45,8 @@ from app.modules.resources.router import (
     create_rework,
     reassign_assignment,
     reconcile_run,
+    request_robot_command,
+    return_binding,
     update_robot_state,
 )
 
@@ -116,7 +121,62 @@ def test_robot_command_contract_forbids_unknown_fields_and_actions():
         RobotCommandCreate(assignment_id=uuid4(), action="start", robot_id=uuid4())
 
 
-def test_qt_can_ingest_position_with_03_configure_permission():
+def test_robot_command_is_limited_to_the_assigned_employee():
+    context, service, employee, robot, shift, _ = setup(Role.VH)
+    now = datetime.now(timezone.utc)
+    assignment = Assignment(
+        uuid4(), context.site_id, uuid4(), employee.id, robot.id, shift.id,
+        now - timedelta(minutes=1), now + timedelta(hours=1), "cleaning", "wet_scrub", uuid4(),
+    )
+    service.repository.put_assignment(assignment)
+
+    class Adapter:
+        submitted = []
+
+        def submit(self, *, placement, request_id, action):
+            self.submitted.append((request_id, action))
+            return "accepted"
+
+        def lookup(self, *, placement, request_id):
+            return None
+
+    class Verifier:
+        def is_verified(self, *, site_id, model_id, capability, action):
+            return True
+
+    adapter = Adapter()
+    service.commands_enabled = True
+    service.command_adapter = adapter
+    service.command_capability_verifier = Verifier()
+
+    other_user = uuid4()
+    other_context = ResourcesAccessContext(
+        other_user, context.site_id,
+        [Grant(
+            other_user, context.site_id, Role.VH, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}), explicit=frozenset({"02.run_robot"}),
+        )],
+        NOW, context.org_id,
+    )
+    with pytest.raises(HTTPException) as error:
+        request_robot_command(
+            RobotCommandCreate(assignment_id=assignment.id, action="start"),
+            context=other_context,
+            service=service,
+        )
+    assert error.value.status_code == 403
+    assert adapter.submitted == []
+
+    command = request_robot_command(
+        RobotCommandCreate(assignment_id=assignment.id, action="start"),
+        context=context,
+        service=service,
+    )
+    assert command.actor_id == context.user_id
+    assert adapter.submitted == [(command.request_id, "start")]
+
+
+def test_qt_cannot_read_or_ingest_employee_positions():
     context, service, employee, _, shift, _ = setup(Role.QT)
     device = service.add_device(WearableDevice(uuid4(), context.org_id, "WR-POS"))
     binding = service.bind_device(
@@ -124,16 +184,140 @@ def test_qt_can_ingest_position_with_03_configure_permission():
         start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
     )
 
-    position = ingest_position(
-        PositionIngest(
-            binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(), calibrated=True,
-            precision="floor", measured_at=NOW, expires_at=NOW + timedelta(minutes=1),
-        ),
-        context=context,
-        service=service,
+    body = PositionIngest(
+        binding_id=binding.id, source_id=device.id, floor_id=uuid4(), calibrated=True,
+        precision="floor", measured_at=NOW, expires_at=NOW + timedelta(minutes=1),
+    )
+    with pytest.raises(HTTPException) as post_error:
+        ingest_position(body, context=context, service=service)
+    assert post_error.value.status_code == 403
+    with pytest.raises(HTTPException) as get_error:
+        get_position(employee.id, context=context, service=service)
+    assert get_error.value.status_code == 403
+
+
+@pytest.mark.parametrize("role", [Role.VH, Role.VS])
+def test_worker_employee_list_is_limited_to_current_site_shift(role):
+    context, service, employee_a, _, _, _ = setup(role)
+    site_b = uuid4()
+    employee_b = Employee(uuid4(), context.org_id, "EMP-B", "Binh", frozenset({"cleaning"}))
+    shift_b = Shift(uuid4(), site_b, NOW - timedelta(hours=1), NOW + timedelta(hours=2))
+    service.repository.put_employee(employee_b)
+    service.repository.put_shift(shift_b)
+    service.repository.put_roster(
+        Roster(uuid4(), site_b, employee_b.id, shift_b.id, shift_b.start_at, shift_b.end_at),
     )
 
-    assert position.binding_id == binding.id
+    worker_list = list_employees(context=context, service=service)
+    assert {row.id for row in worker_list} == {employee_a.id}
+
+    qt_context = ResourcesAccessContext(
+        context.user_id, context.site_id,
+        [Grant(
+            context.user_id, context.site_id, Role.QT, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW, context.org_id,
+    )
+    catalog_list = list_employees(context=qt_context, service=service)
+    assert {row.id for row in catalog_list} == {employee_a.id, employee_b.id}
+    ql_context = ResourcesAccessContext(
+        context.user_id, context.site_id,
+        [Grant(
+            context.user_id, context.site_id, Role.QL, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW, context.org_id,
+    )
+    manager_list = list_employees(context=ql_context, service=service)
+    assert {row.id for row in manager_list} == {employee_a.id, employee_b.id}
+
+
+def test_vs_sees_and_returns_only_own_binding_while_ql_can_manage_others():
+    context, service, owner, _, shift, _ = setup(Role.VS)
+    owner_device = service.add_device(WearableDevice(uuid4(), context.org_id, "WR-VS-OWN"))
+    owner_binding = service.bind_device(
+        site_id=context.site_id, device_id=owner_device.id, employee_id=owner.id, shift_id=shift.id,
+        start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
+    )
+    another_user = uuid4()
+    another_employee = Employee(
+        uuid4(), context.org_id, "EMP-VS-OTHER", "Other worker", frozenset({"cleaning"}), user_id=another_user,
+    )
+    service.repository.put_employee(another_employee)
+    other_device = service.add_device(WearableDevice(uuid4(), context.org_id, "WR-VS-OTHER"))
+    other_binding = service.bind_device(
+        site_id=context.site_id, device_id=other_device.id, employee_id=another_employee.id, shift_id=shift.id,
+        start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
+    )
+
+    visible = list_bindings(context=context, service=service)
+    assert {row.id for row in visible} == {owner_binding.id}
+
+    own_lost = return_binding(
+        owner_binding.id, BindingReturn(returned_at=NOW, lost=True), context=context, service=service,
+    )
+    assert own_lost.state.value == "lost"
+    with pytest.raises(HTTPException) as error:
+        return_binding(
+            other_binding.id, BindingReturn(returned_at=NOW, lost=True), context=context, service=service,
+        )
+    assert error.value.status_code == 403
+    assert service.repository.get_binding(context.site_id, other_binding.id).state.value == "active"
+    assert service.repository.get_device(other_device.id).state == "ready"
+
+    ql_context = ResourcesAccessContext(
+        context.user_id, context.site_id,
+        [Grant(
+            context.user_id, context.site_id, Role.QL, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW, context.org_id,
+    )
+    returned_by_ql = return_binding(
+        other_binding.id, BindingReturn(returned_at=NOW, lost=True), context=ql_context, service=service,
+    )
+    assert returned_by_ql.state.value == "lost"
+    assert service.repository.get_device(other_device.id).state == "lost"
+
+
+def test_position_ingest_requires_owner_and_matching_bound_device():
+    context, service, employee, _, shift, _ = setup(Role.VH)
+    device = service.add_device(WearableDevice(uuid4(), context.org_id, "WR-OWNER"))
+    binding = service.bind_device(
+        site_id=context.site_id, device_id=device.id, employee_id=employee.id, shift_id=shift.id,
+        start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
+    )
+    valid_body = PositionIngest(
+        binding_id=binding.id, source_id=device.id, floor_id=uuid4(), calibrated=True,
+        precision="floor", measured_at=NOW, expires_at=NOW + timedelta(minutes=1),
+    )
+    accepted = ingest_position(valid_body, context=context, service=service)
+    assert accepted.binding_id == binding.id
+
+    other_user = uuid4()
+    other_context = ResourcesAccessContext(
+        other_user, context.site_id,
+        [Grant(
+            other_user, context.site_id, Role.VH, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW, context.org_id,
+    )
+    with pytest.raises(HTTPException) as owner_error:
+        ingest_position(valid_body, context=other_context, service=service)
+    assert owner_error.value.status_code == 403
+
+    with pytest.raises(HTTPException) as error:
+        ingest_position(
+            PositionIngest(
+                binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(), calibrated=True,
+                precision="floor", measured_at=NOW, expires_at=NOW + timedelta(minutes=1),
+            ),
+            context=context,
+            service=service,
+        )
+    assert error.value.status_code == 409
 
 
 def test_position_context_from_another_site_does_not_delete_owner_position():
@@ -144,9 +328,9 @@ def test_position_context_from_another_site_does_not_delete_owner_position():
         start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
     )
     position = service.ingest_position(
-        site_id=context.site_id, binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(),
+        site_id=context.site_id, binding_id=binding.id, source_id=device.id, floor_id=uuid4(),
         zone_id=None, map_id=None, calibrated=True, precision="floor", measured_at=NOW,
-        received_at=NOW, expires_at=NOW + timedelta(minutes=1),
+        received_at=NOW, expires_at=NOW + timedelta(minutes=1), actor_id=context.user_id,
     )
     other_site = uuid4()
     other_context = ResourcesAccessContext(
@@ -319,6 +503,87 @@ def test_router_rejects_run_write_using_another_sites_placement():
     assert error.value.status_code == 404
 
 
+def test_run_from_another_user_is_not_recorded_or_counted_for_assignment():
+    context, service, employee, robot, shift, placement = setup(Role.VH)
+    now = datetime.now(timezone.utc)
+    assignment = Assignment(
+        uuid4(), context.site_id, uuid4(), employee.id, robot.id, shift.id,
+        now - timedelta(minutes=1), now + timedelta(hours=1), "cleaning", "wet_scrub", uuid4(), uuid4(),
+    )
+    service.repository.put_assignment(assignment)
+    other_user = uuid4()
+    other_context = ResourcesAccessContext(
+        other_user, context.site_id,
+        [Grant(
+            other_user, context.site_id, Role.VH, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW, context.org_id,
+    )
+    body = RunCreate(
+        placement_id=placement.id, source_id=uuid4(), external_run="other-actor-run",
+        start_at=now, end_at=now + timedelta(minutes=10), status="complete", area_m2=10,
+        warning=False, assignment_id=assignment.id,
+    )
+
+    with pytest.raises(HTTPException) as error:
+        create_run(body, context=other_context, service=service)
+    assert error.value.status_code == 403
+    assert service.list_runs(context.site_id) == []
+    assert service.counted_obligations(context.site_id) == set()
+
+    recorded = create_run(body, context=context, service=service)
+    assert recorded.assignment_id == assignment.id
+    assert recorded.obligation_recorded is True
+
+    replay_without_assignment = RunCreate(
+        placement_id=placement.id, source_id=body.source_id, external_run=body.external_run,
+        start_at=now, end_at=now + timedelta(minutes=10), status="failed", area_m2=999,
+        warning=False,
+    )
+    with pytest.raises(HTTPException) as replay_error:
+        create_run(replay_without_assignment, context=other_context, service=service)
+    assert replay_error.value.status_code == 403
+    assert service.list_runs(context.site_id)[0].area_m2 == 10
+    assert service.list_runs(context.site_id)[0].obligation_recorded is True
+
+
+def test_another_user_cannot_reconcile_a_run_to_someone_elses_assignment():
+    context, service, employee, robot, shift, placement = setup(Role.VH)
+    assignment = service.create_assignment(
+        site_id=context.site_id, item_id=uuid4(), employee_id=employee.id, robot_id=robot.id,
+        shift_id=shift.id, start_at=NOW, end_at=NOW + timedelta(minutes=40),
+        required_skill="cleaning", required_capability="wet_scrub", assigned_by=context.user_id,
+        obligation_id=uuid4(),
+    )
+    pending = service.record_run(
+        context.site_id, placement.id, uuid4(), "pending-for-assignee", NOW, NOW + timedelta(minutes=10),
+        "complete", 10, 10, False, actor_id=context.user_id,
+    )
+    other_user = uuid4()
+    other_context = ResourcesAccessContext(
+        other_user, context.site_id,
+        [Grant(
+            other_user, context.site_id, Role.VH, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW, context.org_id,
+    )
+
+    with pytest.raises(HTTPException) as error:
+        reconcile_run(
+            pending.id, RunReconcile(assignment_id=assignment.id), context=other_context, service=service,
+        )
+    assert error.value.status_code == 403
+    assert service.list_runs(context.site_id)[0].assignment_id is None
+    assert service.counted_obligations(context.site_id) == set()
+
+    reconciled = reconcile_run(
+        pending.id, RunReconcile(assignment_id=assignment.id), context=context, service=service,
+    )
+    assert reconciled.obligation_recorded is True
+
+
 def test_reassign_endpoint_records_handover_and_keeps_obligation():
     context, service, employee, robot, shift, _ = setup(Role.QL)
     old = service.create_assignment(
@@ -353,7 +618,7 @@ def test_reconcile_endpoint_links_run_and_counts_the_obligation_once():
     )
     pending = service.record_run(
         context.site_id, placement.id, uuid4(), "pending-api", NOW, NOW + timedelta(minutes=10),
-        "complete", 10, 10, False,
+        "complete", 10, 10, False, actor_id=context.user_id,
     )
 
     result = reconcile_run(
@@ -377,7 +642,7 @@ def test_gs_can_view_runs_but_cannot_reconcile_them():
     )
     pending = service.record_run(
         context.site_id, placement.id, uuid4(), "pending-gs", NOW, NOW + timedelta(minutes=10),
-        "complete", 10, 10, False,
+        "complete", 10, 10, False, actor_id=context.user_id,
     )
 
     with pytest.raises(HTTPException) as error:

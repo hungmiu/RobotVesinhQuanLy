@@ -192,6 +192,9 @@ class TransferRead(ApiModel):
     received: Decimal
     in_transit: Decimal
     state: str
+    sender_id: UUID | None
+    sender_confirmed_by_id: UUID | None
+    receiver_confirmed_by_id: UUID | None
 
 
 class ConsumptionRead(ApiModel):

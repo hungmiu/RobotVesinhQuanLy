@@ -35,7 +35,7 @@ def setup_service():
     ))
     term = service.add_term(
         contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
-        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=user_id,
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=uuid4(),
     )
     return repo, service, org_id, site_id, user_id, customer, contract, term
 
@@ -169,6 +169,7 @@ def test_locked_settlement_rejects_edit_and_maker_cannot_confirm():
         service.update_settlement_lines(
             site_id=site_id, settlement_id=view.settlement.id,
             updates=[(occurrence.id, Decimal("81"), None)],
+            edited_by_id=uuid4(),
         )
     submitter_id = uuid4()
     submitted = service.submit_settlement(
@@ -178,6 +179,7 @@ def test_locked_settlement_rejects_edit_and_maker_cannot_confirm():
         service.update_settlement_lines(
             site_id=site_id, settlement_id=view.settlement.id,
             updates=[(line.occurrence_id, Decimal("50"), "corrected")],
+            edited_by_id=uuid4(),
         )
     with pytest.raises(ContractsRuleError, match="người trình"):
         service.confirm_settlement(
@@ -212,6 +214,11 @@ def test_two_parties_confirm_same_revision_and_return_requires_reason():
         decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
     )
     assert first.settlement.state is SettlementState.SUBMITTED
+    with pytest.raises(ContractsRuleError, match="bên này đã phản hồi"):
+        service.confirm_settlement(
+            site_id=site_id, settlement_id=view.settlement.id, side="customer", actor_id=uuid4(),
+            decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
+        )
     with pytest.raises(ContractsRuleError, match="hai bên"):
         service.confirm_settlement(
             site_id=site_id, settlement_id=view.settlement.id, side="provider", actor_id=first.confirmations[0].actor_id,
@@ -253,10 +260,109 @@ def test_reopen_creates_new_revision_and_keeps_previous_signed_version_immutable
     changed = service.update_settlement_lines(
         site_id=site_id, settlement_id=reopened.settlement.id,
         updates=[(occurrence.id, Decimal("70"), "reviewed")],
+        edited_by_id=uuid4(),
     )
     assert changed.lines[0].accepted_qty == Decimal("70")
     assert service.get_settlement_view(site_id=site_id, settlement_id=original.settlement.id).lines[0] == old_line
     assert changed.settlement.reopen_reason == "Đối chiếu lại"
+    with pytest.raises(ContractsRuleError, match="chỉ kỳ đã trình"):
+        service.confirm_settlement(
+            site_id=site_id, settlement_id=original.settlement.id, side="provider", actor_id=uuid4(),
+            decision="confirm", now=datetime(2026, 1, 5, tzinfo=UTC),
+        )
+
+
+def test_reopened_by_and_last_editor_cannot_confirm_the_new_revision():
+    _, service, site_id, maker_id, _, contract, _, occurrence = populated()
+    original = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    service.submit_settlement(
+        site_id=site_id, settlement_id=original.settlement.id, submitted_by_id=uuid4(),
+    )
+    reviewer_id = uuid4()
+    reopened = service.reopen_settlement(
+        site_id=site_id, settlement_id=original.settlement.id, reviewer_id=reviewer_id, reason="Review",
+    )
+    editor_id = uuid4()
+    edited = service.update_settlement_lines(
+        site_id=site_id, settlement_id=reopened.settlement.id,
+        updates=[(occurrence.id, Decimal("70"), "accepted with discrepancy")], edited_by_id=editor_id,
+    )
+    assert edited.settlement.reopened_by_id == reviewer_id
+    assert edited.settlement.last_edited_by_id == editor_id
+    submitted = service.submit_settlement(
+        site_id=site_id, settlement_id=reopened.settlement.id, submitted_by_id=uuid4(),
+    )
+    for actor_id in (reviewer_id, editor_id):
+        with pytest.raises(ContractsRuleError, match="không được tự xác nhận"):
+            service.confirm_settlement(
+                site_id=site_id, settlement_id=submitted.settlement.id, side="customer", actor_id=actor_id,
+                decision="confirm", now=datetime(2026, 1, 4, tzinfo=UTC),
+            )
+
+
+def test_settlement_line_shortfall_requires_reason_and_records_editor():
+    _, service, site_id, maker_id, _, contract, _, occurrence = populated()
+    view = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    with pytest.raises(ContractsRuleError, match="phải có lý do"):
+        service.update_settlement_lines(
+            site_id=site_id, settlement_id=view.settlement.id,
+            updates=[(occurrence.id, Decimal("70"), None)], edited_by_id=uuid4(),
+        )
+    editor_id = uuid4()
+    edited = service.update_settlement_lines(
+        site_id=site_id, settlement_id=view.settlement.id,
+        updates=[(occurrence.id, Decimal("70"), "chênh lệch sau kiểm tra")], edited_by_id=editor_id,
+    )
+    assert edited.lines[0].reason == "chênh lệch sau kiểm tra"
+    assert edited.settlement.last_edited_by_id == editor_id
+
+
+@pytest.mark.parametrize("qty", [Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-Infinity")])
+def test_settlement_update_rejects_non_finite_quantity_as_contract_rule_error(qty):
+    _, service, site_id, maker_id, _, contract, _, occurrence = populated()
+    view = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    with pytest.raises(ContractsRuleError, match="hữu hạn"):
+        service.update_settlement_lines(
+            site_id=site_id, settlement_id=view.settlement.id,
+            updates=[(occurrence.id, qty, "invalid")], edited_by_id=uuid4(),
+        )
+
+
+def test_order_result_provider_non_finite_quantity_is_a_contract_rule_error():
+    _, service, site_id, maker_id, _, contract, _, occurrence = populated()
+    service.order_result_provider = FixedResults([
+        OccurrenceOrderResult(occurrence.id, uuid4(), None, Decimal("sNaN")),
+    ])
+    with pytest.raises(ContractsRuleError, match="không hữu hạn"):
+        service.create_settlement(
+            site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+            period_end=date(2026, 1, 1), maker_id=maker_id,
+        )
+
+
+def test_multiple_results_for_one_occurrence_use_maximum_not_sum():
+    repo, service, site_id, maker_id, _, contract, _, occurrence = populated()
+    occurrence = replace(occurrence, qty=Decimal("100"))
+    repo.replace_occurrence(occurrence)
+    service.order_result_provider = FixedResults([
+        OccurrenceOrderResult(occurrence.id, uuid4(), None, Decimal("4")),
+        OccurrenceOrderResult(occurrence.id, uuid4(), None, Decimal("6")),
+    ])
+    view = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 1), maker_id=maker_id,
+    )
+    assert view.lines[0].due_qty == Decimal("100")
+    assert view.lines[0].accepted_qty == Decimal("6")
 
 
 def test_concurrent_party_confirmations_commit_both_sides_and_finalize_revision():

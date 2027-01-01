@@ -119,6 +119,8 @@ class ContractsService:
         term = self.repository.get_term(term_id)
         if term is None or term.contract_id != contract_id:
             raise ContractsNotFoundError("không tìm thấy phụ lục của hợp đồng")
+        if approver_id == term.maker_id:
+            raise ContractsRuleError("người lập phụ lục không được tự duyệt")
         validate_term_window(contract, term)
         validate_term_approval(term, self.repository.list_terms(contract_id))
         approved = replace(term, state=TermState.APPROVED, approved_by_id=approver_id)
@@ -145,6 +147,8 @@ class ContractsService:
         self, *, site_id: UUID, term_id: UUID, zone_version_id: UUID, service_id: UUID,
         code: str, unit: str, qty: Decimal, cadence: Cadence, criteria: dict[str, object], maker_id: UUID,
     ) -> Obligation:
+        if not qty.is_finite():
+            raise ContractsRuleError("định mức nghĩa vụ phải là số hữu hạn")
         term = self.repository.get_term(term_id)
         if term is None:
             raise ContractsNotFoundError("không tìm thấy phụ lục")
@@ -350,6 +354,8 @@ class ContractsService:
         by_occurrence: dict[UUID, list[OccurrenceOrderResult]] = {}
         valid_ids = set(occurrence_ids)
         for result in results:
+            if not result.accepted_qty.is_finite():
+                raise ContractsRuleError("kết quả phiếu có khối lượng không hữu hạn")
             if result.occurrence_id in valid_ids:
                 by_occurrence.setdefault(result.occurrence_id, []).append(result)
 
@@ -379,6 +385,7 @@ class ContractsService:
             }
             lines.append(SettlementLine(
                 uuid4(), settlement.id, occurrence.id, occurrence.qty, accepted, obligation.unit, basis,
+                "không có kết quả phiếu đủ điều kiện" if accepted == 0 else None,
             ))
         with self.repository.atomic():
             if any(row.state is not SettlementState.SUPERSEDED
@@ -407,6 +414,7 @@ class ContractsService:
     def update_settlement_lines(
         self, *, site_id: UUID, settlement_id: UUID,
         updates: Sequence[tuple[UUID, Decimal, str | None]],
+        edited_by_id: UUID,
     ) -> SettlementView:
         with self.repository.atomic():
             view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
@@ -421,13 +429,23 @@ class ContractsService:
                 line = by_occurrence.get(occurrence_id)
                 if line is None:
                     raise ContractsRuleError("dòng cập nhật không thuộc kỳ đối soát")
+                if not accepted_qty.is_finite():
+                    raise ContractsRuleError("khối lượng được chấp nhận phải là số hữu hạn")
                 if accepted_qty < 0 or accepted_qty > line.due_qty:
                     raise ContractsRuleError("khối lượng được chấp nhận phải trong 0..đến hạn")
-                revised.append(replace(line, accepted_qty=accepted_qty, reason=reason))
+                clean_reason = reason.strip() if reason and reason.strip() else None
+                if accepted_qty < line.due_qty and clean_reason is None:
+                    raise ContractsRuleError("khối lượng thấp hơn mức đến hạn phải có lý do")
+                revised.append(replace(line, accepted_qty=accepted_qty, reason=clean_reason))
             revised_by_id = {line.occurrence_id: line for line in revised}
             lines = [revised_by_id.get(line.occurrence_id, line) for line in view.lines]
+            edited = replace(settlement, last_edited_by_id=edited_by_id)
+            if not self.repository.put_settlement(
+                edited, expected_state=SettlementState.DRAFT, expected_revision=settlement.revision,
+            ):
+                raise ContractsRuleError("kỳ đối soát đã thay đổi; hãy tải lại dữ liệu")
             self.repository.put_settlement_lines(settlement.id, lines)
-            return SettlementView(settlement, tuple(lines), view.confirmations)
+            return SettlementView(edited, tuple(lines), view.confirmations)
 
     def submit_settlement(
         self, *, site_id: UUID, settlement_id: UUID, submitted_by_id: UUID,
@@ -440,6 +458,9 @@ class ContractsService:
                 raise ContractsRuleError("không thể trình kỳ đối soát không có dòng nghĩa vụ")
             if any(line.accepted_qty > line.due_qty for line in view.lines):
                 raise ContractsRuleError("khối lượng được chấp nhận vượt mức đến hạn")
+            if any(line.accepted_qty < line.due_qty and not (line.reason and line.reason.strip())
+                   for line in view.lines):
+                raise ContractsRuleError("khối lượng thấp hơn mức đến hạn phải có lý do")
             submitted = replace(
                 view.settlement, state=SettlementState.SUBMITTED, submitted_by_id=submitted_by_id,
             )
@@ -462,7 +483,10 @@ class ContractsService:
             settlement = view.settlement
             if settlement.state is not SettlementState.SUBMITTED:
                 raise ContractsRuleError("chỉ kỳ đã trình mới được xác nhận")
-            if actor_id in {settlement.maker_id, settlement.submitted_by_id}:
+            if actor_id in {
+                settlement.maker_id, settlement.submitted_by_id,
+                settlement.reopened_by_id, settlement.last_edited_by_id,
+            }:
                 raise ContractsRuleError("người trình không được tự xác nhận")
             if any(row.actor_id == actor_id and row.side != side for row in view.confirmations):
                 raise ContractsRuleError("một người không xác nhận thay cả hai bên")

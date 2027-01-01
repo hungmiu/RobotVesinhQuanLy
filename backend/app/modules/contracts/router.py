@@ -186,7 +186,8 @@ def _settlement_read(view: SettlementView, *, customer_view: bool = False) -> Se
         submitted_by_id=None if customer_view else settlement.submitted_by_id,
         previous_id=settlement.previous_id,
         reopened_by_id=None if customer_view else settlement.reopened_by_id,
-        reopen_reason=None if customer_view else settlement.reopen_reason, lines=tuple(lines),
+        reopen_reason=None if customer_view else settlement.reopen_reason,
+        last_edited_by_id=None if customer_view else settlement.last_edited_by_id, lines=tuple(lines),
         confirmations=tuple(ConfirmationRead(
             id=row.id, settlement_id=row.settlement_id, side=row.side,
             actor_id=None if customer_view else row.actor_id,
@@ -502,6 +503,7 @@ def update_settlement_lines(
     view = _call(lambda: service.update_settlement_lines(
         site_id=context.site_id, settlement_id=settlement_id,
         updates=[(row.occurrence_id, row.accepted_qty, row.reason) for row in body.lines],
+        edited_by_id=context.user_id,
     ))
     return _settlement_read(view)
 

@@ -31,7 +31,7 @@ def setup_service():
     ))
     term = service.add_term(
         contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
-        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=user_id,
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=uuid4(),
     )
     return repo, service, org_id, site_id, user_id, customer, contract, term
 
@@ -230,7 +230,7 @@ def test_settlement_router_checks_conditional_party_authority_and_masks_customer
     occurrence = repo.list_occurrences(site_id, contract.id)[0]
     order_id, inspection_id = uuid4(), uuid4()
     service.order_result_provider = Results([
-        OccurrenceOrderResult(occurrence.id, order_id, inspection_id, Decimal("9")),
+        OccurrenceOrderResult(occurrence.id, order_id, inspection_id, Decimal("10")),
     ])
     same_as_maker = ContractsAccessContext(
         maker_id, site_id, [make_grant(
@@ -319,7 +319,7 @@ def test_customer_contract_scope_is_required_for_published_docs_settlement_and_c
     )
     term_b = service.add_term(
         contract_id=contract_b.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
-        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=maker_id,
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=uuid4(),
     )
     service.approve_term(contract_id=contract_b.id, term_id=term_b.id, approver_id=maker_id)
 
@@ -327,6 +327,7 @@ def test_customer_contract_scope_is_required_for_published_docs_settlement_and_c
         row = Settlement(
             uuid4(), site_id, contract_id, date(2026, 1, 1), date(2026, 1, 1), 1,
             SettlementState.SUBMITTED, maker_id, submitted_by_id=uuid4(),
+            reopened_by_id=uuid4(), reopen_reason="internal reason", last_edited_by_id=uuid4(),
         )
         repo.put_settlement(row)
         repo.put_settlement_lines(row.id, [])
@@ -363,6 +364,10 @@ def test_customer_contract_scope_is_required_for_published_docs_settlement_and_c
     visible_settlement = bearer(client, "customer-a", "GET", f"/settlements/{settlement_a.id}")
     assert visible_settlement.status_code == 200, visible_settlement.text
     assert visible_settlement.json()["maker_id"] is None
+    assert visible_settlement.json()["submitted_by_id"] is None
+    assert visible_settlement.json()["reopened_by_id"] is None
+    assert visible_settlement.json()["reopen_reason"] is None
+    assert visible_settlement.json()["last_edited_by_id"] is None
     assert bearer(client, "customer-a", "GET", f"/settlements/{settlement_b.id}").status_code == 404
     confirmed = bearer(client, "customer-a", "POST", f"/settlements/{settlement_a.id}/confirmations", json={
         "side": "customer", "decision": "confirm",

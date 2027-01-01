@@ -28,7 +28,7 @@ def setup_service():
     ))
     term = service.add_term(
         contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
-        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=user_id,
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=uuid4(),
     )
     return repo, service, org_id, site_id, user_id, customer, contract, term
 
@@ -166,7 +166,7 @@ def test_new_approved_appendix_reports_future_schedule_adjustment_and_keeps_old_
     service.slot_publisher = RecordingPublisher()
     first_term = service.add_term(
         contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
-        valid_to=datetime(2026, 7, 1, tzinfo=UTC), maker_id=user_id,
+        valid_to=datetime(2026, 7, 1, tzinfo=UTC), maker_id=uuid4(),
     )
     service.approve_term(contract_id=contract.id, term_id=first_term.id, approver_id=user_id)
     zone_version_id = next(iter(repo.zone_versions))
@@ -184,7 +184,7 @@ def test_new_approved_appendix_reports_future_schedule_adjustment_and_keeps_old_
     old_occurrence = repo.list_occurrences(site_id, contract.id)[0]
     next_term = service.add_term(
         contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 7, 1, tzinfo=UTC),
-        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=user_id,
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=uuid4(),
     )
     service.approve_term(contract_id=contract.id, term_id=next_term.id, approver_id=user_id)
     replacement = service.create_obligation(

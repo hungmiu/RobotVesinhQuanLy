@@ -141,6 +141,7 @@ class Settlement:
     previous_id: UUID | None = None
     reopened_by_id: UUID | None = None
     reopen_reason: str | None = None
+    last_edited_by_id: UUID | None = None
 
 
 @dataclass(frozen=True)

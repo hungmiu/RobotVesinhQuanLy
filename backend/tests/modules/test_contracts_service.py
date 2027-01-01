@@ -29,7 +29,7 @@ def setup_service():
     ))
     term = service.add_term(
         contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
-        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=user_id,
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=uuid4(),
     )
     return repo, service, org_id, site_id, user_id, customer, contract, term
 
@@ -61,7 +61,7 @@ def test_terms_are_half_open_and_approved_terms_cannot_overlap():
         valid_to=datetime(2026, 8, 1, tzinfo=UTC), maker_id=user_id,
     )
     with pytest.raises(ContractsRuleError, match="không được giao nhau"):
-        service.approve_term(contract_id=contract.id, term_id=second.id, approver_id=user_id)
+        service.approve_term(contract_id=contract.id, term_id=second.id, approver_id=uuid4())
 
 
 def test_adjacent_approved_terms_do_not_overlap_and_old_revision_is_unchanged():
@@ -70,12 +70,13 @@ def test_adjacent_approved_terms_do_not_overlap_and_old_revision_is_unchanged():
         contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
         valid_to=datetime(2026, 7, 1, tzinfo=UTC), maker_id=user_id,
     )
-    service.approve_term(contract_id=contract.id, term_id=first.id, approver_id=user_id)
+    reviewer_id = uuid4()
+    service.approve_term(contract_id=contract.id, term_id=first.id, approver_id=reviewer_id)
     second = service.add_term(
         contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 7, 1, tzinfo=UTC),
         valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=user_id,
     )
-    service.approve_term(contract_id=contract.id, term_id=second.id, approver_id=user_id)
+    service.approve_term(contract_id=contract.id, term_id=second.id, approver_id=reviewer_id)
     assert service.term_at(contract.id, datetime(2026, 6, 30, 23, 59, tzinfo=UTC)).id == first.id
     assert service.term_at(contract.id, datetime(2026, 7, 1, tzinfo=UTC)).id == second.id
     assert service.list_terms(contract.id)[0].valid_to == datetime(2027, 1, 1, tzinfo=UTC)
@@ -156,4 +157,25 @@ def test_obligation_maker_cannot_approve_and_units_remain_separate():
         unit="luot", qty=Decimal("2"), cadence=cadence, criteria={}, maker_id=user_id,
     )
     assert approved.unit == "m2" and second.unit == "luot"
+
+
+def test_term_maker_cannot_approve_own_appendix():
+    _, service, _, _, user_id, _, contract, term = setup_service()
+    with pytest.raises(ContractsRuleError, match="người lập phụ lục"):
+        service.approve_term(contract_id=contract.id, term_id=term.id, approver_id=term.maker_id)
+    approved = service.approve_term(contract_id=contract.id, term_id=term.id, approver_id=user_id)
+    assert approved.approved_by_id == user_id
+
+
+@pytest.mark.parametrize("qty", [Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-Infinity")])
+def test_obligation_rejects_non_finite_quantity_as_contract_rule_error(qty):
+    repo, service, _, site_id, user_id, _, contract, term = setup_service()
+    service.approve_term(contract_id=contract.id, term_id=term.id, approver_id=user_id)
+    with pytest.raises(ContractsRuleError, match="hữu hạn"):
+        service.create_obligation(
+            site_id=site_id, term_id=term.id, zone_version_id=next(iter(repo.zone_versions)),
+            service_id=uuid4(), code="BAD", unit="m2", qty=qty,
+            cadence=Cadence("daily", (datetime(2026, 1, 1, 8, tzinfo=UTC).time(),), timedelta(minutes=30)),
+            criteria={}, maker_id=user_id,
+        )
 

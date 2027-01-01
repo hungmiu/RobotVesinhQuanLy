@@ -41,3 +41,4 @@
 - P05 quyền (tạm, chờ xác nhận): `05.approve_obligation` (PD duyệt nghĩa vụ/mở lại kỳ) nằm trong tập quyền QT và phải được cấp rõ; `05.confirm_provider` (CC xác nhận chốt kỳ) nằm trong tập quyền QL và phải cấp rõ; `05.respond_sign` của KH chuyển sang có điều kiện (spec đánh dấu *). HD giữ `05.manage_contract` + `05.make_settlement`.
 - [P05] Từ điển không chốt `contracts.state` và `terms.state` ngoài draft/approved cho phụ lục. Tạm coi hợp đồng mới là `active`, chỉ công bố cho KH hợp đồng có phụ lục approved; cần xác nhận các trạng thái hợp đồng và cách biểu thị văn bản đã chia sẻ.
 - [P05/05.03] Múi giờ cơ sở chưa có trong `org.sites`. Tạm yêu cầu timezone IANA từ provider máy chủ và trả 503 khi chưa có, không nhận timezone từ client.
+- [P05/05.01] UC 05.01 nói phụ lục đã được hai bên thống nhất nhưng chưa nêu rõ tách người lập và người duyệt trong hệ thống. Tạm chặn maker tự duyệt (approved_by_id phải khác maker_id); cần xác nhận quy trình duyệt chính thức.

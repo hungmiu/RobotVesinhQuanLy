@@ -102,15 +102,21 @@ def test_other_site_cannot_see_order():
         svc.get_order(uuid4(), o.id)
 
 
-def test_handover_keeps_owner_when_receiver_missing():
+def test_handover_needs_eligible_receiver_and_receiver_confirmation():
     svc = make()
     o = adhoc(svc)
     svc.assign(SITE, o.id, frozenset({W1}))
     assert svc.handover_summary(SITE)["in_progress"][0].id == o.id
-    same, ok = svc.hand_over(SITE, o.id, None, False)
+    same, ok = svc.propose_handover(SITE, o.id, None, False)
     assert not ok and same.assignees == frozenset({W1})
-    moved, ok = svc.hand_over(SITE, o.id, W2, True)
-    assert ok and moved.assignees == frozenset({W2})
+    same, ok = svc.propose_handover(SITE, o.id, W2, False)  # người nhận không hợp lệ
+    assert not ok and same.pending_receiver is None
+    pending, ok = svc.propose_handover(SITE, o.id, W2, True)
+    assert ok and pending.assignees == frozenset({W1}) and pending.pending_receiver == W2  # chưa đổi người
+    with pytest.raises(CleaningForbiddenError):
+        svc.accept_handover(SITE, o.id, GS)  # không phải người nhận
+    moved = svc.accept_handover(SITE, o.id, W2)
+    assert moved.assignees == frozenset({W2}) and W1 in moved.workers and moved.pending_receiver is None
 
 
 def test_cannot_close_after_adding_mandatory_item_late_and_cannot_add_while_awaiting():
@@ -139,3 +145,30 @@ def test_concurrent_publish_creates_each_slot_once():
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(lambda _: svc.publish_plan(SITE, p.id, QL), range(8)))
     assert len(svc.list_orders(SITE)) == 5
+
+
+def test_evidence_submitter_or_previous_assignee_cannot_inspect_after_reassignment():
+    svc = make()
+    o = adhoc(svc)
+    item = svc.add_item(SITE, o.id, True)
+    svc.assign(SITE, o.id, frozenset({W1}))
+    svc.add_evidence(SITE, o.id, item.id, W1)
+    svc.assign(SITE, o.id, frozenset({W2}))
+    svc.update_progress(SITE, o.id, item.id, W2, 1, D("1"))
+    svc.request_inspection(SITE, o.id, W2)
+    with pytest.raises(CleaningRuleError):
+        svc.inspect(SITE, o.id, W1, True)  # W1 đã gửi bằng chứng
+
+
+def test_duplicate_adhoc_slot_rejected_and_no_evidence_after_close():
+    svc = make()
+    o = adhoc(svc)
+    with pytest.raises(CleaningRuleError):
+        adhoc(svc)
+    item = svc.add_item(SITE, o.id, True)
+    svc.assign(SITE, o.id, frozenset({W1}))
+    svc.update_progress(SITE, o.id, item.id, W1, 1, D("1"))
+    svc.request_inspection(SITE, o.id, W1)
+    svc.inspect(SITE, o.id, GS, True)
+    with pytest.raises(CleaningRuleError):
+        svc.add_evidence(SITE, o.id, item.id, W1)

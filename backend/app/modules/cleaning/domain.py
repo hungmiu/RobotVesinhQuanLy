@@ -324,4 +324,5 @@ class Order:
     assignees: frozenset[UUID] = frozenset()
     workers: frozenset[UUID] = frozenset()  # mọi người đã cập nhật phần việc (để kiểm tra độc lập)
     required_evidence: int = 0
+    pending_receiver: UUID | None = None  # bàn giao chờ người nhận xác nhận
     ver: int = 1

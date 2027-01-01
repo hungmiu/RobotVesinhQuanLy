@@ -114,6 +114,9 @@ class CleaningService:
             raise CleaningRuleError("thời gian hoặc số ảnh yêu cầu không hợp lệ")
         if version_at(self.repo.list_zone_versions(site_id, zone_id), slot.start_at) is None:
             raise CleaningRuleError("vùng không có phiên bản hiệu lực tại thời điểm này")
+        if any(o.zone_id == zone_id and o.start_at == slot.start_at and o.state != OrderState.CANCELLED
+               for o in self.repo.list_orders(site_id)):
+            raise CleaningRuleError("slot này đã có phiếu")
         order = Order(uuid4(), site_id, zone_id, source, state, slot.start_at, slot.due_at, created_by,
                       required_evidence=required_evidence)
         self.repo.put_order(order)
@@ -143,7 +146,9 @@ class CleaningService:
         if not assignees:
             raise CleaningRuleError("cần ít nhất một người thực hiện")
         state = order.state if order.state == OrderState.ASSIGNED else transition(order.state, OrderState.ASSIGNED)
-        order = replace(order, state=state, assignees=assignees, ver=order.ver + 1)
+        # Người phụ trách trước đó vẫn là "người đã làm" để không thể tự kiểm tra sau khi bị đổi.
+        order = replace(order, state=state, assignees=assignees, workers=order.workers | order.assignees,
+                        pending_receiver=None, ver=order.ver + 1)
         self.repo.put_order(order)
         return order
 
@@ -173,9 +178,12 @@ class CleaningService:
         order = self._order(site_id, order_id)
         if actor_id not in order.assignees:
             raise CleaningForbiddenError("chỉ người được giao mới thêm ảnh bằng chứng")
+        if order.state not in (OrderState.ASSIGNED, OrderState.IN_PROGRESS, OrderState.REWORK):
+            raise CleaningRuleError("phiếu không ở trạng thái cho phép thêm ảnh bằng chứng")
         item = self._item(order_id, item_id)
         item = replace(item, evidence_count=item.evidence_count + 1)
         self.repo.put_item(item)
+        self.repo.put_order(replace(order, workers=order.workers | {actor_id}, ver=order.ver + 1))
         return item
 
     def progress(self, site_id: UUID, order_id: UUID) -> Decimal:
@@ -219,15 +227,25 @@ class CleaningService:
                 groups[group].append(order)
         return groups
 
-    def hand_over(self, site_id: UUID, order_id: UUID, receiver_id: UUID | None,
-                  receiver_eligible: bool) -> tuple[Order, bool]:
-        """Trả (phiếu, đã nhận). Chưa nhận được thì giữ người cũ; router báo quản lý."""
+    def propose_handover(self, site_id: UUID, order_id: UUID, receiver_id: UUID | None,
+                         receiver_eligible: bool) -> tuple[Order, bool]:
+        """QL đề xuất bàn giao. Trả (phiếu, đã ghi nhận đề xuất). Chỉ khi người nhận xác nhận mới đổi người phụ trách;
+        chưa có người nhận hợp lệ thì giữ người cũ (router báo quản lý)."""
         order = self._order(site_id, order_id)
         if handover_group(order.state, bool(order.assignees)) is None:
             raise CleaningRuleError("phiếu ở trạng thái này không bàn giao")
         members = frozenset({receiver_id}) if receiver_eligible and receiver_id else frozenset()
         if not decide_handover(receiver_id, members).accepted:
             return order, False
-        order = replace(order, assignees=frozenset({receiver_id}), ver=order.ver + 1)
+        order = replace(order, pending_receiver=receiver_id, ver=order.ver + 1)
         self.repo.put_order(order)
         return order, True
+
+    def accept_handover(self, site_id: UUID, order_id: UUID, actor_id: UUID) -> Order:
+        order = self._order(site_id, order_id)
+        if order.pending_receiver is None or order.pending_receiver != actor_id:
+            raise CleaningForbiddenError("không có bàn giao nào chờ bạn xác nhận")
+        order = replace(order, assignees=frozenset({actor_id}), workers=order.workers | order.assignees,
+                        pending_receiver=None, ver=order.ver + 1)
+        self.repo.put_order(order)
+        return order

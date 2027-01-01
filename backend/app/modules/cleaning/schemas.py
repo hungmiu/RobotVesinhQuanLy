@@ -77,6 +77,7 @@ class OrderRead(BaseModel):
     plan_id: UUID | None
     assignees: list[UUID]
     required_evidence: int
+    pending_receiver: UUID | None = None
     ver: int
 
 
@@ -118,8 +119,12 @@ class HandoverBody(BaseModel):
 
 class HandoverResult(BaseModel):
     order: OrderRead
-    accepted: bool
+    pending: bool  # đã ghi nhận đề xuất, chờ người nhận xác nhận
     notify_manager: bool
+
+
+class ComplaintCreate(BaseModel):
+    zone_id: UUID
 
 
 class ProgressRead(BaseModel):

@@ -17,7 +17,7 @@ from app.modules.admin.domain import Grant, is_allowed
 
 from .domain import Cadence, CleaningRuleError, Order, OrderState, SlotSpec, ZoneVersion
 from .schemas import (
-    AssignBody, HandoverBody, HandoverResult, InspectBody, ItemCreate, ItemRead, OrderCreate, OrderRead,
+    AssignBody, ComplaintCreate, HandoverBody, HandoverResult, InspectBody, ItemCreate, ItemRead, OrderCreate, OrderRead,
     PlanCreate, PlanRead, ProgressRead, ProgressUpdate, PublishRead, VerifyComplaint, ZoneVersionCreate,
     ZoneVersionRead,
 )
@@ -80,14 +80,16 @@ def _visible(ctx: CleaningAccessContext, o: Order) -> bool:
         return True
     if _can(ctx, "01.update_task", o.zone_id) and ctx.user_id in o.assignees:
         return True
-    return _can(ctx, "01.view_result", o.zone_id) and o.state == OrderState.CLOSED
+    # KH chưa xem được: Order chưa gắn khách hàng/hợp đồng (P05) nên không thể lọc kết quả của mình (fail closed).
+    return False
 
 
 def _order_read(o: Order, ctx: CleaningAccessContext | None = None) -> OrderRead:
     hide = ctx is not None and not any(_can(ctx, p, o.zone_id) for p in MANAGER_VIEW)         and ctx.user_id not in o.assignees  # KH không thấy danh tính người thực hiện
     return OrderRead(id=o.id, zone_id=o.zone_id, source=o.source, state=o.state.value, start_at=o.start_at,
                      due_at=o.due_at, plan_id=o.plan_id, assignees=[] if hide else sorted(o.assignees, key=str),
-                     required_evidence=o.required_evidence, ver=o.ver)
+                     required_evidence=o.required_evidence, pending_receiver=None if hide else o.pending_receiver,
+                     ver=o.ver)
 
 
 def _order_for(ctx: CleaningAccessContext, service: CleaningService, order_id: UUID, *permissions: str) -> Order:
@@ -263,5 +265,22 @@ def hand_over(order_id: UUID, body: HandoverBody, request: Request,
               service: CleaningService = Depends(get_service)):
     current = _order_for(ctx, service, order_id, "01.approve_schedule")  # QL bàn giao (spec 01.05)
     eligible = _receiver_eligible(request, ctx, body.receiver_id, current.zone_id)
-    order, accepted = _call(lambda: service.hand_over(ctx.site_id, order_id, body.receiver_id, eligible))
-    return HandoverResult(order=_order_read(order, ctx), accepted=accepted, notify_manager=not accepted)
+    order, proposed = _call(lambda: service.propose_handover(ctx.site_id, order_id, body.receiver_id, eligible))
+    return HandoverResult(order=_order_read(order, ctx), pending=proposed, notify_manager=not proposed)
+
+
+@router.post("/orders/{order_id}/handover/accept", response_model=OrderRead)
+def accept_handover(order_id: UUID, ctx: CleaningAccessContext = Depends(get_access_context),
+                    service: CleaningService = Depends(get_service)):
+    order = _call(lambda: service.get_order(ctx.site_id, order_id))
+    _require(ctx, "01.update_task", zone_id=order.zone_id)
+    return _order_read(_call(lambda: service.accept_handover(ctx.site_id, order_id, ctx.user_id)), ctx)
+
+
+@router.post("/complaints", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
+def submit_complaint(body: ComplaintCreate, ctx: CleaningAccessContext = Depends(get_access_context),
+                     service: CleaningService = Depends(get_service)):
+    """KH gửi phản ánh (01.03): thời điểm do máy chủ đặt; phiếu chờ QL xác minh."""
+    _require(ctx, "01.submit_complaint", zone_id=body.zone_id)
+    return _order_read(_call(lambda: service.create_order(
+        ctx.site_id, body.zone_id, "complaint", SlotSpec(ctx.now, ctx.now + timedelta(hours=24)), ctx.user_id)), ctx)

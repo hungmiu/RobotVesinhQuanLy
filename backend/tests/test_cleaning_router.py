@@ -99,12 +99,14 @@ def test_handover_by_unassigned_worker_is_forbidden_and_missing_receiver_notifie
     assert call(c, "VH2", "POST", f"/orders/{oid}/handover", json={}).status_code == 403
     assert call(c, "VH", "POST", f"/orders/{oid}/handover", json={}).status_code == 403  # chỉ QL bàn giao
     r = call(c, "QL", "POST", f"/orders/{oid}/handover", json={}).json()
-    assert r["accepted"] is False and r["notify_manager"] is True
+    assert r["pending"] is False and r["notify_manager"] is True
     # người nhận không có grant ở vùng: bị từ chối dù client gửi ID hợp lệ bất kỳ
     r = call(c, "QL", "POST", f"/orders/{oid}/handover", json={"receiver_id": str(uuid4())}).json()
-    assert r["accepted"] is False
+    assert r["pending"] is False
     r = call(c, "QL", "POST", f"/orders/{oid}/handover", json={"receiver_id": str(USERS["VH2"])}).json()
-    assert r["accepted"] is True
+    assert r["pending"] is True and r["order"]["assignees"] == [str(USERS["VH"])]  # chưa đổi cho đến khi nhận
+    assert call(c, "VH", "POST", f"/orders/{oid}/handover/accept").status_code == 403
+    assert call(c, "VH2", "POST", f"/orders/{oid}/handover/accept").json()["assignees"] == [str(USERS["VH2"])]
 
 
 def test_read_scope_worker_sees_only_assigned_and_customer_only_closed_without_assignees():
@@ -112,7 +114,8 @@ def test_read_scope_worker_sees_only_assigned_and_customer_only_closed_without_a
     zone_version(c)
     slot = {"start_at": "2026-06-10T08:00:00Z", "due_at": "2026-06-10T09:00:00Z"}
     mine = call(c, "QL", "POST", "/orders", json={"zone_id": str(ZONE), "source": "adhoc", **slot}).json()["id"]
-    other = call(c, "QL", "POST", "/orders", json={"zone_id": str(ZONE), "source": "adhoc", **slot}).json()["id"]
+    slot2 = {"start_at": "2026-06-11T08:00:00Z", "due_at": "2026-06-11T09:00:00Z"}
+    other = call(c, "QL", "POST", "/orders", json={"zone_id": str(ZONE), "source": "adhoc", **slot2}).json()["id"]
     call(c, "QL", "POST", f"/orders/{mine}/assign", json={"assignees": [str(USERS["VH"])]})
     assert [o["id"] for o in call(c, "VH", "GET", "/orders").json()] == [mine]
     assert call(c, "VH", "GET", f"/orders/{other}").status_code == 404
@@ -122,5 +125,13 @@ def test_read_scope_worker_sees_only_assigned_and_customer_only_closed_without_a
     call(c, "VH", "POST", f"/orders/{mine}/items/{item['id']}/progress", json={"expected_ver": 1, "progress": "1"})
     call(c, "VH", "POST", f"/orders/{mine}/request-inspection")
     call(c, "GS", "POST", f"/orders/{mine}/inspect", json={"accepted": True})
-    seen = call(c, "KH", "GET", "/orders").json()
-    assert [o["id"] for o in seen] == [mine] and seen[0]["assignees"] == []
+    assert call(c, "KH", "GET", "/orders").json() == []  # chưa có liên kết khách hàng/hợp đồng: fail closed
+    assert call(c, "KH", "GET", f"/orders/{mine}").status_code == 404
+
+
+def test_customer_can_submit_complaint_server_side_time_and_pending_verification():
+    c = build()
+    zone_version(c)
+    r = call(c, "KH", "POST", "/complaints", json={"zone_id": str(ZONE)})
+    assert r.status_code == 201 and r.json()["state"] == "pending_verification" and r.json()["source"] == "complaint"
+    assert call(c, "VH", "POST", "/complaints", json={"zone_id": str(ZONE)}).status_code == 403

@@ -113,6 +113,8 @@ def test_offline_receive_is_idempotent_when_same_client_operation_is_replayed():
     assert first.state == "accepted"
     assert retry.state == "accepted"
     assert retry.replayed is True
+    assert retry.result == first.result
+    assert retry.code == first.code
     assert len(work.responses) == 1
     assert work.get_assignment(context.site_id, assignment.id).ver == 4
 
@@ -130,17 +132,28 @@ def test_offline_sync_returns_conflict_for_version_change_without_overwriting():
     assert work.get_assignment(context.site_id, assignment.id).state == "assigned"
 
 
-def test_offline_sync_rechecks_current_grant_and_rejects_revoked_or_expired_access():
-    _, work, service, context, assignment, device_id = setup_offline()
+def test_offline_replay_rechecks_current_grant_before_returning_old_receipt():
+    repo, work, service, context, assignment, device_id = setup_offline()
     service.offline_package(context)
-    revoked_context = replace(context, grants=[replace(context.grants[0], state="revoked")])
+    request = operation(assignment.id, kind="accept")
+    first = service.sync_operation(context, client_id=device_id, operation=request)
+    other_grant = Grant(
+        context.user_id, context.site_id, Role.GS,
+        NOW - timedelta(hours=1), NOW + timedelta(hours=1), "active", 2,
+        scopes=frozenset({("zone", assignment.zone_id)}),
+    )
+    revoked_context = replace(context, grants=[replace(context.grants[0], state="revoked"), other_grant])
 
-    result = service.sync_operation(revoked_context, client_id=device_id, operation=operation(assignment.id, kind="accept"))
+    result = service.sync_operation(revoked_context, client_id=device_id, operation=request)
 
+    receipt = repo.sync_receipts[(context.site_id, context.user_id, device_id, request.op_id)]
+    assert first.state == "accepted"
     assert result.state == "rejected"
-    assert result.reason
     assert result.code == "access_revoked"
-    assert work.responses == []
+    assert result.result is None
+    assert result.replayed is False
+    assert receipt.state == "accepted"
+    assert work.responses == [(assignment.id, context.user_id, "accepted", NOW)]
 
 
 def test_reassigned_assignment_is_rejected_without_blocking_another_batch_assignment():
@@ -394,32 +407,32 @@ def test_offline_package_expired_after_configured_maximum_age_is_rejected():
 
 def test_same_operation_id_is_independent_for_two_users_in_one_site():
     _, work, service, context_a, assignment, device_a = setup_offline()
-    user_b, device_b, shared_op_id = uuid4(), uuid4(), uuid4()
+    user_b, shared_op_id = uuid4(), uuid4()
     assignment = FieldAssignment(**{**assignment.__dict__, "team_user_ids": frozenset({user_b})})
     work.assignments[(context_a.site_id, assignment.id)] = assignment
     context_b = replace(
         context_a,
         user_id=user_b,
-        device_id=device_b,
+        device_id=device_a,
         grants=[replace(context_a.grants[0], user_id=user_b)],
     )
     service.offline_package(context_a)
-    first = service.sync_operation(context_a, client_id=device_a, operation=operation(
-        assignment.id, kind="accept", op_id=shared_op_id,
-    ))
     service.offline_package(context_b)
-    second = service.sync_operation(context_b, client_id=device_b, operation=operation(
-        assignment.id, kind="accept", base_ver=4, op_id=shared_op_id,
+    shared_request = operation(assignment.id, kind="accept", op_id=shared_op_id)
+    first = service.sync_operation(context_a, client_id=device_a, operation=shared_request)
+    second = service.sync_operation(context_b, client_id=device_a, operation=operation(
+        assignment.id, kind="accept", op_id=shared_op_id,
     ))
     replay_a = service.sync_operation(context_a, client_id=device_a, operation=operation(
         assignment.id, kind="accept", op_id=shared_op_id,
     ))
-    replay_b = service.sync_operation(context_b, client_id=device_b, operation=operation(
-        assignment.id, kind="accept", base_ver=4, op_id=shared_op_id,
+    replay_b = service.sync_operation(context_b, client_id=device_a, operation=operation(
+        assignment.id, kind="accept", op_id=shared_op_id,
     ))
 
     assert first.state == "accepted" and replay_a.replayed is True
-    assert second.state == "conflict" and replay_b.replayed is True
+    assert second.state == "conflict" and second.replayed is False
+    assert replay_b.state == "conflict" and replay_b.replayed is True
     assert len([key for key in service.repository.sync_receipts if key[0] == context_a.site_id and key[3] == shared_op_id]) == 2
 
 

@@ -44,8 +44,8 @@ def configured_access(backend, repo, role: Role, permission_scopes: frozenset[st
     lot = Lot(uuid4(), material.id, "LOT-1")
     repo.put_warehouse(warehouse)
     repo.put_warehouse(other_warehouse)
-    repo.put_material(material)
-    repo.put_lot(lot)
+    repo.put_material(org_id, material)
+    repo.put_lot(site_id, lot)
     repo.put_balance(Balance(site_id, warehouse.id, lot.id, Decimal("8"), Decimal("1"), Decimal("2")))
     now = datetime.now(timezone.utc)
     grant = Grant(
@@ -92,7 +92,7 @@ def test_minimum_stock_write_requires_catalog_permission_and_groups_low_stock(in
     body = MinimumStockUpdate(warehouse_id=warehouse.id, minimum=Decimal("10"))
 
     result = set_material_minimum(
-        service.repository.get_lot(service.repository.list_balances(context.site_id)[0].lot_id).material_id,
+        service.repository.get_lot(context.site_id, service.repository.list_balances(context.site_id)[0].lot_id).material_id,
         body, context=context, service=service,
     )
 
@@ -161,10 +161,10 @@ def test_site_a_cannot_read_or_write_site_b_inventory(inventory_backend, invento
     site_b = uuid4()
     warehouse_b = Warehouse(uuid4(), site_b, "WH-B", "Site B")
     existing_balance = repo.list_balances(context.site_id)[0]
-    material_id = repo.get_lot(existing_balance.lot_id).material_id
+    material_id = repo.get_lot(context.site_id, existing_balance.lot_id).material_id
     lot_b = Lot(uuid4(), material_id, "LOT-B")
     repo.put_warehouse(warehouse_b)
-    repo.put_lot(lot_b)
+    repo.put_lot(site_b, lot_b)
     repo.put_balance(Balance(site_b, warehouse_b.id, lot_b.id, Decimal("12")))
 
     with pytest.raises(HTTPException) as read_error:
@@ -236,7 +236,7 @@ def test_partial_transfer_receipt_and_return_and_consumption_routes(inventory_ba
     assert repo.get_balance(context.site_id, source.id, lot_id).on_hand == Decimal("6")
     assert repo.get_balance(context.site_id, destination.id, lot_id).on_hand == Decimal("2")
 
-    material = repo.get_material(repo.get_lot(lot_id).material_id)
+    material = repo.get_material(context.site_id, repo.get_lot(context.site_id, lot_id).material_id)
     recipient_id = uuid4()
     issue = service.create_document(
         site_id=context.site_id, warehouse_id=source.id, code="OUT-ROUTE", kind=DocumentKind.ISSUE,
@@ -266,7 +266,9 @@ def test_partial_transfer_receipt_and_return_and_consumption_routes(inventory_ba
 def test_consumption_reporter_must_be_issue_recipient_or_assigned_team_or_robot(inventory_backend, inventory_repo):
     owner_context, service, warehouse, _ = configured_access(inventory_backend, inventory_repo, Role.VH, frozenset({"06.report_usage"}))
     lot_id = service.repository.list_balances(owner_context.site_id)[0].lot_id
-    material = service.repository.get_material(service.repository.get_lot(lot_id).material_id)
+    material = service.repository.get_material(
+        owner_context.site_id, service.repository.get_lot(owner_context.site_id, lot_id).material_id
+    )
     issue = service.create_document(
         site_id=owner_context.site_id, warehouse_id=warehouse.id, code="OUT-OWNER", kind=DocumentKind.ISSUE,
         actor_id=uuid4(), lot_id=lot_id, quantity=Decimal("5"), unit=material.base_unit,
@@ -303,7 +305,7 @@ def test_ql_cannot_report_consumption_even_when_named_as_issue_recipient(invento
     stock_context, service, warehouse, _ = configured_access(inventory_backend, inventory_repo, Role.TK, frozenset({"06.post_ledger"}))
     repo = service.repository
     lot_id = repo.list_balances(stock_context.site_id)[0].lot_id
-    material = repo.get_material(repo.get_lot(lot_id).material_id)
+    material = repo.get_material(stock_context.site_id, repo.get_lot(stock_context.site_id, lot_id).material_id)
     manager_id = uuid4()
     issue = service.create_document(
         site_id=stock_context.site_id, warehouse_id=warehouse.id, code="OUT-QL", kind=DocumentKind.ISSUE,
@@ -332,7 +334,7 @@ def test_consumption_allows_issue_team_member_and_technician_assigned_to_robot(i
     stock_context, service, warehouse, _ = configured_access(inventory_backend, inventory_repo, Role.TK, frozenset({"06.post_ledger"}))
     repo = service.repository
     lot_id = repo.list_balances(stock_context.site_id)[0].lot_id
-    material = repo.get_material(repo.get_lot(lot_id).material_id)
+    material = repo.get_material(stock_context.site_id, repo.get_lot(stock_context.site_id, lot_id).material_id)
     team_id, robot_id = uuid4(), uuid4()
     team_issue = service.create_document(
         site_id=stock_context.site_id, warehouse_id=warehouse.id, code="OUT-TEAM", kind=DocumentKind.ISSUE,
@@ -387,7 +389,7 @@ def test_document_create_rejects_client_supplied_machine_type(inventory_backend)
 def test_foreign_org_material_is_not_available_to_inventory_context(inventory_backend, inventory_repo):
     context, service, _, _ = configured_access(inventory_backend, inventory_repo, Role.QT, frozenset({"06.catalog"}))
     foreign_material = Material(uuid4(), uuid4(), "FOREIGN", "Foreign item", "each", frozenset())
-    service.repository.put_material(foreign_material)
+    service.repository.put_material(foreign_material.org_id, foreign_material)
     now = context.now
     grant = context.grants[0]
     context = InventoryAccessContext(context.user_id, context.site_id, [Grant(

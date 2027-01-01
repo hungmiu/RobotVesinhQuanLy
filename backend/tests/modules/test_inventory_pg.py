@@ -118,7 +118,7 @@ def test_concurrent_transfer_receipts_only_add_destination_stock_once(pg_invento
     assert outcomes.count(True) == 1
     assert outcomes.count(False) == 7
     assert repo.get_balance(site_id, destination.id, lot.id).on_hand == Decimal("8.0000")
-    assert repo.get_transfer(transfer.id).received == Decimal("8.0000")
+    assert repo.get_transfer(site_id, transfer.id).received == Decimal("8.0000")
 
 
 def test_concurrent_count_approval_commits_one_adjustment(pg_inventory_context):

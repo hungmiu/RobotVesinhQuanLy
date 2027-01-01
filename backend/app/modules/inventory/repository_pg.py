@@ -193,6 +193,14 @@ class PgInventoryRepository:
     def put_minimum(self, site_id: UUID, warehouse_id: UUID, material_id: UUID, minimum: Decimal) -> None:
         _check_numeric_18_4(minimum, "mức tồn tối thiểu")
         with self._connection() as conn:
+            valid_scope = conn.execute(
+                "select 1 from stock.warehouses w join org.sites s on s.id = w.site_id "
+                "join org.site_groups g on g.id = s.group_id join stock.materials m on m.org_id = g.org_id "
+                "where w.site_id = %s and w.id = %s and m.id = %s",
+                (site_id, warehouse_id, material_id),
+            ).fetchone()
+            if valid_scope is None:
+                raise InventoryRuleError("kho và vật tư không thuộc cơ sở")
             conn.execute(
                 "insert into stock.minimums(site_id, warehouse_id, material_id, minimum) values (%s,%s,%s,%s) "
                 "on conflict (site_id, warehouse_id, material_id) do update "
@@ -200,9 +208,12 @@ class PgInventoryRepository:
                 (site_id, warehouse_id, material_id, minimum),
             )
 
-    def get_warehouse(self, warehouse_id: UUID) -> Warehouse | None:
+    def get_warehouse(self, site_id: UUID, warehouse_id: UUID) -> Warehouse | None:
         with self._connection() as conn:
-            row = conn.execute("select id, site_id, code, name from stock.warehouses where id = %s", (warehouse_id,)).fetchone()
+            row = conn.execute(
+                "select id, site_id, code, name from stock.warehouses where site_id = %s and id = %s",
+                (site_id, warehouse_id),
+            ).fetchone()
         return Warehouse(*row) if row else None
 
     def list_warehouses(self, site_id: UUID) -> list[Warehouse]:
@@ -221,11 +232,13 @@ class PgInventoryRepository:
         if row is None:
             raise InventoryRuleError("không thể chuyển kho giữa các cơ sở")
 
-    def get_material(self, material_id: UUID) -> Material | None:
+    def get_material(self, site_id: UUID, material_id: UUID) -> Material | None:
         with self._connection() as conn:
             row = conn.execute(
-                "select id, org_id, code, name, base_unit, compatible from stock.materials where id = %s",
-                (material_id,),
+                "select m.id, m.org_id, m.code, m.name, m.base_unit, m.compatible from stock.materials m "
+                "join org.sites s on s.id = %s join org.site_groups g on g.id = s.group_id and g.org_id = m.org_id "
+                "where m.id = %s",
+                (site_id, material_id),
             ).fetchone()
         return Material(*row[:5], frozenset(row[5] or ())) if row else None
 
@@ -237,53 +250,82 @@ class PgInventoryRepository:
             ).fetchone()
         return Material(*row[:5], frozenset(row[5] or ())) if row else None
 
-    def put_material(self, material: Material) -> None:
+    def put_material(self, org_id: UUID, material: Material) -> None:
+        if material.org_id != org_id:
+            raise InventoryRuleError("không thể chuyển vật tư giữa các tổ chức")
         with self._connection() as conn:
             row = conn.execute(
                 "insert into stock.materials(id, org_id, code, name, base_unit, compatible) "
-                "values (%s,%s,%s,%s,%s,%s) on conflict (id) do update set org_id = excluded.org_id, "
+                "values (%s,%s,%s,%s,%s,%s) on conflict (id) do update set "
                 "code = excluded.code, name = excluded.name, base_unit = excluded.base_unit, "
-                "compatible = excluded.compatible returning id",
-                (material.id, material.org_id, material.code, material.name, material.base_unit,
+                "compatible = excluded.compatible where stock.materials.org_id = excluded.org_id returning id",
+                (material.id, org_id, material.code, material.name, material.base_unit,
                  Jsonb(sorted(material.compatible))),
             ).fetchone()
         if row is None:
-            raise InventoryRuleError("không thể lưu vật tư")
+            raise InventoryRuleError("không thể chuyển vật tư giữa các tổ chức")
 
-    def get_lot(self, lot_id: UUID) -> Lot | None:
+    def get_lot(self, site_id: UUID, lot_id: UUID) -> Lot | None:
         with self._connection() as conn:
-            row = conn.execute("select id, material_id, code, expires_on from stock.lots where id = %s", (lot_id,)).fetchone()
+            row = conn.execute(
+                "select l.id, l.material_id, l.code, l.expires_on from stock.lots l "
+                "join stock.materials m on m.id = l.material_id "
+                "join org.sites s on s.id = %s join org.site_groups g on g.id = s.group_id and g.org_id = m.org_id "
+                "where l.id = %s",
+                (site_id, lot_id),
+            ).fetchone()
         return Lot(*row) if row else None
 
-    def list_lots(self, material_id: UUID) -> list[Lot]:
+    def list_lots(self, site_id: UUID, material_id: UUID) -> list[Lot]:
         with self._connection() as conn:
             return [Lot(*row) for row in conn.execute(
-                "select id, material_id, code, expires_on from stock.lots where material_id = %s order by code, id",
-                (material_id,),
+                "select l.id, l.material_id, l.code, l.expires_on from stock.lots l "
+                "join stock.materials m on m.id = l.material_id "
+                "join org.sites s on s.id = %s join org.site_groups g on g.id = s.group_id and g.org_id = m.org_id "
+                "where l.material_id = %s order by l.code, l.id",
+                (site_id, material_id),
             )]
 
-    def put_lot(self, lot: Lot) -> None:
+    def put_lot(self, site_id: UUID, lot: Lot) -> None:
         with self._connection() as conn:
-            conn.execute(
+            valid_material = conn.execute(
+                "select 1 from stock.materials m join org.sites s on s.id = %s "
+                "join org.site_groups g on g.id = s.group_id and g.org_id = m.org_id where m.id = %s",
+                (site_id, lot.material_id),
+            ).fetchone()
+            if valid_material is None:
+                raise InventoryRuleError("vật tư không thuộc tổ chức của cơ sở")
+            row = conn.execute(
                 "insert into stock.lots(id, material_id, code, expires_on) values (%s,%s,%s,%s) "
-                "on conflict (id) do update set material_id = excluded.material_id, code = excluded.code, "
-                "expires_on = excluded.expires_on",
+                "on conflict (id) do update set code = excluded.code, expires_on = excluded.expires_on "
+                "where stock.lots.material_id = excluded.material_id returning id",
                 (lot.id, lot.material_id, lot.code, lot.expires_on),
-            )
+            ).fetchone()
+        if row is None:
+            raise InventoryRuleError("không thể chuyển lô sang vật tư khác")
 
-    def list_conversions(self, material_id: UUID, pack: str) -> list[Conversion]:
+    def list_conversions(self, site_id: UUID, material_id: UUID, pack: str) -> list[Conversion]:
         with self._connection() as conn:
             rows = conn.execute(
-                "select id, material_id, pack, factor, lower(valid), upper(valid) from stock.conversions "
-                "where material_id = %s and pack = %s order by lower(valid), id",
-                (material_id, pack),
+                "select c.id, c.material_id, c.pack, c.factor, lower(c.valid), upper(c.valid) "
+                "from stock.conversions c join stock.materials m on m.id = c.material_id "
+                "join org.sites s on s.id = %s join org.site_groups g on g.id = s.group_id and g.org_id = m.org_id "
+                "where c.material_id = %s and c.pack = %s order by lower(c.valid), c.id",
+                (site_id, material_id, pack),
             )
             return [Conversion(*row) for row in rows]
 
-    def put_conversion(self, conversion: Conversion) -> None:
+    def put_conversion(self, site_id: UUID, conversion: Conversion) -> None:
         _check_numeric_18_4(conversion.factor, "hệ số quy đổi")
         with self.transaction():
             with self._connection() as conn:
+                valid_material = conn.execute(
+                    "select 1 from stock.materials m join org.sites s on s.id = %s "
+                    "join org.site_groups g on g.id = s.group_id and g.org_id = m.org_id where m.id = %s",
+                    (site_id, conversion.material_id),
+                ).fetchone()
+                if valid_material is None:
+                    raise InventoryRuleError("vật tư không thuộc tổ chức của cơ sở")
                 self._lock(conn, f"conversion:{conversion.material_id}:{conversion.pack}")
                 overlap = conn.execute(
                     "select id from stock.conversions where material_id = %s and pack = %s and id <> %s "
@@ -292,13 +334,16 @@ class PgInventoryRepository:
                 ).fetchone()
                 if overlap:
                     raise InventoryConflictError("kỳ áp dụng quy đổi bị trùng")
-                conn.execute(
+                row = conn.execute(
                     "insert into stock.conversions(id, material_id, pack, factor, valid) "
                     "values (%s,%s,%s,%s,tstzrange(%s,%s,'[)')) on conflict (id) do update set "
-                    "material_id = excluded.material_id, pack = excluded.pack, factor = excluded.factor, valid = excluded.valid",
+                    "pack = excluded.pack, factor = excluded.factor, valid = excluded.valid "
+                    "where stock.conversions.material_id = excluded.material_id returning id",
                     (conversion.id, conversion.material_id, conversion.pack, conversion.factor,
                      conversion.valid_from, conversion.valid_to),
-                )
+                ).fetchone()
+                if row is None:
+                    raise InventoryRuleError("không thể chuyển quy đổi sang vật tư khác")
 
     def get_document(self, site_id: UUID, document_id: UUID) -> StockDocument | None:
         return self._get_document(site_id, document_id, for_update=False)
@@ -360,6 +405,21 @@ class PgInventoryRepository:
 
     def put_document(self, document: StockDocument) -> None:
         with self._connection() as conn:
+            valid_warehouse = conn.execute(
+                "select 1 from stock.warehouses where site_id = %s and id = %s",
+                (document.site_id, document.warehouse_id),
+            ).fetchone()
+            if valid_warehouse is None:
+                raise InventoryRuleError("kho chứng từ không thuộc cơ sở")
+            for line in document.lines:
+                valid_lot = conn.execute(
+                    "select 1 from stock.lots l join stock.materials m on m.id = l.material_id "
+                    "join org.sites s on s.id = %s join org.site_groups g on g.id = s.group_id and g.org_id = m.org_id "
+                    "where l.id = %s",
+                    (document.site_id, line.lot_id),
+                ).fetchone()
+                if valid_lot is None:
+                    raise InventoryRuleError("lô chứng từ không thuộc cơ sở")
             row = conn.execute(
                 "insert into stock.documents(id, site_id, warehouse_id, code, kind, state, actor_id, recipient_id, "
                 "team_id, robot_id, machine_type, posted_at, transfer_id) values "
@@ -388,73 +448,94 @@ class PgInventoryRepository:
                 if row is None:
                     raise InventoryRuleError("không thể chuyển dòng chứng từ giữa các cơ sở")
 
-    def get_transfer(self, transfer_id: UUID) -> Transfer | None:
+    def get_transfer(self, site_id: UUID, transfer_id: UUID) -> Transfer | None:
         with self._connection() as conn:
             row = conn.execute(
                 "select id, from_wh_id, to_wh_id, lot_id, shipped, received, state, sender_id, "
-                "sender_confirmed_by_id, receiver_confirmed_by_id from stock.transfers where id = %s",
-                (transfer_id,),
+                "sender_confirmed_by_id, receiver_confirmed_by_id from stock.transfers where site_id = %s and id = %s",
+                (site_id, transfer_id),
             ).fetchone()
         return Transfer(*row) if row else None
 
-    def get_transfer_for_update(self, transfer_id: UUID) -> Transfer | None:
+    def get_transfer_for_update(self, site_id: UUID, transfer_id: UUID) -> Transfer | None:
         with self._connection() as conn:
             self._lock(conn, f"transfer:{transfer_id}")
             row = conn.execute(
                 "select id, from_wh_id, to_wh_id, lot_id, shipped, received, state, sender_id, "
-                "sender_confirmed_by_id, receiver_confirmed_by_id from stock.transfers where id = %s for update",
-                (transfer_id,),
+                "sender_confirmed_by_id, receiver_confirmed_by_id from stock.transfers "
+                "where site_id = %s and id = %s for update",
+                (site_id, transfer_id),
             ).fetchone()
         return Transfer(*row) if row else None
 
-    def put_transfer(self, transfer: Transfer) -> None:
+    def put_transfer(self, site_id: UUID, transfer: Transfer) -> None:
         _check_numeric_18_4(transfer.shipped, "lượng điều chuyển")
         _check_numeric_18_4(transfer.received, "lượng đã nhận")
         with self._connection() as conn:
             self._lock(conn, f"transfer:{transfer.id}")
             same_site = conn.execute(
-                "select source.site_id from stock.warehouses source join stock.warehouses destination "
-                "on destination.id = %s and destination.site_id = source.site_id where source.id = %s",
-                (transfer.to_warehouse_id, transfer.from_warehouse_id),
+                "select 1 from stock.warehouses source join stock.warehouses destination "
+                "on destination.site_id = source.site_id and destination.id = %s "
+                "join stock.lots l on l.id = %s "
+                "join stock.materials m on m.id = l.material_id "
+                "join org.sites s on s.id = source.site_id "
+                "join org.site_groups g on g.id = s.group_id and g.org_id = m.org_id "
+                "where source.site_id = %s and source.id = %s and source.id <> destination.id",
+                (transfer.to_warehouse_id, transfer.lot_id, site_id, transfer.from_warehouse_id),
             ).fetchone()
             if same_site is None:
-                raise InventoryRuleError("hai kho điều chuyển phải cùng cơ sở")
-            conn.execute(
-                "insert into stock.transfers(id, from_wh_id, to_wh_id, lot_id, shipped, received, state, "
-                "sender_id, sender_confirmed_by_id, receiver_confirmed_by_id) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-                "on conflict (id) do update set from_wh_id = excluded.from_wh_id, to_wh_id = excluded.to_wh_id, "
-                "lot_id = excluded.lot_id, shipped = excluded.shipped, received = excluded.received, "
-                "state = excluded.state, sender_id = excluded.sender_id, "
-                "sender_confirmed_by_id = excluded.sender_confirmed_by_id, "
-                "receiver_confirmed_by_id = excluded.receiver_confirmed_by_id",
-                (transfer.id, transfer.from_warehouse_id, transfer.to_warehouse_id, transfer.lot_id,
+                raise InventoryRuleError("hai kho và lô điều chuyển phải thuộc cùng cơ sở")
+            row = conn.execute(
+                "insert into stock.transfers(id, site_id, from_wh_id, to_wh_id, lot_id, shipped, received, state, "
+                "sender_id, sender_confirmed_by_id, receiver_confirmed_by_id) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                "on conflict (id) do update set received = excluded.received, state = excluded.state, "
+                "receiver_confirmed_by_id = excluded.receiver_confirmed_by_id "
+                "where stock.transfers.site_id = excluded.site_id "
+                "and stock.transfers.from_wh_id = excluded.from_wh_id "
+                "and stock.transfers.to_wh_id = excluded.to_wh_id "
+                "and stock.transfers.lot_id = excluded.lot_id "
+                "and stock.transfers.sender_id is not distinct from excluded.sender_id "
+                "and stock.transfers.sender_confirmed_by_id is not distinct from excluded.sender_confirmed_by_id "
+                "returning id",
+                (transfer.id, site_id, transfer.from_warehouse_id, transfer.to_warehouse_id, transfer.lot_id,
                  transfer.shipped, transfer.received, transfer.state, transfer.sender_id,
                  transfer.sender_confirmed_by_id, transfer.receiver_confirmed_by_id),
-            )
+            ).fetchone()
+        if row is None:
+            raise InventoryRuleError("không thể chuyển điều chuyển giữa các cơ sở, kho hoặc lô")
 
-    def list_consumptions(self, issue_id: UUID) -> list[Consumption]:
+    def list_consumptions(self, site_id: UUID, issue_id: UUID) -> list[Consumption]:
         with self._connection() as conn:
             rows = conn.execute(
                 "select id, issue_id, qty, held_qty, returned_qty, source, verified_by_id, at, status "
-                "from stock.consumptions where issue_id = %s order by at, id", (issue_id,),
+                "from stock.consumptions where site_id = %s and issue_id = %s order by at, id",
+                (site_id, issue_id),
             )
             return [Consumption(*row) for row in rows]
 
-    def put_consumption(self, consumption: Consumption) -> None:
+    def put_consumption(self, site_id: UUID, consumption: Consumption) -> None:
         for value, label in ((consumption.used, "lượng đã dùng"), (consumption.held, "lượng còn giữ"),
                              (consumption.returned, "lượng đã trả")):
             if value is not None:
                 _check_numeric_18_4(value, label)
         with self._connection() as conn:
+            issue_exists = conn.execute(
+                "select 1 from stock.documents d join stock.lines l "
+                "on l.site_id = d.site_id and l.document_id = d.id "
+                "where d.site_id = %s and d.kind = 'issue' and l.id = %s",
+                (site_id, consumption.issue_id),
+            ).fetchone()
+            if issue_exists is None:
+                raise InventoryRuleError("dòng cấp phát không tồn tại trong cơ sở")
             row = conn.execute(
                 "insert into stock.consumptions(id, site_id, issue_id, qty, held_qty, returned_qty, source, "
-                "verified_by_id, at, status) values (%s,(select d.site_id from stock.documents d "
-                "join stock.lines l on l.site_id = d.site_id and l.document_id = d.id where l.id = %s),"
-                "%s,%s,%s,%s,%s,%s,%s,%s) on conflict (id) do update set qty = excluded.qty, "
+                "verified_by_id, at, status) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                "on conflict (id) do update set qty = excluded.qty, "
                 "held_qty = excluded.held_qty, returned_qty = excluded.returned_qty, source = excluded.source, "
                 "verified_by_id = excluded.verified_by_id, at = excluded.at, status = excluded.status "
-                "where stock.consumptions.site_id = excluded.site_id returning id",
-                (consumption.id, consumption.issue_id, consumption.issue_id, consumption.used, consumption.held,
+                "where stock.consumptions.site_id = excluded.site_id "
+                "and stock.consumptions.issue_id = excluded.issue_id returning id",
+                (consumption.id, site_id, consumption.issue_id, consumption.used, consumption.held,
                  consumption.returned, consumption.source, consumption.recorded_by, consumption.at, consumption.status),
             ).fetchone()
         if row is None:
@@ -500,6 +581,15 @@ class PgInventoryRepository:
             if value is not None:
                 _check_numeric_18_4(value, label)
         with self._connection() as conn:
+            valid_scope = conn.execute(
+                "select 1 from stock.warehouses w join stock.lots l on l.id = %s "
+                "join stock.materials m on m.id = l.material_id join org.sites s on s.id = w.site_id "
+                "join org.site_groups g on g.id = s.group_id and g.org_id = m.org_id "
+                "where w.site_id = %s and w.id = %s",
+                (count.lot_id, site_id, count.warehouse_id),
+            ).fetchone()
+            if valid_scope is None:
+                raise InventoryRuleError("kho hoặc lô kiểm kê không thuộc cơ sở")
             row = conn.execute(
                 "insert into stock.counts(id, site_id, warehouse_id, lot_id, expected, actual, counted_by_id, balance_ver, "
                 "state, approved_by_id, before_qty, after_qty, adjustment_id, decision_reason) "
@@ -526,6 +616,14 @@ class PgInventoryRepository:
     def put_replenishment(self, replenishment: Replenishment) -> None:
         _check_numeric_18_4(replenishment.quantity, "lượng đề nghị bổ sung")
         with self._connection() as conn:
+            valid_scope = conn.execute(
+                "select 1 from stock.warehouses w join org.sites s on s.id = w.site_id "
+                "join org.site_groups g on g.id = s.group_id join stock.materials m on m.org_id = g.org_id "
+                "where w.site_id = %s and w.id = %s and m.id = %s",
+                (replenishment.site_id, replenishment.warehouse_id, replenishment.material_id),
+            ).fetchone()
+            if valid_scope is None:
+                raise InventoryRuleError("kho và vật tư đề nghị không thuộc cơ sở")
             row = conn.execute(
                 "insert into stock.replenishments(id, site_id, warehouse_id, material_id, qty, maker_id, state) "
                 "values (%s,%s,%s,%s,%s,%s,%s) on conflict (id) do update set qty = excluded.qty, "

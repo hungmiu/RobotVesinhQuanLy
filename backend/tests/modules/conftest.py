@@ -53,9 +53,10 @@ class InventoryBackend:
         )
 
     def ensure_site(self, site_id: UUID, org_id: UUID | None = None) -> None:
-        org_id = org_id or self.default_org_id or uuid4()
+        org_id = org_id or self.site_orgs.get(site_id) or self.default_org_id or uuid4()
         self.site_orgs[site_id] = org_id
         if self.connect is None:
+            self.repository.bind_site_org(site_id, org_id)
             return
         self.ensure_org(org_id)
         group_id = self.org_groups[org_id]
@@ -133,9 +134,17 @@ class InventoryTestRepository:
         self._backend.ensure_site(warehouse.site_id)
         return self._repository.put_warehouse(warehouse)
 
-    def put_material(self, material):
+    def put_material(self, org_id, material):
         self._backend.ensure_org(material.org_id)
-        return self._repository.put_material(material)
+        return self._repository.put_material(org_id, material)
+
+    def put_lot(self, site_id, lot):
+        self._backend.ensure_site(site_id)
+        return self._repository.put_lot(site_id, lot)
+
+    def put_conversion(self, site_id, conversion):
+        self._backend.ensure_site(site_id)
+        return self._repository.put_conversion(site_id, conversion)
 
     def put_document(self, document):
         self._backend.ensure_site(document.site_id)
@@ -148,11 +157,11 @@ class InventoryTestRepository:
             self._backend.ensure_robot(document.robot_id)
         return self._repository.put_document(document)
 
-    def put_transfer(self, transfer):
+    def put_transfer(self, site_id, transfer):
         for user_id in (transfer.sender_id, transfer.sender_confirmed_by_id, transfer.receiver_confirmed_by_id):
             if user_id is not None:
                 self._backend.ensure_user(user_id)
-        return self._repository.put_transfer(transfer)
+        return self._repository.put_transfer(site_id, transfer)
 
     def put_count(self, site_id, count):
         self._backend.ensure_user(count.counted_by)
@@ -160,9 +169,9 @@ class InventoryTestRepository:
             self._backend.ensure_user(count.approved_by)
         return self._repository.put_count(site_id, count)
 
-    def put_consumption(self, consumption):
+    def put_consumption(self, site_id, consumption):
         self._backend.ensure_user(consumption.recorded_by)
-        return self._repository.put_consumption(consumption)
+        return self._repository.put_consumption(site_id, consumption)
 
     def put_replenishment(self, replenishment):
         self._backend.ensure_user(replenishment.maker_id)
@@ -195,7 +204,7 @@ def pg_inventory_context(pg_uri):
     lot = Lot(uuid4(), material.id, f"LOT-{uuid4().hex}")
     repo.put_warehouse(warehouse)
     repo.put_warehouse(destination)
-    repo.put_material(material)
-    repo.put_lot(lot)
+    repo.put_material(org_id, material)
+    repo.put_lot(site_id, lot)
     repo.put_balance(Balance(site_id, warehouse.id, lot.id, Decimal("10")))
     return backend, repo, InventoryService(repo), site_id, actor_id, warehouse, destination, material, lot

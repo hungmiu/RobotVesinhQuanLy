@@ -19,8 +19,10 @@ def build():
     inv = InMemoryInventoryRepository()
     material = Material(uuid4(), ORG, "SOAP", "Soap", "L", frozenset())
     lot = Lot(uuid4(), material.id, "L1")
-    inv.put_material(material)
-    inv.put_lot(lot)
+    inv.bind_site_org(SITE_A, ORG)
+    inv.bind_site_org(SITE_B, ORG)
+    inv.put_material(ORG, material)
+    inv.put_lot(SITE_A, lot)
     for site, code in ((SITE_A, "A"), (SITE_B, "B")):
         w = Warehouse(uuid4(), site, code, code)
         inv.put_warehouse(w)

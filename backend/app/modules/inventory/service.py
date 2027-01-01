@@ -121,31 +121,32 @@ class InventoryService:
             raise InventoryRuleError("mã, tên và đơn vị gốc là bắt buộc")
         if self.repository.get_material_by_code(material.org_id, material.code):
             raise InventoryConflictError("mã vật tư đã tồn tại")
-        self.repository.put_material(material)
+        self.repository.put_material(material.org_id, material)
         return material
 
-    def material_org_id(self, material_id: UUID) -> UUID:
-        return self._material(material_id).org_id
+    def material_org_id(self, site_id: UUID, material_id: UUID) -> UUID:
+        return self._material(site_id, material_id).org_id
 
-    def lot_org_id(self, lot_id: UUID) -> UUID:
-        return self._material(self._lot(lot_id).material_id).org_id
+    def lot_org_id(self, site_id: UUID, lot_id: UUID) -> UUID:
+        return self._material(site_id, self._lot(site_id, lot_id).material_id).org_id
 
     @_atomic
-    def add_lot(self, lot: Lot) -> Lot:
-        material = self._material(lot.material_id)
+    def add_lot(self, site_id: UUID, lot: Lot) -> Lot:
+        material = self._material(site_id, lot.material_id)
         if not lot.code.strip():
             raise InventoryRuleError("mã lô là bắt buộc")
-        if any(existing.code == lot.code for existing in self.repository.list_lots(material.id)):
+        if any(existing.code == lot.code for existing in self.repository.list_lots(site_id, material.id)):
             raise InventoryConflictError("mã lô đã tồn tại cho vật tư")
-        self.repository.put_lot(lot)
+        self.repository.put_lot(site_id, lot)
         return lot
 
     @_atomic
-    def add_conversion(self, conversion: Conversion) -> Conversion:
-        self._material(conversion.material_id)
-        if any(conversion_windows_overlap(existing, conversion) for existing in self.repository.list_conversions(conversion.material_id, conversion.pack)):
+    def add_conversion(self, site_id: UUID, conversion: Conversion) -> Conversion:
+        self._material(site_id, conversion.material_id)
+        if any(conversion_windows_overlap(existing, conversion)
+               for existing in self.repository.list_conversions(site_id, conversion.material_id, conversion.pack)):
             raise InventoryConflictError("kỳ áp dụng quy đổi bị trùng")
-        self.repository.put_conversion(conversion)
+        self.repository.put_conversion(site_id, conversion)
         return conversion
 
     def list_balances(
@@ -155,7 +156,7 @@ class InventoryService:
         balances = self.repository.list_balances(site_id, warehouse_id)
         grouped: dict[tuple[UUID, UUID], tuple[Decimal, Decimal]] = {}
         for balance in balances:
-            lot = self._lot(balance.lot_id)
+            lot = self._lot(site_id, balance.lot_id)
             material_id = lot.material_id
             key = (balance.warehouse_id, material_id)
             current_available, current_minimum = grouped.get(key, (Decimal("0"), Decimal("0")))
@@ -165,9 +166,9 @@ class InventoryService:
             grouped[key] = (current_available + available, current_minimum)
         positions: list[StockPosition] = []
         for balance in balances:
-            warehouse = self._warehouse(balance.warehouse_id)
-            lot = self._lot(balance.lot_id)
-            material = self._material(lot.material_id)
+            warehouse = self._warehouse(site_id, balance.warehouse_id)
+            lot = self._lot(site_id, balance.lot_id)
+            material = self._material(site_id, lot.material_id)
             group_available, minimum = grouped[(balance.warehouse_id, material.id)]
             positions.append(
                     StockPosition(replace(balance, minimum=minimum), material.id,
@@ -185,15 +186,15 @@ class InventoryService:
         today = today or date.today()
         if minimum < Decimal("0"):
             raise InventoryRuleError("mức tồn tối thiểu không được âm")
-        warehouse, material = self._warehouse(warehouse_id), self._material(material_id)
+        warehouse, material = self._warehouse(site_id, warehouse_id), self._material(site_id, material_id)
         if warehouse.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
         self.repository.put_minimum(site_id, warehouse_id, material_id, minimum)
         balances = self.repository.list_balances(site_id, warehouse_id)
-        material_balances = [balance for balance in balances if self._lot(balance.lot_id).material_id == material_id]
+        material_balances = [balance for balance in balances if self._lot(site_id, balance.lot_id).material_id == material_id]
         active_balances = [balance for balance in material_balances
-                           if self._lot(balance.lot_id).expires_on is None
-                           or self._lot(balance.lot_id).expires_on >= today]
+                           if self._lot(site_id, balance.lot_id).expires_on is None
+                           or self._lot(site_id, balance.lot_id).expires_on >= today]
         available = sum((balance.available for balance in active_balances), Decimal("0"))
         return StockMinimum(
             site_id, warehouse_id, warehouse.code, warehouse.name, material.id,
@@ -226,8 +227,8 @@ class InventoryService:
             available = sum((position.balance.available for position in positions), Decimal("0"))
             if available >= minimum:
                 continue
-            material = self._material(material_id)
-            warehouse = self._warehouse(group_warehouse_id)
+            material = self._material(site_id, material_id)
+            warehouse = self._warehouse(site_id, group_warehouse_id)
             alerts.append(LowStockAlert(
                 site_id, group_warehouse_id, warehouse.code, warehouse.name, material_id,
                 material.code, material.name, material.base_unit, minimum, available, len(positions),
@@ -250,12 +251,12 @@ class InventoryService:
         team_id: UUID | None = None,
         robot_id: UUID | None = None,
     ) -> StockDocument:
-        warehouse = self._warehouse(warehouse_id)
+        warehouse = self._warehouse(site_id, warehouse_id)
         if warehouse.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
-        lot = self._lot(lot_id)
-        material = self._material(lot.material_id)
-        conversion = self._conversion_for(material, unit, datetime.now().astimezone())
+        lot = self._lot(site_id, lot_id)
+        material = self._material(site_id, lot.material_id)
+        conversion = self._conversion_for(site_id, material, unit, datetime.now().astimezone())
         base_quantity = convert_quantity(quantity, conversion.factor)
         machine_type: str | None = None
         if robot_id is not None and self.robot_machine_type_lookup is not None:
@@ -290,8 +291,8 @@ class InventoryService:
         if document.state is DocumentState.POSTED:
             return document
         line = document.lines[0]
-        lot = self._lot(line.lot_id)
-        material = self._material(lot.material_id)
+        lot = self._lot(site_id, line.lot_id)
+        material = self._material(site_id, lot.material_id)
         balance = self._balance_for(site_id, document.warehouse_id, lot.id, for_update=True)
         next_balance, posted = apply_document(balance, document, material=material, lot=lot, today=today or date.today())
         self.repository.put_balance(next_balance)
@@ -307,16 +308,18 @@ class InventoryService:
         quantity: Decimal, *, actor_id: UUID, transfer_id: UUID | None = None,
     ) -> Transfer:
         transfer_id = transfer_id or uuid4()
-        existing = self.repository.get_transfer_for_update(transfer_id)
+        existing = self.repository.get_transfer_for_update(site_id, transfer_id)
         if existing is not None:
-            source, destination = self._warehouse(existing.from_warehouse_id), self._warehouse(existing.to_warehouse_id)
+            source = self._warehouse(site_id, existing.from_warehouse_id)
+            destination = self._warehouse(site_id, existing.to_warehouse_id)
             if source.site_id != site_id or destination.site_id != site_id:
                 raise InventoryNotFoundError("không tìm thấy điều chuyển trong cơ sở")
             if (existing.from_warehouse_id, existing.to_warehouse_id, existing.lot_id, existing.shipped,
                     existing.sender_id) != (from_warehouse_id, to_warehouse_id, lot_id, quantity, actor_id):
                 raise InventoryConflictError("mã điều chuyển đã dùng cho nội dung khác")
             return existing
-        source_wh, destination_wh = self._warehouse(from_warehouse_id), self._warehouse(to_warehouse_id)
+        source_wh = self._warehouse(site_id, from_warehouse_id)
+        destination_wh = self._warehouse(site_id, to_warehouse_id)
         if source_wh.site_id != site_id or destination_wh.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
         if from_warehouse_id == to_warehouse_id:
@@ -328,15 +331,16 @@ class InventoryService:
         source = self._balance_for(site_id, from_warehouse_id, lot_id, for_update=True)
         next_source, shipped = ship_transfer(source, transfer)
         self.repository.put_balance(next_source)
-        self.repository.put_transfer(shipped)
+        self.repository.put_transfer(site_id, shipped)
         return shipped
 
     @_atomic
     def receive_transfer(
         self, site_id: UUID, transfer_id: UUID, quantity: Decimal, *, code: str, actor_id: UUID
     ) -> Transfer:
-        transfer = self._transfer(transfer_id, for_update=True)
-        from_wh, to_wh = self._warehouse(transfer.from_warehouse_id), self._warehouse(transfer.to_warehouse_id)
+        transfer = self._transfer(site_id, transfer_id, for_update=True)
+        from_wh = self._warehouse(site_id, transfer.from_warehouse_id)
+        to_wh = self._warehouse(site_id, transfer.to_warehouse_id)
         if from_wh.site_id != site_id or to_wh.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy điều chuyển trong cơ sở")
         if transfer.sender_id is None:
@@ -361,12 +365,13 @@ class InventoryService:
         )
         self.repository.put_balance(next_destination)
         self.repository.put_document(receipt)
-        self.repository.put_transfer(received)
+        self.repository.put_transfer(site_id, received)
         return received
 
     def get_transfer_warehouses(self, site_id: UUID, transfer_id: UUID) -> tuple[UUID, UUID]:
-        transfer = self._transfer(transfer_id)
-        source, destination = self._warehouse(transfer.from_warehouse_id), self._warehouse(transfer.to_warehouse_id)
+        transfer = self._transfer(site_id, transfer_id)
+        source = self._warehouse(site_id, transfer.from_warehouse_id)
+        destination = self._warehouse(site_id, transfer.to_warehouse_id)
         if source.site_id != site_id or destination.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy điều chuyển trong cơ sở")
         return transfer.from_warehouse_id, transfer.to_warehouse_id
@@ -391,7 +396,7 @@ class InventoryService:
                             if d.kind is DocumentKind.RETURN and d.state is DocumentState.POSTED]
         returned = sum((dline.base_quantity for document in return_documents
                         for dline in document.lines if dline.original_id == original_line_id), Decimal("0"))
-        records = self.repository.list_consumptions(original_line_id)
+        records = self.repository.list_consumptions(site_id, original_line_id)
         known_used = sum((c.used or Decimal("0") for c in records), Decimal("0"))
         if known_used + returned + quantity > line.base_quantity:
             raise InventoryRuleError("lượng trả vượt số đã cấp còn có thể hoàn")
@@ -421,7 +426,7 @@ class InventoryService:
         returned = sum((dline.base_quantity for d in self.repository.list_documents(site_id)
                         if d.kind is DocumentKind.RETURN and d.state is DocumentState.POSTED
                         for dline in d.lines if dline.original_id == issue_line_id), Decimal("0"))
-        previous = self.repository.list_consumptions(issue_line_id)
+        previous = self.repository.list_consumptions(site_id, issue_line_id)
         row = record_consumption(issue_line_id, issued=line.base_quantity, returned=Decimal("0"),
                                  used=used, held=held, source=source, recorded_by=recorded_by)
         known_total = returned + sum((c.used or Decimal("0") for c in previous), Decimal("0")) \
@@ -433,7 +438,7 @@ class InventoryService:
                 row, returned=returned,
                 status="verified" if known_total == line.base_quantity else "discrepancy",
             )
-        self.repository.put_consumption(row)
+        self.repository.put_consumption(site_id, row)
         return row
 
     def issue_warehouse(self, site_id: UUID, issue_line_id: UUID) -> UUID:
@@ -450,10 +455,10 @@ class InventoryService:
 
     @_atomic
     def create_count(self, *, site_id: UUID, warehouse_id: UUID, lot_id: UUID, actual: Decimal, counted_by: UUID) -> Count:
-        warehouse = self._warehouse(warehouse_id)
+        warehouse = self._warehouse(site_id, warehouse_id)
         if warehouse.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
-        self._lot(lot_id)
+        self._lot(site_id, lot_id)
         balance = self._balance_for(site_id, warehouse_id, lot_id)
         if actual < 0:
             raise InventoryRuleError("số đếm thực tế không được âm")
@@ -500,36 +505,36 @@ class InventoryService:
     def request_replenishment(
         self, *, site_id: UUID, warehouse_id: UUID, material_id: UUID, quantity: Decimal, maker_id: UUID
     ) -> Replenishment:
-        warehouse, material = self._warehouse(warehouse_id), self._material(material_id)
+        warehouse, material = self._warehouse(site_id, warehouse_id), self._material(site_id, material_id)
         if warehouse.site_id != site_id:
             raise InventoryNotFoundError("không tìm thấy kho trong cơ sở")
         proposal = request_replenishment(site_id, warehouse_id, material.id, quantity, maker_id)
         self.repository.put_replenishment(proposal)
         return proposal
 
-    def _conversion_for(self, material: Material, unit: str, at: datetime) -> Conversion:
+    def _conversion_for(self, site_id: UUID, material: Material, unit: str, at: datetime) -> Conversion:
         if unit == material.base_unit:
             return Conversion(uuid4(), material.id, unit, Decimal("1"), at)
-        matches = [c for c in self.repository.list_conversions(material.id, unit)
+        matches = [c for c in self.repository.list_conversions(site_id, material.id, unit)
                    if c.valid_from <= at and (c.valid_to is None or at < c.valid_to)]
         if len(matches) != 1:
             raise InventoryRuleError("không có duy nhất một quy đổi đang hiệu lực cho đơn vị này")
         return matches[0]
 
-    def _warehouse(self, warehouse_id: UUID) -> Warehouse:
-        value = self.repository.get_warehouse(warehouse_id)
+    def _warehouse(self, site_id: UUID, warehouse_id: UUID) -> Warehouse:
+        value = self.repository.get_warehouse(site_id, warehouse_id)
         if value is None:
             raise InventoryNotFoundError("không tìm thấy kho")
         return value
 
-    def _material(self, material_id: UUID) -> Material:
-        value = self.repository.get_material(material_id)
+    def _material(self, site_id: UUID, material_id: UUID) -> Material:
+        value = self.repository.get_material(site_id, material_id)
         if value is None:
             raise InventoryNotFoundError("không tìm thấy vật tư")
         return value
 
-    def _lot(self, lot_id: UUID) -> Lot:
-        value = self.repository.get_lot(lot_id)
+    def _lot(self, site_id: UUID, lot_id: UUID) -> Lot:
+        value = self.repository.get_lot(site_id, lot_id)
         if value is None:
             raise InventoryNotFoundError("không tìm thấy lô")
         return value
@@ -541,9 +546,9 @@ class InventoryService:
             raise InventoryNotFoundError("không tìm thấy chứng từ")
         return value
 
-    def _transfer(self, transfer_id: UUID, *, for_update: bool = False) -> Transfer:
+    def _transfer(self, site_id: UUID, transfer_id: UUID, *, for_update: bool = False) -> Transfer:
         getter = self.repository.get_transfer_for_update if for_update else self.repository.get_transfer
-        value = getter(transfer_id)
+        value = getter(site_id, transfer_id)
         if value is None:
             raise InventoryNotFoundError("không tìm thấy điều chuyển")
         return value
@@ -562,11 +567,11 @@ class InventoryService:
         current = getter(site_id, warehouse_id, lot_id)
         if current is not None:
             return current
-        material_id = self._lot(lot_id).material_id
+        material_id = self._lot(site_id, lot_id).material_id
         configured = self.repository.get_minimum(site_id, warehouse_id, material_id)
         minimum = configured if configured is not None else max(
             (balance.minimum for balance in self.repository.list_balances(site_id, warehouse_id)
-             if self._lot(balance.lot_id).material_id == material_id), default=Decimal("0")
+             if self._lot(site_id, balance.lot_id).material_id == material_id), default=Decimal("0")
         )
         return Balance(site_id, warehouse_id, lot_id, minimum=minimum)
 

@@ -2,6 +2,36 @@ ALTER TABLE stock.documents ADD COLUMN machine_type text;
 ALTER TABLE stock.documents ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE stock.lines ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM stock.transfers t
+    LEFT JOIN stock.warehouses source ON source.id = t.from_wh_id
+    LEFT JOIN stock.warehouses destination ON destination.id = t.to_wh_id
+    LEFT JOIN stock.lots l ON l.id = t.lot_id
+    LEFT JOIN stock.materials m ON m.id = l.material_id
+    LEFT JOIN org.sites s ON s.id = source.site_id
+    LEFT JOIN org.site_groups g ON g.id = s.group_id
+    WHERE source.id IS NULL OR destination.id IS NULL
+       OR source.site_id <> destination.site_id
+       OR l.id IS NULL OR m.org_id <> g.org_id
+  ) THEN
+    RAISE EXCEPTION '0006 inventory migration: stock.transfers contains missing or cross-site warehouse/lot references';
+  END IF;
+END $$;
+
+ALTER TABLE stock.transfers ADD COLUMN site_id uuid;
+UPDATE stock.transfers t
+SET site_id = source.site_id
+FROM stock.warehouses source
+WHERE source.id = t.from_wh_id;
+ALTER TABLE stock.transfers ALTER COLUMN site_id SET NOT NULL;
+ALTER TABLE stock.transfers ADD CONSTRAINT uq_transfers_site_id_id UNIQUE (site_id, id);
+ALTER TABLE stock.transfers ADD CONSTRAINT fk_transfers_site_id FOREIGN KEY (site_id) REFERENCES org.sites(id) ON DELETE RESTRICT;
+ALTER TABLE stock.transfers ADD CONSTRAINT fk_transfers_source_site FOREIGN KEY (site_id, from_wh_id) REFERENCES stock.warehouses(site_id, id) ON DELETE RESTRICT;
+ALTER TABLE stock.transfers ADD CONSTRAINT fk_transfers_destination_site FOREIGN KEY (site_id, to_wh_id) REFERENCES stock.warehouses(site_id, id) ON DELETE RESTRICT;
+
 ALTER TABLE stock.transfers ADD COLUMN sender_id uuid;
 ALTER TABLE stock.transfers ADD COLUMN sender_confirmed_by_id uuid;
 ALTER TABLE stock.transfers ADD COLUMN receiver_confirmed_by_id uuid;
@@ -74,4 +104,4 @@ JOIN stock.lots l ON l.id = b.lot_id
 WHERE b.minimum > 0
 GROUP BY b.site_id, b.warehouse_id, l.material_id
 ON CONFLICT (site_id, warehouse_id, material_id) DO NOTHING;
-CREATE INDEX ix_minimums_site_warehouse ON stock.minimums (site_id, warehouse_id);
+CREATE INDEX ix_minimums_material_id ON stock.minimums (material_id);

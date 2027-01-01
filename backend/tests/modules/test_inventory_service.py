@@ -20,10 +20,10 @@ def inventory(inventory_backend, inventory_repo):
     lot = Lot(uuid4(), material.id, "LOT-A", None)
     repo.put_warehouse(warehouse)
     repo.put_warehouse(destination)
-    repo.put_material(material)
-    repo.put_lot(lot)
+    repo.put_material(org_id, material)
+    repo.put_lot(site_id, lot)
     repo.put_balance(Balance(site_id, warehouse.id, lot.id, Decimal("10"), Decimal("0"), Decimal("3")))
-    repo.put_conversion(Conversion(uuid4(), material.id, "can-5l", Decimal("5"), datetime(2025, 1, 1, tzinfo=timezone.utc)))
+    repo.put_conversion(site_id, Conversion(uuid4(), material.id, "can-5l", Decimal("5"), datetime(2025, 1, 1, tzinfo=timezone.utc)))
     return repo, service, site_id, user_id, warehouse, destination, material, lot
 
 
@@ -77,8 +77,8 @@ def test_issue_checks_available_quantity_not_just_on_hand(inventory):
 
 def test_compatible_robot_issue_uses_site_scoped_resources_lookup(inventory):
     repo, _, site, actor, warehouse, _, material, lot = inventory
-    repo.put_material(Material(material.id, material.org_id, material.code, material.name, material.base_unit,
-                               frozenset({"scrubber"})))
+    repo.put_material(material.org_id, Material(material.id, material.org_id, material.code, material.name, material.base_unit,
+                                                frozenset({"scrubber"})))
     robot_id = uuid4()
     calls = []
 
@@ -296,7 +296,7 @@ def test_expired_lot_stock_does_not_hide_grouped_low_stock_alert(inventory):
     expired = Lot(uuid4(), material.id, "LOT-EXPIRED", date(2020, 1, 1))
     unused = Lot(uuid4(), material.id, "LOT-UNUSED", None)
     for new_lot in (valid_second, expired, unused):
-        repo.put_lot(new_lot)
+        repo.put_lot(site, new_lot)
     repo.put_balance(Balance(site, warehouse.id, valid_second.id, Decimal("10"), version=4))
     repo.put_balance(Balance(site, warehouse.id, expired.id, Decimal("50"), version=8))
     balances_before = {(b.site_id, b.warehouse_id, b.lot_id): b for b in repo.list_balances(site)}
@@ -327,7 +327,7 @@ def test_expired_lot_stock_does_not_hide_grouped_low_stock_alert(inventory):
 def test_minimum_stock_is_set_by_warehouse_and_material_and_alerts_group_lots(inventory):
     repo, service, site, _, warehouse, _, material, lot = inventory
     second_lot = Lot(uuid4(), material.id, "LOT-B", None)
-    repo.put_lot(second_lot)
+    repo.put_lot(site, second_lot)
     repo.put_balance(Balance(site, warehouse.id, second_lot.id, Decimal("2")))
     balances_before = {(b.site_id, b.warehouse_id, b.lot_id): b for b in repo.list_balances(site)}
 
@@ -371,9 +371,9 @@ def test_count_approval_is_independent_and_replenishment_is_not_stock(inventory)
 
 
 def test_catalog_rejects_overlapping_conversion_period(inventory):
-    _, service, _, _, _, _, material, _ = inventory
+    _, service, site, _, _, _, material, _ = inventory
     with pytest.raises(InventoryConflictError, match="trùng"):
-        service.add_conversion(Conversion(
+        service.add_conversion(site, Conversion(
             uuid4(), material.id, "can-5l", Decimal("4"),
             datetime(2026, 1, 1, tzinfo=timezone.utc),
         ))

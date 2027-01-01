@@ -368,7 +368,7 @@ def test_position_is_coarse_expires_and_is_removed_on_device_return(resources):
         measured_at=NOW + timedelta(minutes=2), received_at=NOW + timedelta(minutes=2),
         expires_at=NOW + timedelta(minutes=10), actor_id=employee.user_id,
     )
-    service.return_device(site, binding.id, returned_at=NOW + timedelta(minutes=3))
+    service.return_device(site, binding.id, actor_id=employee.user_id, returned_at=NOW + timedelta(minutes=3))
     assert service.get_position(site, employee.id, now=NOW + timedelta(minutes=3)) is None
 
 
@@ -459,7 +459,7 @@ def test_late_position_from_returned_binding_is_rejected(resources):
         site_id=site, device_id=device.id, employee_id=employee.id, shift_id=shift.id,
         start_at=NOW, end_at=shift.end_at, issued_by=uuid4(),
     )
-    service.return_device(site, binding.id, returned_at=NOW + timedelta(minutes=5))
+    service.return_device(site, binding.id, actor_id=employee.user_id, returned_at=NOW + timedelta(minutes=5))
     with pytest.raises(ResourcesConflictError, match="phiên gán đang hoạt động"):
         service.ingest_position(
             site_id=site, binding_id=binding.id, source_id=device.id, floor_id=uuid4(),

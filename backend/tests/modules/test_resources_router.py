@@ -12,6 +12,7 @@ from app.modules.resources.repository import InMemoryResourcesRepository
 from app.modules.resources.router import (
     AssignmentCreate,
     ResourcesAccessContext,
+    BindingReturn,
     create_assignment,
     create_run,
     complete_rework,
@@ -20,6 +21,7 @@ from app.modules.resources.router import (
     get_access_context,
     ingest_position,
     list_employees,
+    list_bindings,
     list_placements,
     verify_rework,
     withdraw_placement,
@@ -44,6 +46,7 @@ from app.modules.resources.router import (
     reassign_assignment,
     reconcile_run,
     request_robot_command,
+    return_binding,
     update_robot_state,
 )
 
@@ -218,6 +221,54 @@ def test_worker_employee_list_is_limited_to_current_site_shift(role):
     )
     catalog_list = list_employees(context=qt_context, service=service)
     assert {row.id for row in catalog_list} == {employee_a.id, employee_b.id}
+
+
+def test_vs_sees_and_returns_only_own_binding_while_ql_can_manage_others():
+    context, service, owner, _, shift, _ = setup(Role.VS)
+    owner_device = service.add_device(WearableDevice(uuid4(), context.org_id, "WR-VS-OWN"))
+    owner_binding = service.bind_device(
+        site_id=context.site_id, device_id=owner_device.id, employee_id=owner.id, shift_id=shift.id,
+        start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
+    )
+    another_user = uuid4()
+    another_employee = Employee(
+        uuid4(), context.org_id, "EMP-VS-OTHER", "Other worker", frozenset({"cleaning"}), user_id=another_user,
+    )
+    service.repository.put_employee(another_employee)
+    other_device = service.add_device(WearableDevice(uuid4(), context.org_id, "WR-VS-OTHER"))
+    other_binding = service.bind_device(
+        site_id=context.site_id, device_id=other_device.id, employee_id=another_employee.id, shift_id=shift.id,
+        start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
+    )
+
+    visible = list_bindings(context=context, service=service)
+    assert {row.id for row in visible} == {owner_binding.id}
+
+    own_lost = return_binding(
+        owner_binding.id, BindingReturn(returned_at=NOW, lost=True), context=context, service=service,
+    )
+    assert own_lost.state.value == "lost"
+    with pytest.raises(HTTPException) as error:
+        return_binding(
+            other_binding.id, BindingReturn(returned_at=NOW, lost=True), context=context, service=service,
+        )
+    assert error.value.status_code == 403
+    assert service.repository.get_binding(context.site_id, other_binding.id).state.value == "active"
+    assert service.repository.get_device(other_device.id).state == "ready"
+
+    ql_context = ResourcesAccessContext(
+        context.user_id, context.site_id,
+        [Grant(
+            context.user_id, context.site_id, Role.QL, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW, context.org_id,
+    )
+    returned_by_ql = return_binding(
+        other_binding.id, BindingReturn(returned_at=NOW, lost=True), context=ql_context, service=service,
+    )
+    assert returned_by_ql.state.value == "lost"
+    assert service.repository.get_device(other_device.id).state == "lost"
 
 
 def test_position_ingest_requires_owner_and_matching_bound_device():

@@ -474,7 +474,10 @@ def list_bindings(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require_any(context, ("02.assign", "02.accept_part"))
-    return service.list_bindings(context.site_id)
+    if _allowed(context, "02.assign"):
+        return service.list_bindings(context.site_id)
+    employee = _actor_employee(context, service)
+    return service.list_bindings(context.site_id, employee_id=employee.id)
 
 
 @router.post("/bindings", response_model=BindingRead, status_code=status.HTTP_201_CREATED)
@@ -500,7 +503,8 @@ def return_binding(
 ):
     _require_any(context, ("02.assign", "02.accept_part"))
     return _call(lambda: service.return_device(
-        context.site_id, binding_id, returned_at=body.returned_at, lost=body.lost,
+        context.site_id, binding_id, actor_id=context.user_id,
+        returned_at=body.returned_at, lost=body.lost, allow_any=_allowed(context, "02.assign"),
     ))
 
 

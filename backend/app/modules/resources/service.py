@@ -580,9 +580,16 @@ class ResourcesService:
             self.repository.put_binding(row)
         return row
 
-    def return_device(self, site_id: UUID, binding_id: UUID, *, returned_at: datetime, lost: bool = False) -> Binding:
+    def return_device(
+        self, site_id: UUID, binding_id: UUID, *, actor_id: UUID, returned_at: datetime,
+        lost: bool = False, allow_any: bool = False,
+    ) -> Binding:
         self._aware(returned_at, "thời điểm thu hồi")
         row = self._binding(site_id, binding_id)
+        if not allow_any:
+            employee = self._employee(row.employee_id)
+            if employee.user_id is None or employee.user_id != actor_id:
+                raise ResourcesForbiddenError("chỉ người giữ phiên thiết bị mới được thu hồi")
         if row.state is not BindingState.ACTIVE or returned_at < row.start_at:
             raise ResourcesConflictError("phiên thiết bị không thể thu hồi tại thời điểm này")
         updated = replace(
@@ -596,8 +603,11 @@ class ResourcesService:
         self.repository.delete_position(row.employee_id)
         return updated
 
-    def list_bindings(self, site_id: UUID) -> list[Binding]:
-        return self.repository.list_bindings(site_id)
+    def list_bindings(self, site_id: UUID, *, employee_id: UUID | None = None) -> list[Binding]:
+        bindings = self.repository.list_bindings(site_id)
+        if employee_id is None:
+            return bindings
+        return [binding for binding in bindings if binding.employee_id == employee_id]
 
     # UC 02.08: accept only coarse, already mapped identifiers; coordinates are not modeled.
     def ingest_position(

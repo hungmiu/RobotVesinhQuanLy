@@ -377,8 +377,13 @@ class ContractsService:
             lines.append(SettlementLine(
                 uuid4(), settlement.id, occurrence.id, occurrence.qty, accepted, obligation.unit, basis,
             ))
-        self.repository.put_settlement(settlement)
-        self.repository.put_settlement_lines(settlement.id, lines)
+        with self.repository.atomic():
+            if any(row.period_start == period_start and row.period_end == period_end
+                   for row in self.repository.list_settlements(site_id, contract.id)):
+                raise ContractsRuleError("kỳ đối soát đã được tạo đồng thời; hãy tải lại dữ liệu")
+            if not self.repository.put_settlement(settlement):
+                raise ContractsRuleError("kỳ đối soát đã được tạo đồng thời; hãy tải lại dữ liệu")
+            self.repository.put_settlement_lines(settlement.id, lines)
         return SettlementView(settlement, tuple(lines))
 
     def get_settlement_view(self, *, site_id: UUID, settlement_id: UUID) -> SettlementView:
@@ -399,98 +404,118 @@ class ContractsService:
         self, *, site_id: UUID, settlement_id: UUID,
         updates: Sequence[tuple[UUID, Decimal, str | None]],
     ) -> SettlementView:
-        view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
-        settlement = view.settlement
-        if settlement.state is not SettlementState.DRAFT:
-            raise ContractsRuleError("bản đối soát đã khóa, không thể sửa trực tiếp")
-        if len({row[0] for row in updates}) != len(updates):
-            raise ContractsRuleError("mỗi occurrence chỉ được cập nhật một lần")
-        by_occurrence = {line.occurrence_id: line for line in view.lines}
-        revised: list[SettlementLine] = []
-        for occurrence_id, accepted_qty, reason in updates:
-            line = by_occurrence.get(occurrence_id)
-            if line is None:
-                raise ContractsRuleError("dòng cập nhật không thuộc kỳ đối soát")
-            if accepted_qty < 0 or accepted_qty > line.due_qty:
-                raise ContractsRuleError("khối lượng được chấp nhận phải trong 0..đến hạn")
-            revised.append(replace(line, accepted_qty=accepted_qty, reason=reason))
-        revised_by_id = {line.occurrence_id: line for line in revised}
-        lines = [revised_by_id.get(line.occurrence_id, line) for line in view.lines]
-        self.repository.put_settlement_lines(settlement.id, lines)
-        return SettlementView(settlement, tuple(lines), view.confirmations)
+        with self.repository.atomic():
+            view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
+            settlement = view.settlement
+            if settlement.state is not SettlementState.DRAFT:
+                raise ContractsRuleError("bản đối soát đã khóa, không thể sửa trực tiếp")
+            if len({row[0] for row in updates}) != len(updates):
+                raise ContractsRuleError("mỗi occurrence chỉ được cập nhật một lần")
+            by_occurrence = {line.occurrence_id: line for line in view.lines}
+            revised: list[SettlementLine] = []
+            for occurrence_id, accepted_qty, reason in updates:
+                line = by_occurrence.get(occurrence_id)
+                if line is None:
+                    raise ContractsRuleError("dòng cập nhật không thuộc kỳ đối soát")
+                if accepted_qty < 0 or accepted_qty > line.due_qty:
+                    raise ContractsRuleError("khối lượng được chấp nhận phải trong 0..đến hạn")
+                revised.append(replace(line, accepted_qty=accepted_qty, reason=reason))
+            revised_by_id = {line.occurrence_id: line for line in revised}
+            lines = [revised_by_id.get(line.occurrence_id, line) for line in view.lines]
+            self.repository.put_settlement_lines(settlement.id, lines)
+            return SettlementView(settlement, tuple(lines), view.confirmations)
 
     def submit_settlement(
         self, *, site_id: UUID, settlement_id: UUID, submitted_by_id: UUID,
     ) -> SettlementView:
-        view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
-        if view.settlement.state is not SettlementState.DRAFT:
-            raise ContractsRuleError("chỉ bản nháp mới được trình xác nhận")
-        if any(line.accepted_qty > line.due_qty for line in view.lines):
-            raise ContractsRuleError("khối lượng được chấp nhận vượt mức đến hạn")
-        submitted = replace(
-            view.settlement, state=SettlementState.SUBMITTED, submitted_by_id=submitted_by_id,
-        )
-        self.repository.put_settlement(submitted)
-        return SettlementView(submitted, view.lines, view.confirmations)
+        with self.repository.atomic():
+            view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
+            if view.settlement.state is not SettlementState.DRAFT:
+                raise ContractsRuleError("chỉ bản nháp mới được trình xác nhận")
+            if any(line.accepted_qty > line.due_qty for line in view.lines):
+                raise ContractsRuleError("khối lượng được chấp nhận vượt mức đến hạn")
+            submitted = replace(
+                view.settlement, state=SettlementState.SUBMITTED, submitted_by_id=submitted_by_id,
+            )
+            if not self.repository.put_settlement(
+                submitted, expected_state=SettlementState.DRAFT, expected_revision=view.settlement.revision,
+            ):
+                raise ContractsRuleError("kỳ đối soát đã thay đổi; hãy tải lại dữ liệu")
+            return SettlementView(submitted, view.lines, view.confirmations)
 
     def confirm_settlement(
         self, *, site_id: UUID, settlement_id: UUID, side: str, actor_id: UUID,
         decision: str, now: datetime, reason: str | None = None,
     ) -> SettlementView:
-        if side not in {"customer", "provider"} or decision not in {"confirm", "return"}:
-            raise ContractsRuleError("bên xác nhận hoặc quyết định không hợp lệ")
-        if decision == "return" and not (reason and reason.strip()):
-            raise ContractsRuleError("trả lại đối soát phải có lý do")
-        view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
-        settlement = view.settlement
-        if settlement.state is not SettlementState.SUBMITTED:
-            raise ContractsRuleError("chỉ kỳ đã trình mới được xác nhận")
-        if actor_id in {settlement.maker_id, settlement.submitted_by_id}:
-            raise ContractsRuleError("người trình không được tự xác nhận")
-        if any(row.actor_id == actor_id and row.side != side for row in view.confirmations):
-            raise ContractsRuleError("một người không xác nhận thay cả hai bên")
-        if self.repository.get_confirmation(settlement.id, side) is not None:
-            raise ContractsRuleError("bên này đã phản hồi phiên bản đối soát")
-        confirmation = Confirmation(
-            uuid4(), settlement.id, side, actor_id, settlement.revision, decision, now,
-            reason.strip() if reason else None,
-        )
-        self.repository.put_confirmation(confirmation)
-        confirmations = tuple(self.repository.list_confirmations(settlement.id))
-        if decision == "return":
-            settlement = replace(settlement, state=SettlementState.RETURNED)
-        elif len(confirmations) == 2 and all(
-            row.decision == "confirm" and row.revision == settlement.revision for row in confirmations
-        ):
-            settlement = replace(settlement, state=SettlementState.CONFIRMED)
-        self.repository.put_settlement(settlement)
-        return SettlementView(settlement, view.lines, confirmations)
+        with self.repository.atomic():
+            if side not in {"customer", "provider"} or decision not in {"confirm", "return"}:
+                raise ContractsRuleError("bên xác nhận hoặc quyết định không hợp lệ")
+            if decision == "return" and not (reason and reason.strip()):
+                raise ContractsRuleError("trả lại đối soát phải có lý do")
+            view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
+            settlement = view.settlement
+            if settlement.state is not SettlementState.SUBMITTED:
+                raise ContractsRuleError("chỉ kỳ đã trình mới được xác nhận")
+            if actor_id in {settlement.maker_id, settlement.submitted_by_id}:
+                raise ContractsRuleError("người trình không được tự xác nhận")
+            if any(row.actor_id == actor_id and row.side != side for row in view.confirmations):
+                raise ContractsRuleError("một người không xác nhận thay cả hai bên")
+            if self.repository.get_confirmation(settlement.id, side) is not None:
+                raise ContractsRuleError("bên này đã phản hồi phiên bản đối soát")
+            confirmation = Confirmation(
+                uuid4(), settlement.id, side, actor_id, settlement.revision, decision, now,
+                reason.strip() if reason else None,
+            )
+            if not self.repository.put_confirmation(confirmation):
+                raise ContractsRuleError("bên này đã phản hồi phiên bản đối soát")
+            confirmations = tuple(self.repository.list_confirmations(settlement.id))
+            updated = settlement
+            if decision == "return":
+                updated = replace(settlement, state=SettlementState.RETURNED)
+            elif len(confirmations) == 2 and all(
+                row.decision == "confirm" and row.revision == settlement.revision for row in confirmations
+            ):
+                updated = replace(settlement, state=SettlementState.CONFIRMED)
+            if updated is settlement:
+                # The no-transition confirmation still participates in CAS so it
+                # serializes against reopen on repositories with row-level locking.
+                updated = replace(settlement)
+            if not self.repository.put_settlement(
+                updated, expected_state=SettlementState.SUBMITTED, expected_revision=settlement.revision,
+            ):
+                raise ContractsRuleError("kỳ đối soát đã thay đổi; hãy tải lại dữ liệu")
+            return SettlementView(updated, view.lines, confirmations)
 
     def reopen_settlement(
         self, *, site_id: UUID, settlement_id: UUID, reviewer_id: UUID, reason: str,
     ) -> SettlementView:
-        if not reason.strip():
-            raise ContractsRuleError("mở lại kỳ phải có lý do")
-        previous_view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
-        previous = previous_view.settlement
-        if previous.state not in {SettlementState.SUBMITTED, SettlementState.RETURNED, SettlementState.CONFIRMED}:
-            raise ContractsRuleError("chỉ kỳ đã trình hoặc đã chốt mới được mở lại")
-        siblings = self.repository.list_settlements(site_id, previous.contract_id)
-        if any(row.previous_id == previous.id for row in siblings):
-            raise ContractsRuleError("kỳ này đã có phiên bản thay thế")
-        new_revision = max(
-            (row.revision for row in siblings if row.period_start == previous.period_start
-             and row.period_end == previous.period_end), default=previous.revision,
-        ) + 1
-        superseded = replace(previous, state=SettlementState.SUPERSEDED)
-        reopened = Settlement(
-            id=uuid4(), site_id=previous.site_id, contract_id=previous.contract_id,
-            period_start=previous.period_start, period_end=previous.period_end,
-            revision=new_revision, state=SettlementState.DRAFT, maker_id=previous.maker_id,
-            previous_id=previous.id, reopened_by_id=reviewer_id, reopen_reason=reason.strip(),
-        )
-        copied = [replace(line, id=uuid4(), settlement_id=reopened.id) for line in previous_view.lines]
-        self.repository.put_settlement(superseded)
-        self.repository.put_settlement(reopened)
-        self.repository.put_settlement_lines(reopened.id, copied)
-        return SettlementView(reopened, tuple(copied))
+        with self.repository.atomic():
+            if not reason.strip():
+                raise ContractsRuleError("mở lại kỳ phải có lý do")
+            previous_view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
+            previous = previous_view.settlement
+            if previous.state not in {SettlementState.SUBMITTED, SettlementState.RETURNED, SettlementState.CONFIRMED}:
+                raise ContractsRuleError("chỉ kỳ đã trình hoặc đã chốt mới được mở lại")
+            siblings = self.repository.list_settlements(site_id, previous.contract_id)
+            if any(row.previous_id == previous.id for row in siblings):
+                raise ContractsRuleError("kỳ này đã có phiên bản thay thế")
+            new_revision = max(
+                (row.revision for row in siblings if row.period_start == previous.period_start
+                 and row.period_end == previous.period_end), default=previous.revision,
+            ) + 1
+            superseded = replace(previous, state=SettlementState.SUPERSEDED)
+            reopened = Settlement(
+                id=uuid4(), site_id=previous.site_id, contract_id=previous.contract_id,
+                period_start=previous.period_start, period_end=previous.period_end,
+                revision=new_revision, state=SettlementState.DRAFT, maker_id=previous.maker_id,
+                previous_id=previous.id, reopened_by_id=reviewer_id, reopen_reason=reason.strip(),
+            )
+            copied = [replace(line, id=uuid4(), settlement_id=reopened.id) for line in previous_view.lines]
+            if not self.repository.put_settlement(
+                superseded, expected_state=previous.state, expected_revision=previous.revision,
+            ):
+                raise ContractsRuleError("kỳ đối soát đã thay đổi; hãy tải lại dữ liệu")
+            if not self.repository.put_settlement(reopened):
+                raise ContractsRuleError("không tạo được phiên bản đối soát mới")
+            self.repository.put_settlement_lines(reopened.id, copied)
+            return SettlementView(reopened, tuple(copied))

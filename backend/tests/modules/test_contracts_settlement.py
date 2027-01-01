@@ -1,5 +1,6 @@
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from threading import Barrier, Thread
 from uuid import uuid4
 
 import pytest
@@ -71,6 +72,27 @@ def populated(*, results=()):
     )
     occurrence = repo.list_occurrences(site_id, contract.id)[0]
     return repo, service, site_id, maker_id, customer, contract, obligation, occurrence
+
+
+def run_together(*operations):
+    barrier = Barrier(len(operations) + 1)
+    outcomes = []
+
+    def run(operation):
+        barrier.wait()
+        try:
+            outcomes.append(operation())
+        except ContractsRuleError as exc:
+            outcomes.append(exc)
+
+    threads = [Thread(target=run, args=(operation,)) for operation in operations]
+    for thread in threads:
+        thread.start()
+    barrier.wait()
+    for thread in threads:
+        thread.join(timeout=3)
+        assert not thread.is_alive(), "concurrent settlement operation did not finish"
+    return outcomes
 
 
 def test_settlement_counts_one_accepted_result_per_occurrence_and_caps_at_due():
@@ -234,4 +256,68 @@ def test_reopen_creates_new_revision_and_keeps_previous_signed_version_immutable
     assert changed.lines[0].accepted_qty == Decimal("70")
     assert service.get_settlement_view(site_id=site_id, settlement_id=original.settlement.id).lines[0] == old_line
     assert changed.settlement.reopen_reason == "Đối chiếu lại"
+
+
+def test_concurrent_party_confirmations_commit_both_sides_and_finalize_revision():
+    repo, service, site_id, maker_id, _, contract, _, _ = populated()
+    draft = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    service.submit_settlement(
+        site_id=site_id, settlement_id=draft.settlement.id, submitted_by_id=uuid4(),
+    )
+    now = datetime(2026, 1, 3, tzinfo=UTC)
+    outcomes = run_together(
+        lambda: service.confirm_settlement(
+            site_id=site_id, settlement_id=draft.settlement.id, side="customer", actor_id=uuid4(),
+            decision="confirm", now=now,
+        ),
+        lambda: service.confirm_settlement(
+            site_id=site_id, settlement_id=draft.settlement.id, side="provider", actor_id=uuid4(),
+            decision="confirm", now=now,
+        ),
+    )
+    assert len(outcomes) == 2 and all(not isinstance(row, ContractsRuleError) for row in outcomes)
+    final = service.get_settlement_view(site_id=site_id, settlement_id=draft.settlement.id)
+    assert final.settlement.state is SettlementState.CONFIRMED
+    assert {row.side for row in final.confirmations} == {"customer", "provider"}
+    assert {row.revision for row in final.confirmations} == {final.settlement.revision}
+
+
+def test_concurrent_confirm_and_reopen_never_leave_two_current_versions():
+    repo, service, site_id, maker_id, _, contract, _, _ = populated()
+    draft = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    service.submit_settlement(
+        site_id=site_id, settlement_id=draft.settlement.id, submitted_by_id=uuid4(),
+    )
+    outcomes = run_together(
+        lambda: service.confirm_settlement(
+            site_id=site_id, settlement_id=draft.settlement.id, side="customer", actor_id=uuid4(),
+            decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
+        ),
+        lambda: service.reopen_settlement(
+            site_id=site_id, settlement_id=draft.settlement.id, reviewer_id=uuid4(), reason="Concurrent review",
+        ),
+    )
+    assert any(not isinstance(row, ContractsRuleError) and row.settlement.revision == 2 for row in outcomes)
+    siblings = repo.list_settlements(site_id, contract.id)
+    current = [row for row in siblings if row.state is not SettlementState.SUPERSEDED]
+    assert len(current) == 1
+    assert current[0].revision == 2 and current[0].state is SettlementState.DRAFT
+
+
+def test_concurrent_creation_of_same_settlement_period_has_one_winner():
+    repo, service, site_id, maker_id, _, contract, _, _ = populated()
+    create = lambda: service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 2), maker_id=maker_id,
+    )
+    outcomes = run_together(create, create)
+    assert sum(not isinstance(row, ContractsRuleError) for row in outcomes) == 1
+    assert sum(isinstance(row, ContractsRuleError) for row in outcomes) == 1
+    assert len(repo.list_settlements(site_id, contract.id)) == 1
 

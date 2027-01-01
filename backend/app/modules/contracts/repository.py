@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import date
+from threading import RLock
 from typing import Protocol
 from uuid import UUID
 
 from .domain import (
     Confirmation, Contract, Customer, Obligation, Occurrence, Settlement, SettlementLine,
-    Term, ZoneVersionRef,
+    SettlementState, Term, ZoneVersionRef,
 )
 
 
 class ContractsRepository(Protocol):
+    def atomic(self): ...
     def get_customer(self, customer_id: UUID) -> Customer | None: ...
     def get_customer_by_code(self, org_id: UUID, code: str) -> Customer | None: ...
     def list_customers(self, org_id: UUID) -> list[Customer]: ...
@@ -41,18 +44,22 @@ class ContractsRepository(Protocol):
 
     def get_settlement(self, site_id: UUID, settlement_id: UUID) -> Settlement | None: ...
     def list_settlements(self, site_id: UUID, contract_id: UUID | None = None) -> list[Settlement]: ...
-    def put_settlement(self, settlement: Settlement) -> None: ...
+    def put_settlement(
+        self, settlement: Settlement, *, expected_state: SettlementState | None = None,
+        expected_revision: int | None = None,
+    ) -> bool: ...
     def get_settlement_lines(self, settlement_id: UUID) -> list[SettlementLine]: ...
     def put_settlement_lines(self, settlement_id: UUID, lines: list[SettlementLine]) -> None: ...
     def get_confirmation(self, settlement_id: UUID, side: str) -> Confirmation | None: ...
     def list_confirmations(self, settlement_id: UUID) -> list[Confirmation]: ...
-    def put_confirmation(self, confirmation: Confirmation) -> None: ...
+    def put_confirmation(self, confirmation: Confirmation) -> bool: ...
 
 
 class InMemoryContractsRepository:
     """Small test adapter. Production persistence is intentionally injected by the owner."""
 
     def __init__(self) -> None:
+        self._lock = RLock()
         self.customers: dict[UUID, Customer] = {}
         self.contracts: dict[UUID, Contract] = {}
         self.terms: dict[UUID, Term] = {}
@@ -62,6 +69,12 @@ class InMemoryContractsRepository:
         self.settlements: dict[UUID, Settlement] = {}
         self.settlement_lines: dict[UUID, list[SettlementLine]] = {}
         self.confirmations: dict[tuple[UUID, str], Confirmation] = {}
+
+    @contextmanager
+    def atomic(self):
+        """Serialize compound service operations in this in-memory adapter."""
+        with self._lock:
+            yield
 
     def get_customer(self, customer_id: UUID) -> Customer | None:
         return self.customers.get(customer_id)
@@ -128,17 +141,19 @@ class InMemoryContractsRepository:
         )
 
     def put_occurrence(self, occurrence: Occurrence) -> bool:
-        if any(row.obligation_id == occurrence.obligation_id and row.slot_at == occurrence.slot_at
-               for row in self.occurrences.values()):
-            return False
-        self.occurrences[occurrence.id] = occurrence
-        return True
+        with self.atomic():
+            if any(row.obligation_id == occurrence.obligation_id and row.slot_at == occurrence.slot_at
+                   for row in self.occurrences.values()):
+                return False
+            self.occurrences[occurrence.id] = occurrence
+            return True
 
     def replace_occurrence(self, occurrence: Occurrence) -> None:
-        current = self.occurrences.get(occurrence.id)
-        if current is None or current.site_id != occurrence.site_id:
-            return
-        self.occurrences[occurrence.id] = occurrence
+        with self.atomic():
+            current = self.occurrences.get(occurrence.id)
+            if current is None or current.site_id != occurrence.site_id:
+                return
+            self.occurrences[occurrence.id] = occurrence
 
     def get_settlement(self, site_id: UUID, settlement_id: UUID) -> Settlement | None:
         row = self.settlements.get(settlement_id)
@@ -151,14 +166,29 @@ class InMemoryContractsRepository:
             key=lambda row: (row.period_start, row.revision),
         )
 
-    def put_settlement(self, settlement: Settlement) -> None:
-        self.settlements[settlement.id] = settlement
+    def put_settlement(
+        self, settlement: Settlement, *, expected_state: SettlementState | None = None,
+        expected_revision: int | None = None,
+    ) -> bool:
+        """Insert once or compare-and-set an existing settlement state/version."""
+        with self.atomic():
+            current = self.settlements.get(settlement.id)
+            if expected_state is None and expected_revision is None:
+                if current is not None:
+                    return False
+            elif (current is None
+                  or (expected_state is not None and current.state is not expected_state)
+                  or (expected_revision is not None and current.revision != expected_revision)):
+                return False
+            self.settlements[settlement.id] = settlement
+            return True
 
     def get_settlement_lines(self, settlement_id: UUID) -> list[SettlementLine]:
         return list(self.settlement_lines.get(settlement_id, ()))
 
     def put_settlement_lines(self, settlement_id: UUID, lines: list[SettlementLine]) -> None:
-        self.settlement_lines[settlement_id] = list(lines)
+        with self.atomic():
+            self.settlement_lines[settlement_id] = list(lines)
 
     def get_confirmation(self, settlement_id: UUID, side: str) -> Confirmation | None:
         return self.confirmations.get((settlement_id, side))
@@ -166,5 +196,10 @@ class InMemoryContractsRepository:
     def list_confirmations(self, settlement_id: UUID) -> list[Confirmation]:
         return [row for (owner, _), row in self.confirmations.items() if owner == settlement_id]
 
-    def put_confirmation(self, confirmation: Confirmation) -> None:
-        self.confirmations[(confirmation.settlement_id, confirmation.side)] = confirmation
+    def put_confirmation(self, confirmation: Confirmation) -> bool:
+        with self.atomic():
+            key = (confirmation.settlement_id, confirmation.side)
+            if key in self.confirmations:
+                return False
+            self.confirmations[key] = confirmation
+            return True

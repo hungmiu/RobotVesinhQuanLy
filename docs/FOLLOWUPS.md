@@ -87,3 +87,14 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - operations `list_reports` và `list_alerts_for_user` N+1, chưa phân trang.
 - Test operations: 4 test đồng thời chỉ chạy Pg; chưa test put_receipt đồng thời, put_signal trùng event_key khác payload, race report/export. Fixture dựa vào monkeypatch tên `InMemoryOperationsRepository`: test mới tự dựng repo sẽ chỉ chạy memory.
 - resources: SQL 0007 dùng ADD CONSTRAINT không IF NOT EXISTS; lỗi psycopg khác (QueryCanceled…) vẫn 500; thông báo trùng serial/asset khác site kém cụ thể.
+
+## T3 field PG — advisories từ review (kiểm lại sau)
+- 0009: `mobile.checkins.decision` DEFAULT 'approved' không có CHECK và repository không set decision; writer tương lai (check-in thủ công/ngoại lệ) bỏ cột sẽ tự duyệt. Cần CHECK giá trị + ràng buộc approved↔method qr/reviewer, hoặc set tường minh. Migration abort nếu bảng checkins có dữ liệu cũ (cần đối soát thủ công).
+- 0009: backfill `assignment_activity` lấy max(happened_at) từ cả sync_ops rejected/conflict → có thể chặn op hợp lệ sau này ("older than recorded"); thêm `WHERE state='accepted'`.
+- evidence.file_id chỉ FK theo file_id (không composite site): chặn cross-site chỉ bằng service/file_store; cân nhắc UNIQUE(site_id,id) trên sys.files + FK kép.
+- 0009 thiếu index FK (checkins.actor_user_id, evidence(site_id,zone_id), downloaded_assignments, assignment_activity.actor_id); index trùng ix_field_assignment_activity_lookup; downgrade chưa khôi phục hết (checkpoint_id nullable, decision default, sync_ops.result).
+- `put_downloaded_assignment` Pg vi phạm CHECK first<=last khi generated_at lùi (clock skew) → 422, InMemory chấp nhận: clamp bằng greatest/least.
+- Sync offline: `FieldRuleError` từ DB ở bước sau (set_last_happened_at) sau khi mutation trước đã thành công → vẫn commit cùng receipt "rejected"; cần savepoint quanh mỗi op offline.
+- `put_sync_receipt` ON CONFLICT DO NOTHING không đích + advisory lock chỉ khi trong transaction; `submit_evidence` gọi file_store.put_file trong transaction DB (file mồ côi nếu rollback); field ghi trực tiếp clean.inspections (vi phạm sở hữu module, đã có từ Protocol cũ).
+- core/pg.py: ProgrammingError→503 không retry che lỗi lập trình cho mọi module; `SET LOCAL lock_timeout` mỗi savepoint thêm round trip và biến chờ khóa dài của module khác thành 503 — xem lại.
+- Test field: fixture PG seed clean.* bằng session_replication_role=replica + zone_ver_id ngẫu nhiên (chuỗi FK thật chỉ kiểm ở migration tests); chưa có test cho các advisory trên.

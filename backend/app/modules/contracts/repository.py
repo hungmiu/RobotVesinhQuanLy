@@ -37,6 +37,7 @@ class ContractsRepository(Protocol):
     def get_occurrence(self, site_id: UUID, occurrence_id: UUID) -> Occurrence | None: ...
     def list_occurrences(self, site_id: UUID, contract_id: UUID | None = None) -> list[Occurrence]: ...
     def put_occurrence(self, occurrence: Occurrence) -> bool: ...
+    def replace_occurrence(self, occurrence: Occurrence) -> None: ...
 
     def get_settlement(self, site_id: UUID, settlement_id: UUID) -> Settlement | None: ...
     def list_settlements(self, site_id: UUID, contract_id: UUID | None = None) -> list[Settlement]: ...
@@ -132,6 +133,12 @@ class InMemoryContractsRepository:
             return False
         self.occurrences[occurrence.id] = occurrence
         return True
+
+    def replace_occurrence(self, occurrence: Occurrence) -> None:
+        current = self.occurrences.get(occurrence.id)
+        if current is None or current.site_id != occurrence.site_id:
+            return
+        self.occurrences[occurrence.id] = occurrence
 
     def get_settlement(self, site_id: UUID, settlement_id: UUID) -> Settlement | None:
         row = self.settlements.get(settlement_id)

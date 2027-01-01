@@ -3,19 +3,37 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Callable
+from typing import Callable, Protocol, Sequence
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
-from app.modules.cleaning.domain import Cadence
+from app.modules.cleaning.domain import Cadence, expand_cadence
 
 from .domain import (
-    Contract, ContractsNotFoundError, ContractsRuleError, Customer, Obligation,
-    ObligationState, Term, TermState, validate_contract_dates, validate_obligation,
+    Contract, ContractsDependencyUnavailable, ContractsNotFoundError, ContractsRuleError,
+    Customer, Obligation, ObligationState, Occurrence, OccurrenceState, SchedulePreview,
+    Term, TermState, ZoneVersionRef, validate_contract_dates, validate_obligation,
     validate_term_approval, validate_term_window,
 )
 from .repository import ContractsRepository
+
+
+class ZoneVersionProvider(Protocol):
+    def get_zone_version(self, zone_version_id: UUID) -> ZoneVersionRef | None: ...
+
+
+class SlotPublisher(Protocol):
+    """Publishes checked occurrences to the cleaning owner (UC 01.02)."""
+
+    def publish(self, *, site_id: UUID, occurrences: Sequence[Occurrence]) -> None: ...
+
+
+class OrderResultProvider(Protocol):
+    """Returns order/inspection results keyed by occurrence, never raw robot runs."""
+
+    def results_for_occurrences(self, *, site_id: UUID, occurrence_ids: Sequence[UUID]): ...
 
 
 class ContractsService:
@@ -24,11 +42,13 @@ class ContractsService:
         repository: ContractsRepository,
         *,
         site_timezone: Callable[[UUID], str] | None = None,
+        zone_version_provider: ZoneVersionProvider | None = None,
         slot_publisher=None,
         order_result_provider=None,
     ) -> None:
         self.repository = repository
         self.site_timezone = site_timezone
+        self.zone_version_provider = zone_version_provider
         self.slot_publisher = slot_publisher
         self.order_result_provider = order_result_provider
 
@@ -120,7 +140,9 @@ class ContractsService:
         if term is None:
             raise ContractsNotFoundError("không tìm thấy phụ lục")
         contract = self.get_contract(term.contract_id)
-        zone_version = self.repository.get_zone_version(zone_version_id)
+        if self.zone_version_provider is None:
+            raise ContractsDependencyUnavailable("zone version provider is not configured")
+        zone_version = self.zone_version_provider.get_zone_version(zone_version_id)
         if zone_version is None or zone_version.site_id != site_id:
             raise ContractsNotFoundError("không tìm thấy phiên bản vùng tại cơ sở")
         if site_id not in contract.site_ids:
@@ -154,3 +176,127 @@ class ContractsService:
         approved = replace(obligation, state=ObligationState.APPROVED, approved_by_id=reviewer_id)
         self.repository.put_obligation(approved)
         return approved
+
+    def preview_occurrences(
+        self, *, site_id: UUID, contract_id: UUID, first_day: date, last_day: date,
+        now: datetime,
+    ) -> SchedulePreview:
+        if last_day < first_day:
+            raise ContractsRuleError("kỳ sinh lịch: ngày kết thúc trước ngày bắt đầu")
+        if self.site_timezone is None:
+            raise ContractsDependencyUnavailable("site timezone provider is not configured")
+        contract = self._contract_at_site(contract_id, site_id)
+        try:
+            tz_name = self.site_timezone(site_id)
+            zone = ZoneInfo(tz_name)
+        except Exception as exc:
+            raise ContractsDependencyUnavailable("site timezone is invalid or unavailable") from exc
+        period_start = datetime.combine(first_day, datetime.min.time(), zone).astimezone(timezone.utc)
+        period_end = datetime.combine(last_day + timedelta(days=1), datetime.min.time(), zone).astimezone(timezone.utc)
+        terms = self.repository.list_terms(contract.id)
+        eligible = [row for row in self.repository.list_obligations(site_id)
+                    if row.state is ObligationState.APPROVED
+                    and (term := next((item for item in terms if item.id == row.term_id), None)) is not None
+                    and term.state is TermState.APPROVED]
+        candidates: list[Occurrence] = []
+        for obligation in eligible:
+            term = next(item for item in terms if item.id == obligation.term_id)
+            for slot in expand_cadence(obligation.cadence, first_day, last_day, tz_name):
+                start = slot.start_at.astimezone(timezone.utc)
+                due = slot.due_at.astimezone(timezone.utc)
+                if start < period_start or start >= period_end:
+                    continue
+                if start < term.valid_from or (term.valid_to is not None and start >= term.valid_to):
+                    continue
+                candidates.append(Occurrence(
+                    uuid4(), site_id, obligation.id, start, due, obligation.qty, OccurrenceState.PLANNED,
+                ))
+
+        old = self.repository.list_occurrences(site_id, contract.id)
+        by_key = {(row.obligation_id, row.slot_at): row for row in old}
+        created_rows: list[Occurrence] = []
+        existing_count = 0
+        needs_change_ids: set[UUID] = set()
+        conflicts: list[str] = []
+        for candidate in candidates:
+            current = by_key.get((candidate.obligation_id, candidate.slot_at))
+            if current is None:
+                created_rows.append(candidate)
+            else:
+                existing_count += 1
+                if current.due_at != candidate.due_at or current.qty != candidate.qty:
+                    needs_change_ids.add(current.id)
+                    if current.state is not OccurrenceState.PLANNED:
+                        conflicts.append(f"occurrence {current.id} đã thay đổi trạng thái")
+
+        # A new approved term can make future planned entries for the same service
+        # series obsolete. Keep those entries intact and surface them for an explicit adjustment.
+        obligations_by_id = {row.id: row for row in eligible}
+        candidate_slot_times = {row.slot_at for row in candidates}
+        for candidate in candidates:
+            current_obligation = obligations_by_id[candidate.obligation_id]
+            for prior in eligible:
+                if prior.id == current_obligation.id or not (
+                    prior.site_id == current_obligation.site_id
+                    and prior.zone_version_id == current_obligation.zone_version_id
+                    and prior.service_id == current_obligation.service_id
+                    and prior.code == current_obligation.code and prior.unit == current_obligation.unit
+                ):
+                    continue
+                for occurrence in old:
+                    if occurrence.obligation_id != prior.id or occurrence.slot_at < now:
+                        continue
+                    if period_start <= occurrence.slot_at < period_end and occurrence.slot_at not in candidate_slot_times:
+                        needs_change_ids.add(occurrence.id)
+
+        proposed = created_rows
+        for index, left in enumerate(proposed):
+            left_obligation = obligations_by_id[left.obligation_id]
+            for right in proposed[index + 1:]:
+                right_obligation = obligations_by_id[right.obligation_id]
+                if (left_obligation.zone_version_id == right_obligation.zone_version_id
+                        and left.slot_at < right.due_at and right.slot_at < left.due_at):
+                    conflicts.append(f"lịch chồng nhau trong vùng {left_obligation.zone_version_id}")
+            for existing_occurrence in old:
+                if existing_occurrence.obligation_id == left.obligation_id:
+                    continue
+                existing_obligation = obligations_by_id.get(existing_occurrence.obligation_id)
+                if existing_obligation is None:
+                    existing_obligation = self.repository.get_obligation(site_id, existing_occurrence.obligation_id)
+                if (existing_obligation is not None
+                        and existing_obligation.zone_version_id == left_obligation.zone_version_id
+                        and left.slot_at < existing_occurrence.due_at
+                        and existing_occurrence.slot_at < left.due_at):
+                    conflicts.append(f"lịch chồng với occurrence {existing_occurrence.id}")
+        return SchedulePreview(
+            created=len(created_rows), existing=existing_count, needs_change=len(needs_change_ids),
+            conflicts=tuple(dict.fromkeys(conflicts)), occurrences=tuple(created_rows),
+            obsolete_occurrence_ids=tuple(sorted(needs_change_ids, key=str)),
+        )
+
+    def create_occurrences(
+        self, *, site_id: UUID, contract_id: UUID, first_day: date, last_day: date,
+        now: datetime,
+    ) -> SchedulePreview:
+        if self.slot_publisher is None:
+            raise ContractsDependencyUnavailable("slot publisher is not configured")
+        preview = self.preview_occurrences(
+            site_id=site_id, contract_id=contract_id, first_day=first_day, last_day=last_day, now=now,
+        )
+        if preview.conflicts:
+            raise ContractsRuleError("lịch có xung đột; cần xử lý trước khi xác nhận")
+        if preview.occurrences:
+            self.slot_publisher.publish(site_id=site_id, occurrences=preview.occurrences)
+            for occurrence in preview.occurrences:
+                self.repository.put_occurrence(occurrence)
+        for occurrence_id in preview.obsolete_occurrence_ids:
+            current = self.repository.get_occurrence(site_id, occurrence_id)
+            if current is not None and current.state is OccurrenceState.PLANNED:
+                self.repository.replace_occurrence(replace(current, state=OccurrenceState.ADJUSTMENT_REQUIRED))
+        return preview
+
+    def _contract_at_site(self, contract_id: UUID, site_id: UUID) -> Contract:
+        contract = self.get_contract(contract_id)
+        if site_id not in contract.site_ids:
+            raise ContractsNotFoundError("không tìm thấy hợp đồng tại cơ sở")
+        return contract

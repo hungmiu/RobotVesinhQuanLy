@@ -17,7 +17,7 @@ UTC = timezone.utc
 
 def setup_service():
     repo = InMemoryContractsRepository()
-    service = ContractsService(repo, site_timezone=lambda _site: "UTC")
+    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=repo)
     org_id, site_id, user_id = uuid4(), uuid4(), uuid4()
     customer = service.create_customer(org_id=org_id, code="ACME", name="Acme")
     contract = service.create_contract(

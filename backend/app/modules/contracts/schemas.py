@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ApiModel(BaseModel):
@@ -58,6 +58,12 @@ class CadenceCreate(ApiModel):
     duration_minutes: int = Field(gt=0, le=1440)
     weekdays: tuple[int, ...] = ()
 
+    @model_validator(mode="after")
+    def validate_weekdays(self):
+        if self.freq == "weekly" and (not self.weekdays or any(day not in range(7) for day in self.weekdays)):
+            raise ValueError("lịch tuần cần ít nhất một ngày hợp lệ (0..6)")
+        return self
+
 
 class ObligationCreate(ApiModel):
     term_id: UUID
@@ -91,7 +97,6 @@ class ObligationDecision(ApiModel):
 
 
 class SchedulePreviewRequest(ApiModel):
-    contract_id: UUID
     first_day: date
     last_day: date
 

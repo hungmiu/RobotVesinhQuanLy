@@ -39,6 +39,9 @@ def test_every_check_and_column_actually_applied(conn):
                      "and table_name='assignments' and column_name in ('required_skill','required_capability','obligation_id')") == 3
     assert one(conn, "select count(*) from information_schema.tables where table_schema='fleet' "
                      "and table_name in ('reworks','obligation_run_counts','resource_order')") == 3
+    foreign_keys = {r[0] for r in conn.execute("select conname from pg_constraint where conname like 'fk_resources_%'")}
+    assert {"fk_resources_assignments_obligation", "fk_resources_obligation_counts_obligation",
+            "fk_resources_obligation_counts_run", "fk_resources_staff_now_device_id"} <= foreign_keys
 
 
 def test_session_token_hash_is_required_and_unique(conn):
@@ -63,3 +66,51 @@ def test_db_blocks_self_approval(conn):
         conn.execute("insert into iam.approvals(site_id,kind,target_type,target_id,revision,maker_id,reviewer_id,"
                      "decision) values (%s,'k','t',%s,1,%s,%s,'approved')", (s, s, u, u))
     conn.rollback()
+
+
+def test_resources_migration_backfills_legacy_run_flags(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    pgserver = pytest.importorskip("pgserver")
+    server = pgserver.get_server(tmp_path / "legacy_runs", cleanup_mode="stop")
+    uri = server.get_uri()
+    root = Path(__file__).resolve().parents[3]
+    env = {
+        **os.environ,
+        "VCLEAN_DATABASE_URL": uri.replace("postgresql://", "postgresql+psycopg://"),
+        "VCLEAN_SKIP_EXTENSIONS": "1",
+    }
+    migration = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "0006"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert migration.returncode == 0, migration.stderr[-2000:]
+
+    import uuid
+    with psycopg.connect(uri) as c:
+        c.execute("set session_replication_role=replica")
+        for assignment_id, external in ((None, "legacy-unmatched"), (uuid.uuid4(), "legacy-matched")):
+            c.execute(
+                "insert into fleet.runs(id,site_id,placement_id,assignment_id,source_id,external_run,start_at,end_at,"
+                "status,area_m2,minutes,warning) values (%s,%s,%s,%s,%s,%s,now(),now()+interval '1 minute',"
+                "'complete',1,1,false)",
+                (uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), assignment_id, uuid.uuid4(), external),
+            )
+        c.execute("set session_replication_role=origin")
+
+    upgrade = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert upgrade.returncode == 0, upgrade.stderr[-2000:]
+    with psycopg.connect(uri) as c:
+        rows = {external: (needs, recorded) for external, needs, recorded in c.execute(
+            "select external_run,needs_reconciliation,obligation_recorded "
+            "from fleet.runs where external_run like 'legacy-%'").fetchall()}
+    assert rows == {
+        "legacy-unmatched": (True, False),
+        "legacy-matched": (False, False),
+    }

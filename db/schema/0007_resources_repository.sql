@@ -21,10 +21,15 @@ BEGIN
   END IF;
   IF EXISTS (
     SELECT 1 FROM iot.staff_now n
+    LEFT JOIN iot.bindings b ON b.site_id = n.site_id AND b.id = n.binding_id
     LEFT JOIN iot.devices d ON d.id = n.source_id
-    WHERE d.id IS NULL
+    LEFT JOIN org.sites s ON s.id = n.site_id
+    LEFT JOIN org.site_groups g ON g.id = s.group_id
+    LEFT JOIN fleet.employees e ON e.id = n.employee_id
+    WHERE d.id IS NULL OR b.id IS NULL OR b.device_id <> n.source_id
+       OR b.employee_id <> n.employee_id OR d.org_id <> g.org_id OR e.org_id <> g.org_id
   ) THEN
-    RAISE EXCEPTION '0007 resources migration: iot.staff_now.source_id cannot be mapped to a wearable device; reconcile legacy rows before migration';
+    RAISE EXCEPTION '0007 resources migration: iot.staff_now rows do not match the bound wearable device, employee, and site organization; reconcile legacy rows before migration';
   END IF;
   IF EXISTS (
     SELECT robot_id FROM fleet.placements
@@ -40,6 +45,7 @@ ALTER TABLE clean.assignments ADD COLUMN required_capability text;
 ALTER TABLE clean.assignments ADD COLUMN obligation_id uuid;
 ALTER TABLE clean.assignments ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE clean.assignments ADD CONSTRAINT ck_resources_assignment_window CHECK (NOT isempty("window") AND lower_inc("window") AND NOT upper_inc("window"));
+ALTER TABLE clean.assignments ADD CONSTRAINT fk_resources_assignments_obligation FOREIGN KEY (site_id, obligation_id) REFERENCES contract.obligations(site_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE fleet.employees ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE fleet.models ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
@@ -106,6 +112,7 @@ CREATE TABLE fleet.obligation_run_counts (
   UNIQUE (site_id, obligation_id),
   UNIQUE (site_id, run_id),
   CONSTRAINT fk_resources_obligation_counts_site FOREIGN KEY (site_id) REFERENCES org.sites(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_resources_obligation_counts_obligation FOREIGN KEY (site_id, obligation_id) REFERENCES contract.obligations(site_id, id) ON DELETE RESTRICT,
   CONSTRAINT fk_resources_obligation_counts_run FOREIGN KEY (site_id, run_id) REFERENCES fleet.runs(site_id, id) ON DELETE RESTRICT
 );
 

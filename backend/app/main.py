@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
@@ -19,24 +20,13 @@ from app.modules.inventory.router import InventoryAccessContext
 from app.modules.inventory.router import router as inventory_router
 from app.modules.inventory.service import InventoryService
 
+logger = logging.getLogger(__name__)
 api = APIRouter(prefix="/api")
 
 
 @api.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
-
-
-def _inventory_context(request: Request) -> InventoryAccessContext:
-    repo: AuthRepository | None = getattr(request.app.state, "auth_repo", None)
-    if repo is None:
-        raise HTTPException(status_code=503, detail="auth repository is not configured")
-    try:
-        ctx = resolve_access(repo, request.headers.get("Authorization"), request.headers.get("X-Site-Id"),
-                             datetime.now(timezone.utc))
-    except AuthError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    return InventoryAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.org_id)
 
 
 def _access(request: Request):
@@ -49,6 +39,16 @@ def _access(request: Request):
                               datetime.now(timezone.utc))
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # lỗi hạ tầng (DB/kết nối) phải fail closed bằng 503, không lộ chi tiết
+        logger.exception("auth backend unavailable")
+        raise HTTPException(status_code=503, detail="auth backend unavailable") from exc
+
+
+def _inventory_context(request: Request) -> InventoryAccessContext:
+    ctx = _access(request)
+    return InventoryAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.org_id)
 
 
 def _cleaning_context(request: Request) -> CleaningAccessContext:

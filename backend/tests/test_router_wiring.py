@@ -48,3 +48,41 @@ def test_site_outside_session_is_rejected_before_service(path):
 def test_access_context_carries_session_sites_from_the_server_session():
     ctx = resolve_access(repo(), "Bearer tok", str(SITE), NOW)
     assert ctx.session_site_ids == frozenset({SITE})
+
+
+def _request(auth, site=SITE, token="tok"):
+    from starlette.requests import Request
+
+    class _State:
+        pass
+
+    class _App:
+        state = _State()
+
+    _App.state.auth_repo = auth
+    headers = [(b"authorization", f"Bearer {token}".encode()), (b"x-site-id", str(site).encode())]
+    return Request({"type": "http", "headers": headers, "app": _App})
+
+
+def test_operations_and_field_context_adapters_use_server_session_sites():
+    from app.main import _field_context, _operations_context
+
+    ops = _operations_context(_request(repo()))
+    fld = _field_context(_request(repo()))
+    assert ops.user_id == fld.user_id == USER and ops.org_id == fld.org_id == ORG
+    assert ops.session_site_ids == fld.session_site_ids == frozenset({SITE})
+    assert fld.device_id is None  # thiết bị chưa được xác minh phía máy chủ
+
+
+def test_auth_backend_failure_is_503_not_500():
+    from fastapi import HTTPException
+
+    from app.main import _access
+
+    class Broken(InMemoryAuthRepository):
+        def get_session(self, token_hash):
+            raise ConnectionError("db down")
+
+    with pytest.raises(HTTPException) as err:
+        _access(_request(Broken()))
+    assert err.value.status_code == 503 and "db" not in err.value.detail

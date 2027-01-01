@@ -5,7 +5,7 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 ## Tích hợp / hạ tầng
 - [ ] Chưa có repository PostgreSQL cho các module nghiệp vụ (chỉ `core/auth_pg.py` dùng Postgres thật). `create_app()` mặc định trả 503 cho mọi route nghiệp vụ.
 - [ ] Chưa có luồng đăng nhập/cấp token (`secrets.token_urlsafe(32)` + lưu SHA-256), API khóa tài khoản/thu hồi phiên, API quản lý grant (07.01, 07.03–07.06).
-- [ ] `device_id` của Field không được xác minh phía máy chủ; context Field để `None`. Cần đăng ký thiết bị trước khi tin.
+- [ ] `device_id` của Field không được xác minh phía máy chủ; context Field để `None`. HẬU QUẢ: check-in, tải gói offline và đồng bộ offline trả 503 (fail closed) khi chạy qua app thật cho tới khi có bảng thiết bị đã đăng ký + luồng đăng ký thiết bị. Ưu tiên cao để P04 dùng được.
 - [ ] Múi giờ cơ sở (`site_timezone`) chưa nối `org.sites`.
 - [ ] Dev Postgres (`pgserver`) thiếu `btree_gist`: `VCLEAN_SKIP_EXTENSIONS=1` chỉ dùng dev/test; ràng buộc EXCLUDE, RLS, partition telemetry theo tháng chưa làm. Staging/production phải bỏ cờ này.
 - [ ] Worker ghi freshness; verifier năng lực robot (02.04); nguồn `machine_type` cho P06.

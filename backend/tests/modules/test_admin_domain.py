@@ -129,3 +129,32 @@ def test_export_report_needs_explicit_grant_even_for_roles_that_hold_it():
     for role in (Role.VH, Role.VS, Role.TK, Role.HT, Role.KT, Role.GS):
         g = grant(role=role, explicit=frozenset({"03.export_report"}))
         assert not is_allowed([g], U, SITE_A, "03.export_report", NOW)  # vai trò không có quyền này
+
+
+def test_p05_permissions_are_reachable_only_with_explicit_grant():
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    from app.modules.admin.domain import CONDITIONAL, SITE_WIDE, Grant, Role, is_allowed
+
+    now = datetime.now(timezone.utc)
+    site, user = uuid4(), uuid4()
+    holders = {"05.approve_obligation": Role.QT, "05.confirm_provider": Role.QL, "05.respond_sign": Role.KH}
+    for perm, role in holders.items():
+        assert perm in CONDITIONAL
+
+        def grant(explicit):
+            return Grant(user, site, role, now - timedelta(days=1), None, "active", 1, frozenset({SITE_WIDE}),
+                         explicit=frozenset(explicit))
+        assert not is_allowed([grant(())], user, site, perm, now)  # thiếu cấp rõ: không có quyền
+        assert is_allowed([grant((perm,))], user, site, perm, now)  # có cấp rõ: có quyền
+        for other in Role:  # vai trò khác không thể có dù được cấp rõ
+            if other != role:
+                g = Grant(user, site, other, now - timedelta(days=1), None, "active", 1, frozenset({SITE_WIDE}),
+                          explicit=frozenset({perm}))
+                assert not is_allowed([g], user, site, perm, now), (perm, other)
+    # HD lập hồ sơ/đối soát; QT không tự có quyền HD
+    hd = Grant(user, site, Role.HD, now - timedelta(days=1), None, "active", 1, frozenset({SITE_WIDE}))
+    assert is_allowed([hd], user, site, "05.manage_contract", now)
+    qt = Grant(user, site, Role.QT, now - timedelta(days=1), None, "active", 1, frozenset({SITE_WIDE}))
+    assert not is_allowed([qt], user, site, "05.manage_contract", now)

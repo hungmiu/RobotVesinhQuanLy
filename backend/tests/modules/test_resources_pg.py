@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
+from psycopg.errors import ExclusionViolation, IntegrityError, LockNotAvailable, RaiseException
 from psycopg.types.json import Jsonb
 
 from app.core.pg import connect_from_dsn
@@ -34,7 +35,7 @@ from app.modules.resources.domain import (
     WearableDevice,
 )
 from app.modules.resources.repository_pg import PgResourcesRepository
-from app.modules.resources.service import ResourcesService
+from app.modules.resources.service import ResourcesService, ResourcesUnavailableError
 
 
 def _seed(pg_uri):
@@ -138,6 +139,22 @@ def _capture(call):
     except Exception as exc:  # return concurrent outcomes without hiding exceptions from assertions
         return exc
     return None
+
+
+@pytest.mark.parametrize(("database_error", "business_error"), [
+    (ExclusionViolation("excluded range"), ResourcesConflictError),
+    (IntegrityError("integrity failure"), ResourcesRuleError),
+    (RaiseException("raised constraint"), ResourcesRuleError),
+])
+def test_pg_resources_maps_integrity_errors_to_business_errors(database_error, business_error):
+    with pytest.raises(business_error):
+        PgResourcesRepository._raise_business_error(database_error)
+
+
+def test_pg_resources_maps_lock_not_available_to_retryable_unavailable():
+    with pytest.raises(ResourcesUnavailableError) as error:
+        PgResourcesRepository._raise_business_error(LockNotAvailable("locked"))
+    assert error.value.retryable is True
 
 
 def test_pg_resources_site_scoped_reads_and_insert_order(resources_pg):

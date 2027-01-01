@@ -16,10 +16,14 @@ from psycopg.errors import (
     CheckViolation,
     DataError,
     DeadlockDetected,
+    ExclusionViolation,
     ForeignKeyViolation,
+    IntegrityError,
     InvalidTextRepresentation,
+    LockNotAvailable,
     NotNullViolation,
     OperationalError,
+    RaiseException,
     SerializationFailure,
     UniqueViolation,
 )
@@ -98,7 +102,8 @@ class PgResourcesRepository:
             except (DatabaseConflictError, DatabaseReferenceError, DatabaseConstraintError,
                     DatabaseUnavailableError, UniqueViolation, ForeignKeyViolation, CheckViolation,
                     NotNullViolation, InvalidTextRepresentation, DataError, DeadlockDetected,
-                    SerializationFailure, OperationalError) as error:
+                    SerializationFailure, OperationalError, ExclusionViolation, IntegrityError,
+                    LockNotAvailable, RaiseException) as error:
                 self._raise_business_error(error)
             return
         try:
@@ -108,7 +113,8 @@ class PgResourcesRepository:
         except (DatabaseConflictError, DatabaseReferenceError, DatabaseConstraintError,
                 DatabaseUnavailableError, UniqueViolation, ForeignKeyViolation, CheckViolation,
                 NotNullViolation, InvalidTextRepresentation, DataError, DeadlockDetected,
-                SerializationFailure, OperationalError) as error:
+                SerializationFailure, OperationalError, ExclusionViolation, IntegrityError,
+                LockNotAvailable, RaiseException) as error:
             self._raise_business_error(error)
 
     @contextmanager
@@ -121,7 +127,8 @@ class PgResourcesRepository:
             except (DatabaseConflictError, DatabaseReferenceError, DatabaseConstraintError,
                     DatabaseUnavailableError, UniqueViolation, ForeignKeyViolation, CheckViolation,
                     NotNullViolation, InvalidTextRepresentation, DataError, DeadlockDetected,
-                    SerializationFailure, OperationalError) as error:
+                    SerializationFailure, OperationalError, ExclusionViolation, IntegrityError,
+                    LockNotAvailable, RaiseException) as error:
                 self._raise_business_error(error)
             return
         active = self._active.get()
@@ -140,24 +147,27 @@ class PgResourcesRepository:
         except (DatabaseConflictError, DatabaseReferenceError, DatabaseConstraintError,
                 DatabaseUnavailableError, UniqueViolation, ForeignKeyViolation, CheckViolation,
                 NotNullViolation, InvalidTextRepresentation, DataError, DeadlockDetected,
-                SerializationFailure, OperationalError) as error:
+                SerializationFailure, OperationalError, ExclusionViolation, IntegrityError,
+                LockNotAvailable, RaiseException) as error:
             self._raise_business_error(error)
 
     @staticmethod
     def _raise_business_error(error: Exception) -> None:
         if isinstance(error, ResourcesUnavailableError):
             raise error
+        if isinstance(error, LockNotAvailable):
+            raise ResourcesUnavailableError(retryable=True) from None
         if isinstance(error, (DatabaseUnavailableError, DeadlockDetected, SerializationFailure, OperationalError)):
             retryable = isinstance(error, (DeadlockDetected, SerializationFailure)) or (
                 isinstance(error, DatabaseUnavailableError) and error.retryable
             )
             raise ResourcesUnavailableError(retryable=retryable) from None
-        if isinstance(error, (DatabaseConflictError, UniqueViolation)):
+        if isinstance(error, (DatabaseConflictError, UniqueViolation, ExclusionViolation)):
             raise ResourcesConflictError("dữ liệu nguồn lực đã tồn tại hoặc xung đột với bản ghi khác") from None
         if isinstance(error, (DatabaseReferenceError, ForeignKeyViolation)):
             raise ResourcesRuleError("tham chiếu nguồn lực không tồn tại hoặc không thuộc phạm vi hợp lệ") from None
         if isinstance(error, (DatabaseConstraintError, CheckViolation, NotNullViolation,
-                              InvalidTextRepresentation, DataError)):
+                              InvalidTextRepresentation, DataError, IntegrityError, RaiseException)):
             raise ResourcesRuleError("dữ liệu nguồn lực không đáp ứng ràng buộc nghiệp vụ") from None
         raise error
 

@@ -8,6 +8,7 @@ from app.modules.resources.domain import (
     Assignment,
     Employee,
     Placement,
+    ResourcesRuleError,
     ReworkState,
     Robot,
     RobotModel,
@@ -15,7 +16,6 @@ from app.modules.resources.domain import (
     Roster,
     WearableDevice,
 )
-from app.modules.resources.repository import InMemoryResourcesRepository
 from app.modules.resources.service import CommandUnavailableError, ResourcesConflictError, ResourcesService
 
 
@@ -23,13 +23,14 @@ NOW = datetime(2026, 12, 31, 9, tzinfo=timezone.utc)
 
 
 @pytest.fixture
-def resources():
-    repo = InMemoryResourcesRepository()
+def resources(resources_backend, resources_repo):
+    repo = resources_repo
     service = ResourcesService(repo)
     site_id, org_id = uuid4(), uuid4()
+    resources_backend.prepare_context(site_id, org_id, uuid4())
     employee = Employee(uuid4(), org_id, "EMP-01", "Lan", frozenset({"cleaning"}), user_id=uuid4())
-    model = RobotModel(uuid4(), uuid4(), "M-01", "scrubber", frozenset({"wet_scrub", "vacuum"}))
-    robot = Robot(uuid4(), model.id, "SN-01", "RB-01")
+    model = RobotModel(uuid4(), uuid4(), f"M-{uuid4()}", "scrubber", frozenset({"wet_scrub", "vacuum"}))
+    robot = Robot(uuid4(), model.id, f"SN-{uuid4()}", f"RB-{uuid4()}")
     placement = Placement(uuid4(), site_id, robot.id, "RB-01", "vendor-1", NOW - timedelta(days=5))
     shift = Shift(uuid4(), site_id, NOW - timedelta(hours=1), NOW + timedelta(hours=7))
     roster = Roster(uuid4(), site_id, employee.id, shift.id, shift.start_at, shift.end_at)
@@ -81,7 +82,7 @@ def test_assignment_blocks_robot_under_maintenance_even_if_robot_state_says_read
     with pytest.raises(ResourcesConflictError, match="bảo trì"):
         make_assignment(service, site, employee, robot, shift)
 
-    service.accept_maintenance(site, maintenance.id, accepted_by=uuid4())
+    service.accept_maintenance(site, maintenance.id, accepted_by=employee.user_id)
     assignment = make_assignment(service, site, employee, robot, shift)
     assert assignment.robot_id == robot.id
 
@@ -126,6 +127,15 @@ def test_record_run_rejects_assignment_outside_its_time_window(resources):
             site, placement.id, uuid4(), "outside-window", NOW + timedelta(hours=2),
             NOW + timedelta(hours=2, minutes=10), "complete", Decimal("10"), 10, False,
             actor_id=employee.user_id, assignment_id=assignment.id,
+        )
+
+
+def test_run_numeric_scale_matches_numeric_18_4(resources):
+    _, service, site, employee, _, placement, _ = resources
+    with pytest.raises(ResourcesRuleError, match=r"numeric\(18,4\)"):
+        service.record_run(
+            site, placement.id, uuid4(), "bad-scale", NOW, NOW + timedelta(minutes=1),
+            "running", Decimal("1.00001"), None, False, actor_id=employee.user_id,
         )
 
 
@@ -226,7 +236,7 @@ def test_resource_codes_are_unique_and_relocation_keeps_placement_history(resour
 
 def test_placement_repository_rejects_overlap_with_closed_history(resources):
     repo, _, site, _, robot, _, _ = resources
-    other_robot = Robot(uuid4(), robot.model_id, "SN-HISTORY", "RB-HISTORY")
+    other_robot = Robot(uuid4(), robot.model_id, f"SN-HISTORY-{uuid4()}", f"RB-HISTORY-{uuid4()}")
     repo.put_robot(other_robot)
     closed = Placement(uuid4(), site, other_robot.id, "old", "old-vendor",
                        NOW - timedelta(days=5), NOW - timedelta(days=4))
@@ -240,20 +250,13 @@ def test_placement_repository_rejects_overlap_with_closed_history(resources):
 def test_place_robot_does_not_close_another_sites_open_placement(resources):
     repo, service, site_a, _, robot, placement_a, _ = resources
     site_b = uuid4()
-    placement_b = Placement(
-        uuid4(), site_b, robot.id, "RB-B", "vendor-b", NOW - timedelta(days=2),
-    )
-    # Seed an invalid historical state directly to exercise the service's
-    # cross-site guard without asking the repository to accept that write.
-    repo.placements[placement_b.id] = placement_b
-
     with pytest.raises(ResourcesConflictError, match="cơ sở khác"):
         service.place_robot(
-            site_id=site_a, robot_id=robot.id, local_code="RB-A2", vendor_ref="vendor-a2", at=NOW,
+            site_id=site_b, robot_id=robot.id, local_code="RB-B", vendor_ref="vendor-b", at=NOW,
         )
 
     assert repo.get_placement(placement_a.id, site_a).removed_at is None
-    assert repo.get_placement(placement_b.id, site_b).removed_at is None
+    assert repo.list_placements(site_b) == []
 
 
 def test_reconciled_runs_count_the_obligation_only_once(resources):
@@ -354,6 +357,18 @@ def test_wearable_cannot_be_assigned_across_organizations(resources):
             site_id=site, device_id=foreign_device.id, employee_id=employee.id, shift_id=shift.id,
             start_at=NOW, end_at=NOW + timedelta(minutes=30), issued_by=uuid4(),
         )
+
+
+def test_binding_cannot_be_returned_at_its_start_time(resources):
+    repo, service, site, employee, _, _, shift = resources
+    device = service.add_device(WearableDevice(uuid4(), employee.org_id, f"WR-{uuid4()}"))
+    binding = service.bind_device(
+        site_id=site, device_id=device.id, employee_id=employee.id, shift_id=shift.id,
+        start_at=NOW, end_at=shift.end_at, issued_by=uuid4(),
+    )
+    with pytest.raises(ResourcesConflictError, match="không thể thu hồi"):
+        service.return_device(site, binding.id, actor_id=employee.user_id, returned_at=NOW)
+    assert repo.get_binding(site, binding.id).state.value == "active"
 
 
 def test_position_is_coarse_expires_and_is_removed_on_device_return(resources):

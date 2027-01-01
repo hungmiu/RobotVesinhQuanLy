@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -12,6 +13,12 @@ from app.modules.inventory.domain import Balance, Lot, Material, Warehouse
 from app.modules.inventory.repository import InMemoryInventoryRepository
 from app.modules.inventory.repository_pg import PgInventoryRepository
 from app.modules.inventory.service import InventoryService
+from app.modules.resources.domain import (
+    Assignment, Binding, Employee, Maintenance, Placement, Position, Rework, Robot,
+    RobotCommand, RobotModel, Roster, Run, Shift, WearableDevice,
+)
+from app.modules.resources.repository import InMemoryResourcesRepository
+from app.modules.resources.repository_pg import PgResourcesRepository
 
 
 @dataclass
@@ -208,3 +215,259 @@ def pg_inventory_context(pg_uri):
     repo.put_lot(site_id, lot)
     repo.put_balance(Balance(site_id, warehouse.id, lot.id, Decimal("10")))
     return backend, repo, InventoryService(repo), site_id, actor_id, warehouse, destination, material, lot
+
+
+@dataclass
+class ResourcesBackend:
+    repository: object
+    connect: object | None = None
+    default_org_id: UUID | None = None
+    site_orgs: dict[UUID, UUID] = field(default_factory=dict)
+    group_ids: dict[UUID, UUID] = field(default_factory=dict)
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.connect is not None
+
+    def _run(self, sql: str, params=(), *, seed: bool = False):
+        if self.connect is None:
+            return None
+        if seed:
+            with self.connect.transaction() as conn:
+                conn.execute("set session_replication_role = replica")
+                cursor = conn.execute(sql, params)
+                result = cursor.fetchone() if cursor.description is not None else None
+                conn.execute("set session_replication_role = origin")
+                return result
+        with self.connect() as conn:
+            cursor = conn.execute(sql, params)
+            return cursor.fetchone() if cursor.description is not None else None
+
+    def prepare_context(self, site_id: UUID, org_id: UUID, user_id: UUID) -> None:
+        self.default_org_id = org_id
+        self.ensure_site(site_id, org_id)
+        self.ensure_user(user_id)
+
+    def ensure_org(self, org_id: UUID) -> None:
+        if self.connect is None:
+            return
+        self._run(
+            "insert into org.organizations(id,code,name) values (%s,%s,%s) on conflict (id) do nothing",
+            (org_id, f"RES-{org_id.hex}", "Resources test organization"),
+        )
+        group_id = self.group_ids.setdefault(org_id, uuid4())
+        self._run(
+            "insert into org.site_groups(id,org_id,code,name) values (%s,%s,%s,%s) on conflict (id) do nothing",
+            (group_id, org_id, f"RES-{group_id.hex}", "Resources test group"),
+        )
+
+    def ensure_site(self, site_id: UUID, org_id: UUID | None = None) -> None:
+        org_id = org_id or self.site_orgs.get(site_id) or self.default_org_id or uuid4()
+        self.site_orgs[site_id] = org_id
+        if self.connect is None:
+            self.repository.site_orgs[site_id] = org_id
+            return
+        self.ensure_org(org_id)
+        group_id = self.group_ids[org_id]
+        self._run(
+            "insert into org.sites(id,group_id,code,name,timezone,active) values (%s,%s,%s,%s,'UTC',true) "
+            "on conflict (id) do nothing",
+            (site_id, group_id, f"RS-{site_id.hex}", "Resources test site"),
+        )
+        self._run(
+            "insert into org.teams(id,site_id,code,name) values (%s,%s,%s,%s) on conflict (id) do nothing",
+            (uuid4(), site_id, f"RT-{uuid4().hex}", "Resources test team"),
+        )
+
+    def ensure_user(self, user_id: UUID | None) -> None:
+        if self.connect is None or user_id is None:
+            return
+        self._run(
+            "insert into iam.users(id,issuer,subject,display_name,state) values (%s,'resources-test',%s,'Resources test user','active') "
+            "on conflict (id) do nothing",
+            (user_id, str(user_id)),
+        )
+
+    def ensure_employee(self, employee_id: UUID, org_id: UUID, user_id: UUID | None = None) -> None:
+        self.ensure_user(user_id)
+        if self.connect is None:
+            return
+        self.ensure_org(org_id)
+        self._run(
+            "insert into fleet.employees(id,org_id,user_id,code,name,skills,state) "
+            "values (%s,%s,%s,%s,'Resources test employee','[]'::jsonb,'active') on conflict (id) do nothing",
+            (employee_id, org_id, user_id, f"RE-{employee_id.hex}"),
+        )
+
+    def org_for_site(self, site_id: UUID) -> UUID:
+        return self.site_orgs.get(site_id, self.default_org_id or uuid4())
+
+    def ensure_source(self, site_id: UUID, source_id: UUID) -> None:
+        if self.connect is None:
+            return
+        self.ensure_site(site_id)
+        approval_id, endpoint_id = uuid4(), uuid4()
+        self._run(
+            "insert into sys.endpoints(id,site_id,code,kind,secret_ref,storage_location,approval_id,state) "
+            "values (%s,%s,%s,'wearable','resources-test','local',%s,'active')",
+            (endpoint_id, site_id, f"RE-{endpoint_id.hex}", approval_id), seed=True,
+        )
+        self._run(
+            "insert into iot.sources(id,site_id,endpoint_id,code,kind,period_s,grace_s,state) "
+            "values (%s,%s,%s,%s,'wearable',10,30,'active') on conflict (site_id,id) do nothing",
+            (source_id, site_id, endpoint_id, f"RS-{source_id.hex}"), seed=True,
+        )
+
+    def ensure_item(self, site_id: UUID, item_id: UUID) -> None:
+        if self.connect is None:
+            return
+        self.ensure_site(site_id)
+        self._run(
+            "insert into clean.items(id,site_id,order_id,service_id,mandatory,qty,unit,state,progress) "
+            "values (%s,%s,%s,%s,true,1,'task','assigned',0) on conflict (id) do nothing",
+            (item_id, site_id, uuid4(), uuid4()), seed=True,
+        )
+
+    def ensure_obligation(self, site_id: UUID, obligation_id: UUID) -> None:
+        if self.connect is None or obligation_id is None:
+            return
+        self.ensure_site(site_id)
+        self._run(
+            "insert into contract.obligations(id,site_id,term_id,zone_ver_id,service_id,code,unit,qty,cadence,criteria,approval_id) "
+            "values (%s,%s,%s,%s,%s,%s,'m2',1,'{}'::jsonb,'{}'::jsonb,%s) on conflict (id) do nothing",
+            (obligation_id, site_id, uuid4(), uuid4(), uuid4(), f"RO-{obligation_id.hex}", uuid4()), seed=True,
+        )
+
+    def ensure_floor(self, site_id: UUID, floor_id: UUID) -> None:
+        if self.connect is None:
+            return
+        self.ensure_site(site_id)
+        building_id = uuid4()
+        self._run(
+            "insert into org.buildings(id,site_id,code,name) values (%s,%s,%s,'Resources test building') "
+            "on conflict (id) do nothing",
+            (building_id, site_id, f"RB-{building_id.hex}"), seed=True,
+        )
+        self._run(
+            "insert into org.floors(id,site_id,building_id,code,level) values (%s,%s,%s,%s,1) "
+            "on conflict (id) do nothing",
+            (floor_id, site_id, building_id, f"RF-{floor_id.hex}"), seed=True,
+        )
+
+    def ensure_grant(self, site_id: UUID, user_id: UUID) -> None:
+        if self.connect is None:
+            return
+        self.ensure_site(site_id)
+        self.ensure_user(user_id)
+        now = datetime.now(timezone.utc)
+        self._run(
+            "insert into iam.grants(id,site_id,user_id,role_id,valid,approval_id,state,policy_ver) "
+            "values (%s,%s,%s,%s,tstzrange(%s,%s,'[)'),%s,'active',1) on conflict (id) do nothing",
+            (uuid4(), site_id, user_id, uuid4(), now - timedelta(days=1), now + timedelta(days=1), uuid4()), seed=True,
+        )
+
+
+class ResourcesTestRepository:
+    """Seeds required parent rows while keeping calls on the real resources adapter."""
+
+    def __init__(self, backend: ResourcesBackend):
+        self._backend = backend
+        self._repository = backend.repository
+
+    def __getattr__(self, name):
+        return getattr(self._repository, name)
+
+    def transaction(self):
+        return self._repository.transaction()
+
+    def put_employee(self, value: Employee):
+        self._backend.ensure_org(value.org_id)
+        self._backend.ensure_user(value.user_id)
+        return self._repository.put_employee(value)
+
+    def put_model(self, value: RobotModel):
+        if self._backend.connect is not None:
+            self._backend.ensure_org(self._backend.default_org_id or uuid4())
+            vendor_id = value.vendor_id
+            self._backend._run(
+                "insert into fleet.vendors(id,code,name) values (%s,%s,'Resources test vendor') on conflict (id) do nothing",
+                (vendor_id, f"RV-{vendor_id.hex}"), seed=True,
+            )
+        return self._repository.put_model(value)
+
+    def put_robot(self, value: Robot):
+        return self._repository.put_robot(value)
+
+    def put_placement(self, value: Placement):
+        self._backend.ensure_site(value.site_id)
+        return self._repository.put_placement(value)
+
+    def put_shift(self, value: Shift):
+        self._backend.ensure_site(value.site_id)
+        return self._repository.put_shift(value)
+
+    def put_roster(self, value: Roster):
+        self._backend.ensure_site(value.site_id)
+        self._backend.ensure_employee(value.employee_id, self._backend.org_for_site(value.site_id))
+        return self._repository.put_roster(value)
+
+    def put_assignment(self, value: Assignment):
+        self._backend.ensure_site(value.site_id)
+        self._backend.ensure_employee(value.employee_id, self._backend.org_for_site(value.site_id))
+        self._backend.ensure_user(value.assigned_by)
+        self._backend.ensure_item(value.site_id, value.item_id)
+        self._backend.ensure_obligation(value.site_id, value.obligation_id)
+        return self._repository.put_assignment(value)
+
+    def put_run(self, value: Run):
+        self._backend.ensure_site(value.site_id)
+        self._backend.ensure_source(value.site_id, value.source_id)
+        return self._repository.put_run(value)
+
+    def put_rework(self, value: Rework):
+        self._backend.ensure_site(value.site_id)
+        self._backend.ensure_user(value.created_by)
+        org_id = self._backend.org_for_site(value.site_id)
+        for employee_id in (value.handler_id, value.completed_by, value.reviewer_id):
+            if employee_id is not None:
+                self._backend.ensure_employee(employee_id, org_id)
+        return self._repository.put_rework(value)
+
+    def put_maintenance(self, value: Maintenance):
+        self._backend.ensure_site(value.site_id)
+        org_id = self._backend.org_for_site(value.site_id)
+        self._backend.ensure_employee(value.technician_id, org_id)
+        if value.accepted_by is not None:
+            self._backend.ensure_user(value.accepted_by)
+        return self._repository.put_maintenance(value)
+
+    def put_device(self, value: WearableDevice):
+        self._backend.ensure_org(value.org_id)
+        return self._repository.put_device(value)
+
+    def put_binding(self, value: Binding):
+        self._backend.ensure_site(value.site_id)
+        self._backend.ensure_employee(value.employee_id, self._backend.org_for_site(value.site_id))
+        self._backend.ensure_user(value.issued_by)
+        return self._repository.put_binding(value)
+
+    def put_position(self, value: Position):
+        self._backend.ensure_floor(value.site_id, value.floor_id)
+        return self._repository.put_position(value)
+
+    def put_command(self, value: RobotCommand):
+        self._backend.ensure_grant(value.site_id, value.actor_id)
+        return self._repository.put_command(value)
+
+
+@pytest.fixture(params=("memory", "postgres"), ids=("memory", "postgres"))
+def resources_backend(request) -> ResourcesBackend:
+    if request.param == "memory":
+        return ResourcesBackend(InMemoryResourcesRepository())
+    connect = connect_from_dsn(request.getfixturevalue("pg_uri"))
+    return ResourcesBackend(PgResourcesRepository(connect), connect)
+
+
+@pytest.fixture
+def resources_repo(resources_backend) -> ResourcesTestRepository:
+    return ResourcesTestRepository(resources_backend)

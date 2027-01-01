@@ -589,7 +589,7 @@ class ResourcesService:
         if not allow_any:
             if employee.user_id is None or employee.user_id != actor_id:
                 raise ResourcesForbiddenError("chỉ người giữ phiên thiết bị mới được thu hồi")
-        if row.state is not BindingState.ACTIVE or returned_at < row.start_at:
+        if row.state is not BindingState.ACTIVE or returned_at <= row.start_at:
             raise ResourcesConflictError("phiên thiết bị không thể thu hồi tại thời điểm này")
         updated = replace(
             row, end_at=min(row.end_at, returned_at), returned_at=returned_at,

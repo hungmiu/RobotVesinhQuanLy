@@ -8,7 +8,6 @@ from pydantic import ValidationError
 
 from app.modules.admin.domain import Grant, Role
 from app.modules.resources.domain import Assignment, Employee, Placement, Robot, RobotModel, Roster, Shift, WearableDevice
-from app.modules.resources.repository import InMemoryResourcesRepository
 from app.modules.resources.router import (
     AssignmentCreate,
     ResourcesAccessContext,
@@ -53,14 +52,30 @@ from app.modules.resources.router import (
 
 NOW = datetime(2026, 12, 31, 9, tzinfo=timezone.utc)
 
+_ACTIVE_RESOURCES_BACKEND = None
+_ACTIVE_RESOURCES_REPOSITORY = None
+
+
+@pytest.fixture(autouse=True)
+def _resources_test_backend(resources_backend, resources_repo):
+    global _ACTIVE_RESOURCES_BACKEND, _ACTIVE_RESOURCES_REPOSITORY
+    _ACTIVE_RESOURCES_BACKEND = resources_backend
+    _ACTIVE_RESOURCES_REPOSITORY = resources_repo
+    yield
+    _ACTIVE_RESOURCES_BACKEND = None
+    _ACTIVE_RESOURCES_REPOSITORY = None
+
 
 def setup(role: Role):
     site_id, org_id, user_id = uuid4(), uuid4(), uuid4()
-    repo = InMemoryResourcesRepository()
+    if _ACTIVE_RESOURCES_BACKEND is None or _ACTIVE_RESOURCES_REPOSITORY is None:
+        raise RuntimeError("resources backend fixture is not active")
+    _ACTIVE_RESOURCES_BACKEND.prepare_context(site_id, org_id, user_id)
+    repo = _ACTIVE_RESOURCES_REPOSITORY
     service = ResourcesService(repo)
     employee = Employee(uuid4(), org_id, "EMP-01", "Lan", frozenset({"cleaning"}), user_id=user_id)
-    model = RobotModel(uuid4(), uuid4(), "M-01", "scrubber", frozenset({"wet_scrub"}))
-    robot = Robot(uuid4(), model.id, "SN-01", "RB-01")
+    model = RobotModel(uuid4(), uuid4(), f"M-{uuid4()}", "scrubber", frozenset({"wet_scrub"}))
+    robot = Robot(uuid4(), model.id, f"SN-{uuid4()}", f"RB-{uuid4()}")
     shift = Shift(uuid4(), site_id, NOW - timedelta(hours=1), NOW + timedelta(hours=7))
     placement = Placement(uuid4(), site_id, robot.id, "RB-01", "vendor-1", NOW - timedelta(days=1))
     repo.put_employee(employee)
@@ -255,12 +270,12 @@ def test_vs_sees_and_returns_only_own_binding_while_ql_can_manage_others():
     assert {row.id for row in visible} == {owner_binding.id}
 
     own_lost = return_binding(
-        owner_binding.id, BindingReturn(returned_at=NOW, lost=True), context=context, service=service,
+        owner_binding.id, BindingReturn(returned_at=NOW + timedelta(seconds=1), lost=True), context=context, service=service,
     )
     assert own_lost.state.value == "lost"
     with pytest.raises(HTTPException) as error:
         return_binding(
-            other_binding.id, BindingReturn(returned_at=NOW, lost=True), context=context, service=service,
+            other_binding.id, BindingReturn(returned_at=NOW + timedelta(seconds=1), lost=True), context=context, service=service,
         )
     assert error.value.status_code == 403
     assert service.repository.get_binding(context.site_id, other_binding.id).state.value == "active"
@@ -275,7 +290,7 @@ def test_vs_sees_and_returns_only_own_binding_while_ql_can_manage_others():
         NOW, context.org_id,
     )
     returned_by_ql = return_binding(
-        other_binding.id, BindingReturn(returned_at=NOW, lost=True), context=ql_context, service=service,
+        other_binding.id, BindingReturn(returned_at=NOW + timedelta(seconds=1), lost=True), context=ql_context, service=service,
     )
     assert returned_by_ql.state.value == "lost"
     assert service.repository.get_device(other_device.id, context.org_id).state == "lost"
@@ -428,10 +443,12 @@ def test_robot_state_endpoint_is_site_scoped_and_technician_only():
 def test_placement_router_scopes_sites_and_requires_owner_withdrawal():
     context, service, _, robot, _, _ = setup(Role.QT)
     site_b = uuid4()
+    robot_b = Robot(uuid4(), robot.model_id, f"SN-{uuid4()}", f"RB-{uuid4()}")
+    service.repository.put_robot(robot_b)
     placement_b = Placement(
-        uuid4(), site_b, robot.id, "RB-B", "vendor-b", NOW - timedelta(days=1),
+        uuid4(), site_b, robot_b.id, "RB-B", "vendor-b", NOW - timedelta(days=1),
     )
-    service.repository.placements[placement_b.id] = placement_b
+    service.repository.put_placement(placement_b)
 
     listed = list_placements(context=context, service=service)
     assert placement_b.id not in {placement.id for placement in listed}
@@ -446,14 +463,12 @@ def test_placement_router_scopes_sites_and_requires_owner_withdrawal():
     assert withdraw_error.value.status_code == 404
     assert service.repository.get_placement(placement_b.id, site_b).removed_at is None
 
-    with pytest.raises(HTTPException) as error:
-        create_placement(
-            PlacementCreate(robot_id=robot.id, local_code="RB-A2", vendor_ref="vendor-a2", placed_at=NOW),
-            context=context,
-            service=service,
-        )
-    assert error.value.status_code == 409
-    assert service.repository.get_placement(placement_b.id, site_b).removed_at is None
+    moved_at_site_a = create_placement(
+        PlacementCreate(robot_id=robot.id, local_code="RB-A2", vendor_ref="vendor-a2", placed_at=NOW),
+        context=context,
+        service=service,
+    )
+    assert moved_at_site_a.site_id == context.site_id
 
     site_b_context = ResourcesAccessContext(
         context.user_id,
@@ -486,10 +501,12 @@ def test_placement_router_scopes_sites_and_requires_owner_withdrawal():
 def test_router_rejects_run_write_using_another_sites_placement():
     context, service, _, robot, _, _ = setup(Role.VH)
     site_b = uuid4()
+    robot_b = Robot(uuid4(), robot.model_id, f"SN-{uuid4()}", f"RB-{uuid4()}")
+    service.repository.put_robot(robot_b)
     placement_b = Placement(
-        uuid4(), site_b, robot.id, "RB-B", "vendor-b", NOW - timedelta(days=1),
+        uuid4(), site_b, robot_b.id, "RB-B", "vendor-b", NOW - timedelta(days=1),
     )
-    service.repository.placements[placement_b.id] = placement_b
+    service.repository.put_placement(placement_b)
 
     with pytest.raises(HTTPException) as error:
         create_run(

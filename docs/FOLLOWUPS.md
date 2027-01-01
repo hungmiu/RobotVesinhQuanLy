@@ -105,3 +105,6 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - `contract.confirmations.mandate_id` bắt buộc nhưng access context hiện không cung cấp ID mandate/grant. Repository tạo marker tổng hợp `kind='contract_confirmation_self_asserted'`, `decision='self_asserted'` để giữ FK; đây không phải mandate đã duyệt. P07 cần cung cấp mandate đã xác minh và repository phải lưu tham chiếu đó trước khi dùng dữ liệu ký thật. Kiểm tra quyền xác nhận vẫn thuộc access context/router, chưa được suy ra từ marker.
 - `ZoneVersionRef` vẫn phải đọc qua provider `CleaningService`; không dùng `PgContractsRepository.put_zone_version` để ghi bảng `org`.
 - Kiểm tra lại CREATE APP wiring ở `docs/DB_MAPPING.md` khi Claude/P07 nối provider, đặc biệt provider timezone và `OrderResultProvider` theo site/occurrence.
+
+## Migration downgrade round-trip review
+- PostgreSQL sạch: `alembic downgrade 0005` từ head chạy xong, nhưng `alembic upgrade head` sau đó dừng ở 0007 vì index `fleet.uq_resources_one_open_placement_per_robot` vẫn còn (`DuplicateTable`). Downgrade 0007 dùng `DROP INDEX` không schema-qualified nên không xóa index trong schema `fleet`. Migration 0007 đã merge; chỉ sửa trong task resources sở hữu migration.

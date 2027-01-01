@@ -147,7 +147,10 @@ def test_locked_settlement_rejects_edit_and_maker_cannot_confirm():
             site_id=site_id, settlement_id=view.settlement.id,
             updates=[(occurrence.id, Decimal("81"), None)],
         )
-    submitted = service.submit_settlement(site_id=site_id, settlement_id=view.settlement.id)
+    submitter_id = uuid4()
+    submitted = service.submit_settlement(
+        site_id=site_id, settlement_id=view.settlement.id, submitted_by_id=submitter_id,
+    )
     with pytest.raises(ContractsRuleError, match="đã khóa"):
         service.update_settlement_lines(
             site_id=site_id, settlement_id=view.settlement.id,
@@ -158,6 +161,11 @@ def test_locked_settlement_rejects_edit_and_maker_cannot_confirm():
             site_id=site_id, settlement_id=submitted.settlement.id, side="customer", actor_id=maker_id,
             decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
         )
+    with pytest.raises(ContractsRuleError, match="người trình"):
+        service.confirm_settlement(
+            site_id=site_id, settlement_id=submitted.settlement.id, side="customer", actor_id=submitter_id,
+            decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
+        )
 
 
 def test_two_parties_confirm_same_revision_and_return_requires_reason():
@@ -166,7 +174,9 @@ def test_two_parties_confirm_same_revision_and_return_requires_reason():
         site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
         period_end=date(2026, 1, 2), maker_id=maker_id,
     )
-    service.submit_settlement(site_id=site_id, settlement_id=view.settlement.id)
+    service.submit_settlement(
+        site_id=site_id, settlement_id=view.settlement.id, submitted_by_id=uuid4(),
+    )
     with pytest.raises(ContractsRuleError, match="phải có lý do"):
         service.confirm_settlement(
             site_id=site_id, settlement_id=view.settlement.id, side="customer", actor_id=uuid4(),
@@ -179,6 +189,11 @@ def test_two_parties_confirm_same_revision_and_return_requires_reason():
         decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
     )
     assert first.settlement.state is SettlementState.SUBMITTED
+    with pytest.raises(ContractsRuleError, match="hai bên"):
+        service.confirm_settlement(
+            site_id=site_id, settlement_id=view.settlement.id, side="provider", actor_id=first.confirmations[0].actor_id,
+            decision="confirm", now=datetime(2026, 1, 4, tzinfo=UTC),
+        )
     final = service.confirm_settlement(
         site_id=site_id, settlement_id=view.settlement.id, side="provider", actor_id=uuid4(),
         decision="confirm", now=datetime(2026, 1, 4, tzinfo=UTC),
@@ -193,7 +208,9 @@ def test_reopen_creates_new_revision_and_keeps_previous_signed_version_immutable
         site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
         period_end=date(2026, 1, 2), maker_id=maker_id,
     )
-    service.submit_settlement(site_id=site_id, settlement_id=original.settlement.id)
+    service.submit_settlement(
+        site_id=site_id, settlement_id=original.settlement.id, submitted_by_id=uuid4(),
+    )
     service.confirm_settlement(
         site_id=site_id, settlement_id=original.settlement.id, side="customer", actor_id=uuid4(),
         decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),

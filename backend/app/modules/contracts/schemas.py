@@ -201,6 +201,7 @@ class SettlementRead(ApiModel):
     revision: int
     state: str
     maker_id: UUID
+    submitted_by_id: UUID | None = None
     previous_id: UUID | None = None
     reopened_by_id: UUID | None = None
     reopen_reason: str | None = None

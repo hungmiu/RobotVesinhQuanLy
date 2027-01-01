@@ -137,6 +137,7 @@ class Settlement:
     revision: int
     state: SettlementState
     maker_id: UUID
+    submitted_by_id: UUID | None = None
     previous_id: UUID | None = None
     reopened_by_id: UUID | None = None
     reopen_reason: str | None = None

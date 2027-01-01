@@ -419,13 +419,17 @@ class ContractsService:
         self.repository.put_settlement_lines(settlement.id, lines)
         return SettlementView(settlement, tuple(lines), view.confirmations)
 
-    def submit_settlement(self, *, site_id: UUID, settlement_id: UUID) -> SettlementView:
+    def submit_settlement(
+        self, *, site_id: UUID, settlement_id: UUID, submitted_by_id: UUID,
+    ) -> SettlementView:
         view = self.get_settlement_view(site_id=site_id, settlement_id=settlement_id)
         if view.settlement.state is not SettlementState.DRAFT:
             raise ContractsRuleError("chỉ bản nháp mới được trình xác nhận")
         if any(line.accepted_qty > line.due_qty for line in view.lines):
             raise ContractsRuleError("khối lượng được chấp nhận vượt mức đến hạn")
-        submitted = replace(view.settlement, state=SettlementState.SUBMITTED)
+        submitted = replace(
+            view.settlement, state=SettlementState.SUBMITTED, submitted_by_id=submitted_by_id,
+        )
         self.repository.put_settlement(submitted)
         return SettlementView(submitted, view.lines, view.confirmations)
 
@@ -441,8 +445,10 @@ class ContractsService:
         settlement = view.settlement
         if settlement.state is not SettlementState.SUBMITTED:
             raise ContractsRuleError("chỉ kỳ đã trình mới được xác nhận")
-        if settlement.maker_id == actor_id:
+        if actor_id in {settlement.maker_id, settlement.submitted_by_id}:
             raise ContractsRuleError("người trình không được tự xác nhận")
+        if any(row.actor_id == actor_id and row.side != side for row in view.confirmations):
+            raise ContractsRuleError("một người không xác nhận thay cả hai bên")
         if self.repository.get_confirmation(settlement.id, side) is not None:
             raise ContractsRuleError("bên này đã phản hồi phiên bản đối soát")
         confirmation = Confirmation(
@@ -478,8 +484,10 @@ class ContractsService:
         ) + 1
         superseded = replace(previous, state=SettlementState.SUPERSEDED)
         reopened = Settlement(
-            uuid4(), previous.site_id, previous.contract_id, previous.period_start, previous.period_end,
-            new_revision, SettlementState.DRAFT, previous.maker_id, previous.id, reviewer_id, reason.strip(),
+            id=uuid4(), site_id=previous.site_id, contract_id=previous.contract_id,
+            period_start=previous.period_start, period_end=previous.period_end,
+            revision=new_revision, state=SettlementState.DRAFT, maker_id=previous.maker_id,
+            previous_id=previous.id, reopened_by_id=reviewer_id, reopen_reason=reason.strip(),
         )
         copied = [replace(line, id=uuid4(), settlement_id=reopened.id) for line in previous_view.lines]
         self.repository.put_settlement(superseded)

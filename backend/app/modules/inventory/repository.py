@@ -69,7 +69,11 @@ class InMemoryInventoryRepository:
         yield
 
     def list_balances(self, site_id: UUID, warehouse_id: UUID | None = None) -> list[Balance]:
-        return [b for b in self.balances.values() if b.site_id == site_id and (warehouse_id is None or b.warehouse_id == warehouse_id)]
+        return sorted(
+            (b for b in self.balances.values()
+             if b.site_id == site_id and (warehouse_id is None or b.warehouse_id == warehouse_id)),
+            key=lambda balance: (balance.warehouse_id, balance.lot_id),
+        )
 
     def get_balance(self, site_id: UUID, warehouse_id: UUID, lot_id: UUID) -> Balance | None:
         balance = self.balances.get((site_id, warehouse_id, lot_id))
@@ -95,7 +99,7 @@ class InMemoryInventoryRepository:
         return self.warehouses.get(warehouse_id)
 
     def list_warehouses(self, site_id: UUID) -> list[Warehouse]:
-        return [w for w in self.warehouses.values() if w.site_id == site_id]
+        return sorted((w for w in self.warehouses.values() if w.site_id == site_id), key=lambda w: (w.code, w.id))
 
     def put_warehouse(self, warehouse: Warehouse) -> None:
         self.warehouses[warehouse.id] = warehouse
@@ -113,7 +117,7 @@ class InMemoryInventoryRepository:
         return self.lots.get(lot_id)
 
     def list_lots(self, material_id: UUID) -> list[Lot]:
-        return [lot for lot in self.lots.values() if lot.material_id == material_id]
+        return sorted((lot for lot in self.lots.values() if lot.material_id == material_id), key=lambda lot: (lot.code, lot.id))
 
     def put_lot(self, lot: Lot) -> None:
         self.lots[lot.id] = lot

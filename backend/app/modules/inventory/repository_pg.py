@@ -198,7 +198,7 @@ class PgInventoryRepository:
 
     def list_warehouses(self, site_id: UUID) -> list[Warehouse]:
         with self._connection() as conn:
-            rows = conn.execute("select id, site_id, code, name from stock.warehouses where site_id = %s order by code", (site_id,))
+            rows = conn.execute("select id, site_id, code, name from stock.warehouses where site_id = %s order by code, id", (site_id,))
             return [Warehouse(*row) for row in rows]
 
     def put_warehouse(self, warehouse: Warehouse) -> None:
@@ -249,7 +249,7 @@ class PgInventoryRepository:
     def list_lots(self, material_id: UUID) -> list[Lot]:
         with self._connection() as conn:
             return [Lot(*row) for row in conn.execute(
-                "select id, material_id, code, expires_on from stock.lots where material_id = %s order by code",
+                "select id, material_id, code, expires_on from stock.lots where material_id = %s order by code, id",
                 (material_id,),
             )]
 
@@ -306,7 +306,7 @@ class PgInventoryRepository:
         with self._connection() as conn:
             self._lock(conn, f"documents:{site_id}")
             rows = list(conn.execute(
-                f"select {_DOCUMENT_COLUMNS} from stock.documents where site_id = %s order by created_at, id",
+                f"select {_DOCUMENT_COLUMNS} from stock.documents where site_id = %s order by insert_seq",
                 (site_id,),
             ))
             lines = self._lines(conn, site_id, [row[0] for row in rows])
@@ -329,7 +329,7 @@ class PgInventoryRepository:
         if document_ids:
             rows = conn.execute(
                 "select document_id, id, lot_id, qty, factor, base_qty, original_id from stock.lines "
-                "where site_id = %s and document_id = any(%s) order by created_at, id",
+                "where site_id = %s and document_id = any(%s) order by insert_seq",
                 (site_id, document_ids),
             )
             for document_id, line_id, lot_id, quantity, factor, base_quantity, original_id in rows:

@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.modules.inventory.domain import Balance, Conversion, DocumentKind, Lot, Material, Warehouse
+from app.modules.inventory.domain import Balance, Conversion, DocumentKind, DocumentLine, DocumentState, Lot, Material, StockDocument, Warehouse
 from app.modules.inventory.service import InventoryConflictError, InventoryService
 
 
@@ -40,6 +40,28 @@ def test_draft_does_not_change_stock_and_reposting_is_idempotent(inventory):
     again = service.post_document(site, draft.id, today=date(2026, 1, 1))
     assert posted.id == again.id
     assert repo.get_balance(site, warehouse.id, lot.id).on_hand == Decimal("20")
+
+
+def test_document_and_line_order_matches_insert_order_inside_one_transaction(inventory):
+    repo, _, site, actor, warehouse, _, _, lot = inventory
+    expected = []
+    with repo.transaction():
+        for document_index in range(6):
+            document_id = uuid4()
+            lines = tuple(
+                DocumentLine(uuid4(), lot.id, Decimal("1"), Decimal("1"), Decimal("1"))
+                for _ in range(2)
+            )
+            document = StockDocument(
+                document_id, site, warehouse.id, f"ORDER-{document_index}", DocumentKind.RECEIPT,
+                DocumentState.DRAFT, actor, lines,
+            )
+            repo.put_document(document)
+            expected.append((document.code, tuple(line.id for line in lines)))
+
+    actual = [(document.code, tuple(line.id for line in document.lines)) for document in repo.list_documents(site)
+              if document.code.startswith("ORDER-")]
+    assert actual == expected
 
 
 def test_issue_checks_available_quantity_not_just_on_hand(inventory):

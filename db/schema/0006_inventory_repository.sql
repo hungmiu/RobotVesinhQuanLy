@@ -1,4 +1,6 @@
 ALTER TABLE stock.documents ADD COLUMN machine_type text;
+ALTER TABLE stock.documents ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
+ALTER TABLE stock.lines ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 
 ALTER TABLE stock.transfers ADD COLUMN sender_id uuid;
 ALTER TABLE stock.transfers ADD COLUMN sender_confirmed_by_id uuid;

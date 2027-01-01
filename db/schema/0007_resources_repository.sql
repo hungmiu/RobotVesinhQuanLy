@@ -13,8 +13,8 @@ BEGIN
   IF EXISTS (SELECT 1 FROM clean.assignments WHERE isempty("window") OR NOT lower_inc("window") OR upper_inc("window")) THEN
     RAISE EXCEPTION '0007 resources migration: clean.assignments contains an invalid window range';
   END IF;
-  IF EXISTS (SELECT 1 FROM iot.bindings WHERE upper_inf("window") = false AND upper("window") <= lower("window")) THEN
-    RAISE EXCEPTION '0007 resources migration: iot.bindings contains an empty or reversed window';
+  IF EXISTS (SELECT 1 FROM iot.bindings WHERE isempty("window") OR NOT lower_inc("window") OR upper_inc("window")) THEN
+    RAISE EXCEPTION '0007 resources migration: iot.bindings contains a window outside the required [) bounds';
   END IF;
   IF EXISTS (SELECT 1 FROM iot.staff_now WHERE expires_at <= received_at OR measured_at > received_at) THEN
     RAISE EXCEPTION '0007 resources migration: iot.staff_now contains invalid measurement times';
@@ -32,6 +32,12 @@ BEGIN
     RAISE EXCEPTION '0007 resources migration: iot.staff_now rows do not match the bound wearable device, employee, and site organization; reconcile legacy rows before migration';
   END IF;
   IF EXISTS (
+    SELECT 1 FROM fleet.placements p1 JOIN fleet.placements p2
+      ON p1.robot_id = p2.robot_id AND p1.id < p2.id AND p1.valid && p2.valid
+  ) THEN
+    RAISE EXCEPTION '0007 resources migration: fleet.placements contains overlapping validity ranges for one robot';
+  END IF;
+  IF EXISTS (
     SELECT robot_id FROM fleet.placements
     WHERE upper_inf(valid)
     GROUP BY robot_id HAVING count(*) > 1
@@ -43,31 +49,17 @@ END $$;
 ALTER TABLE clean.assignments ADD COLUMN required_skill text;
 ALTER TABLE clean.assignments ADD COLUMN required_capability text;
 ALTER TABLE clean.assignments ADD COLUMN obligation_id uuid;
-ALTER TABLE clean.assignments ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE clean.assignments ADD CONSTRAINT ck_resources_assignment_window CHECK (NOT isempty("window") AND lower_inc("window") AND NOT upper_inc("window"));
 ALTER TABLE clean.assignments ADD CONSTRAINT fk_resources_assignments_obligation FOREIGN KEY (site_id, obligation_id) REFERENCES contract.obligations(site_id, id) ON DELETE RESTRICT;
 
-ALTER TABLE fleet.employees ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
-ALTER TABLE fleet.models ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
-ALTER TABLE fleet.robots ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
-ALTER TABLE fleet.placements ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE fleet.placements ADD CONSTRAINT ck_resources_placement_window CHECK (NOT isempty(valid) AND NOT lower_inf(valid) AND lower_inc(valid) AND NOT upper_inc(valid));
-ALTER TABLE fleet.shifts ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
-ALTER TABLE fleet.rosters ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE fleet.runs ADD COLUMN needs_reconciliation boolean NOT NULL DEFAULT false;
 ALTER TABLE fleet.runs ADD COLUMN obligation_recorded boolean NOT NULL DEFAULT false;
 UPDATE fleet.runs SET needs_reconciliation = (assignment_id IS NULL);
-ALTER TABLE fleet.runs ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE fleet.runs ADD CONSTRAINT ck_resources_run_window CHECK (end_at IS NULL OR end_at >= start_at);
 ALTER TABLE fleet.runs ADD CONSTRAINT ck_resources_run_quantities CHECK ((area_m2 IS NULL OR area_m2 >= 0) AND (minutes IS NULL OR minutes >= 0));
-ALTER TABLE fleet.maintenance ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
-ALTER TABLE fleet.commands ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
-ALTER TABLE fleet.command_events ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
-ALTER TABLE iot.devices ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
-ALTER TABLE iot.bindings ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE iot.bindings ADD CONSTRAINT ck_resources_binding_window CHECK (NOT isempty("window") AND lower_inc("window") AND NOT upper_inc("window"));
 ALTER TABLE iot.staff_now ADD COLUMN calibrated boolean NOT NULL DEFAULT false;
-ALTER TABLE iot.staff_now ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE iot.staff_now ADD CONSTRAINT ck_resources_staff_now_times CHECK (expires_at > received_at AND measured_at <= received_at);
 ALTER TABLE iot.staff_now DROP CONSTRAINT fk_staff_now_source_id;
 ALTER TABLE iot.staff_now ADD CONSTRAINT fk_resources_staff_now_device_id FOREIGN KEY (source_id) REFERENCES iot.devices(id) ON DELETE RESTRICT;
@@ -88,7 +80,6 @@ CREATE TABLE fleet.reworks (
   handler_id uuid,
   completed_by_id uuid,
   reviewer_id uuid,
-  insert_seq bigint GENERATED ALWAYS AS IDENTITY,
   PRIMARY KEY (id),
   UNIQUE (site_id, id),
   CONSTRAINT fk_resources_reworks_site FOREIGN KEY (site_id) REFERENCES org.sites(id) ON DELETE RESTRICT,

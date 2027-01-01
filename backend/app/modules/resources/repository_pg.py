@@ -91,6 +91,7 @@ class PgResourcesRepository:
     def __init__(self, connect):
         self._connect = connect
         self._active: ContextVar[Connection | None] = ContextVar(f"resources_pg_{id(self)}", default=None)
+        self._transaction_depth: ContextVar[int] = ContextVar(f"resources_pg_depth_{id(self)}", default=0)
 
     @contextmanager
     def _connection(self) -> Iterator[Connection]:
@@ -119,6 +120,15 @@ class PgResourcesRepository:
 
     @contextmanager
     def transaction(self):
+        token = self._transaction_depth.set(self._transaction_depth.get() + 1)
+        try:
+            with self._transaction_scope():
+                yield
+        finally:
+            self._transaction_depth.reset(token)
+
+    @contextmanager
+    def _transaction_scope(self):
         factory_transaction = getattr(self._connect, "transaction", None)
         if callable(factory_transaction):
             try:
@@ -178,13 +188,11 @@ class PgResourcesRepository:
 
     @staticmethod
     def _ordered(conn: Connection, table: str, sql: str, params: tuple = ()):
-        head, separator, tail = sql.partition(" where ")
-        if separator:
-            sql = f"{head} left join fleet.resource_order o on o.table_name = %s and o.row_id = q.id where {tail}"
-        else:
-            sql = f"{sql} left join fleet.resource_order o on o.table_name = %s and o.row_id = q.id"
         return conn.execute(
-            f"{sql} order by o.insert_seq nulls last, q.created_at, q.id", (table, *params),
+            f"select q.* from ({sql}) as q left join fleet.resource_order as o "
+            "on o.table_name = %s and o.row_id = q.id "
+            "order by o.insert_seq nulls last, q.created_at, q.id",
+            (*params, table),
         )
 
     @staticmethod
@@ -406,8 +414,10 @@ class PgResourcesRepository:
         with self._connection() as conn:
             belongs = conn.execute(
                 "select 1 from org.sites s join org.site_groups g on g.id=s.group_id "
-                "join fleet.employees e on e.org_id=g.org_id where s.id=%s and e.id=%s",
-                (value.site_id, value.employee_id),
+                "join fleet.employees e on e.org_id=g.org_id "
+                "join fleet.shifts sh on sh.site_id=s.id and sh.id=%s "
+                "where s.id=%s and e.id=%s",
+                (value.shift_id, value.site_id, value.employee_id),
             ).fetchone()
             if belongs is None:
                 raise ResourcesRuleError("nhân viên không thuộc tổ chức của cơ sở")
@@ -442,8 +452,13 @@ class PgResourcesRepository:
         with self._connection() as conn:
             belongs = conn.execute(
                 "select 1 from org.sites s join org.site_groups g on g.id=s.group_id "
-                "join fleet.employees e on e.org_id=g.org_id where s.id=%s and e.id=%s",
-                (value.site_id, value.employee_id),
+                "join fleet.employees e on e.org_id=g.org_id and e.id=%s "
+                "join clean.items i on i.site_id=s.id and i.id=%s "
+                "join fleet.shifts sh on sh.site_id=s.id and sh.id=%s "
+                "where s.id=%s and (%s::uuid is null or exists ("
+                "select 1 from fleet.placements p where p.site_id=s.id and p.robot_id=%s and p.valid && %s))",
+                (value.employee_id, value.item_id, value.shift_id, value.site_id, value.robot_id, value.robot_id,
+                 _window(value.start_at, value.end_at)),
             ).fetchone()
             if belongs is None:
                 raise ResourcesRuleError("nhân viên không thuộc tổ chức của cơ sở")
@@ -510,10 +525,10 @@ class PgResourcesRepository:
         return self._run(row) if row else None
 
     def put_run(self, value: Run) -> None:
-        area = _check_numeric_18_4(value.area_m2, "diện tích")
-        minutes = _check_numeric_18_4(value.minutes, "thời lượng")
+        area = _check_numeric_18_4(value.area_m2, "di\u1ec7n t\u00edch")
+        minutes = _check_numeric_18_4(value.minutes, "th\u1eddi l\u01b0\u1ee3ng")
         if area is not None and area < 0 or minutes is not None and minutes < 0:
-            raise ResourcesRuleError("diện tích và thời lượng không được âm")
+            raise ResourcesRuleError("di\u1ec7n t\u00edch v\u00e0 th\u1eddi l\u01b0\u1ee3ng kh\u00f4ng \u0111\u01b0\u1ee3c \u00e2m")
         with self._connection() as conn:
             self._lock(conn, f"run-key:{value.placement_id}:{value.source_id}:{value.external_run}")
             obligation_id = None
@@ -523,12 +538,49 @@ class PgResourcesRepository:
                     (value.site_id, value.assignment_id),
                 ).fetchone()
                 obligation_id = assignment[0] if assignment else None
-            if (value.obligation_recorded and obligation_id is not None and value.end_at is not None
-                    and value.status.lower() in {"complete", "completed", "success", "succeeded"}):
+            prior = conn.execute(
+                "select r.id,a.obligation_id from fleet.runs r "
+                "left join clean.assignments a on a.site_id=r.site_id and a.id=r.assignment_id "
+                "where r.placement_id=%s and r.source_id=%s and r.external_run=%s and r.site_id=%s",
+                (value.placement_id, value.source_id, value.external_run, value.site_id),
+            ).fetchone()
+            prior_obligation_id = prior[1] if prior else None
+            for locked_obligation_id in sorted(
+                {item for item in (prior_obligation_id, obligation_id) if item is not None}, key=str,
+            ):
+                self._lock(conn, f"obligation:{value.site_id}:{locked_obligation_id}")
+            row = conn.execute(
+                "insert into fleet.runs(id,site_id,placement_id,assignment_id,source_id,external_run,start_at,end_at,status,area_m2,minutes,warning,needs_reconciliation,obligation_recorded) "
+                "values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                "on conflict (site_id,id) do update set assignment_id=excluded.assignment_id,start_at=excluded.start_at,end_at=excluded.end_at,"
+                "status=excluded.status,area_m2=excluded.area_m2,minutes=excluded.minutes,warning=excluded.warning,"
+                "needs_reconciliation=excluded.needs_reconciliation,obligation_recorded=false "
+                "where fleet.runs.placement_id=excluded.placement_id and fleet.runs.source_id=excluded.source_id "
+                "and fleet.runs.external_run=excluded.external_run returning id",
+                (value.id, value.site_id, value.placement_id, value.assignment_id, value.source_id, value.external_run,
+                 value.start_at, value.end_at, value.status, area, minutes, value.warning,
+                 value.needs_reconciliation, False),
+            ).fetchone()
+            if row is None:
+                raise ResourcesRuleError("run violates site or idempotency constraints")
+            stored_id = row[0]
+            is_complete = value.status.lower() in {"complete", "completed", "success", "succeeded"}
+            should_count = bool(value.obligation_recorded and obligation_id is not None and value.end_at is not None and is_complete)
+            if prior_obligation_id is not None and prior_obligation_id != obligation_id:
+                conn.execute(
+                    "delete from fleet.obligation_run_counts where site_id=%s and obligation_id=%s and run_id=%s",
+                    (value.site_id, prior_obligation_id, stored_id),
+                )
+            if should_count:
                 conn.execute(
                     "insert into fleet.obligation_run_counts(site_id,obligation_id,run_id) values (%s,%s,%s) "
                     "on conflict (site_id,obligation_id) do nothing",
-                    (value.site_id, obligation_id, value.id),
+                    (value.site_id, obligation_id, stored_id),
+                )
+            else:
+                conn.execute(
+                    "delete from fleet.obligation_run_counts where site_id=%s and run_id=%s",
+                    (value.site_id, stored_id),
                 )
             winner = None
             if obligation_id is not None:
@@ -536,22 +588,12 @@ class PgResourcesRepository:
                     "select run_id from fleet.obligation_run_counts where site_id=%s and obligation_id=%s",
                     (value.site_id, obligation_id),
                 ).fetchone()
-            recorded = bool(winner and winner[0] == value.id and value.status.lower() in {"complete", "completed", "success", "succeeded"})
-            row = conn.execute(
-                "insert into fleet.runs(id,site_id,placement_id,assignment_id,source_id,external_run,start_at,end_at,status,area_m2,minutes,warning,needs_reconciliation,obligation_recorded) "
-                "values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-                "on conflict (site_id,id) do update set assignment_id=excluded.assignment_id,start_at=excluded.start_at,end_at=excluded.end_at,"
-                "status=excluded.status,area_m2=excluded.area_m2,minutes=excluded.minutes,warning=excluded.warning,"
-                "needs_reconciliation=excluded.needs_reconciliation,obligation_recorded=excluded.obligation_recorded "
-                "where fleet.runs.placement_id=excluded.placement_id and fleet.runs.source_id=excluded.source_id "
-                "and fleet.runs.external_run=excluded.external_run returning id",
-                (value.id, value.site_id, value.placement_id, value.assignment_id, value.source_id, value.external_run,
-                 value.start_at, value.end_at, value.status, area, minutes, value.warning,
-                 value.needs_reconciliation, recorded),
-            ).fetchone()
-            if row is None:
-                raise ResourcesRuleError("lượt chạy không thể đổi cơ sở hoặc khóa idempotency")
-            self._order(conn, "runs", value.id)
+            recorded = bool(should_count and winner and winner[0] == stored_id)
+            conn.execute(
+                "update fleet.runs set obligation_recorded=%s where site_id=%s and id=%s",
+                (recorded, value.site_id, stored_id),
+            )
+            self._order(conn, "runs", stored_id)
 
     def list_runs(self, site_id: UUID) -> list[Run]:
         with self._connection() as conn:
@@ -625,8 +667,10 @@ class PgResourcesRepository:
         with self._connection() as conn:
             belongs = conn.execute(
                 "select 1 from org.sites s join org.site_groups g on g.id=s.group_id "
-                "join fleet.employees e on e.org_id=g.org_id where s.id=%s and e.id=%s",
-                (value.site_id, value.technician_id),
+                "join fleet.employees e on e.org_id=g.org_id and e.id=%s "
+                "join fleet.placements p on p.site_id=s.id and p.id=%s "
+                "where s.id=%s",
+                (value.technician_id, value.placement_id, value.site_id),
             ).fetchone()
             if belongs is None:
                 raise ResourcesRuleError("kỹ thuật viên không thuộc tổ chức của cơ sở")
@@ -760,6 +804,9 @@ class PgResourcesRepository:
             if belongs is None:
                 raise ResourcesRuleError("vị trí không khớp phiên thiết bị, nhân viên hoặc cơ sở")
             self._lock(conn, f"position:{value.site_id}:{value.employee_id}")
+            prior = conn.execute(
+                "select id,site_id from iot.staff_now where employee_id=%s for update", (value.employee_id,),
+            ).fetchone()
             row = conn.execute(
                 "insert into iot.staff_now(id,site_id,binding_id,employee_id,source_id,floor_id,zone_id,map_id,"
                 "calibrated,precision,measured_at,received_at,expires_at,x,y,accuracy) "
@@ -776,7 +823,19 @@ class PgResourcesRepository:
                 if existing and existing[0] != value.site_id:
                     raise ResourcesRuleError("vị trí hiện tại của nhân viên thuộc cơ sở khác")
                 raise ResourcesConflictError("vị trí cũ hơn hoặc trùng thời điểm đo đã được lưu")
-            self._order(conn, "staff_now", value.id)
+            stored_id = row[0]
+            if prior is not None and prior[1] == value.site_id and prior[0] != stored_id:
+                conn.execute(
+                    "delete from fleet.resource_order where table_name='staff_now' and row_id=%s", (stored_id,),
+                )
+                moved = conn.execute(
+                    "update fleet.resource_order set row_id=%s where table_name='staff_now' and row_id=%s",
+                    (stored_id, prior[0]),
+                )
+                if moved.rowcount == 0:
+                    self._order(conn, "staff_now", stored_id)
+            else:
+                self._order(conn, "staff_now", stored_id)
 
     @staticmethod
     def _position(row) -> Position:
@@ -802,7 +861,13 @@ class PgResourcesRepository:
 
     def delete_position(self, employee_id: UUID, site_id: UUID) -> None:
         with self._connection() as conn:
-            conn.execute("delete from iot.staff_now where employee_id=%s and site_id=%s", (employee_id, site_id))
+            row = conn.execute(
+                "delete from iot.staff_now where employee_id=%s and site_id=%s returning id", (employee_id, site_id),
+            ).fetchone()
+            if row is not None:
+                conn.execute(
+                    "delete from fleet.resource_order where table_name='staff_now' and row_id=%s", (row[0],),
+                )
 
     # Robot commands. A short lease serializes requests for one physical robot.
     def put_command(self, value: RobotCommand) -> None:
@@ -815,6 +880,12 @@ class PgResourcesRepository:
             if assignment is None or assignment[0] is None:
                 raise ResourcesRuleError("phân công robot không thuộc cơ sở hiện tại")
             robot_id, window = assignment
+            placement = conn.execute(
+                "select 1 from fleet.placements where site_id=%s and id=%s and robot_id=%s and valid && %s",
+                (value.site_id, value.placement_id, robot_id, window),
+            ).fetchone()
+            if placement is None:
+                raise ResourcesRuleError("placement does not belong to the assignment robot and time window")
             self._lock(conn, f"command-robot:{value.site_id}:{robot_id}")
             old = conn.execute(
                 "select id,assignment_id,placement_id,actor_id,request_id,action,state,lease_id "
@@ -871,6 +942,8 @@ class PgResourcesRepository:
         return RobotCommand(*row) if row else None
 
     def get_command_for_update(self, site_id: UUID, request_id: UUID) -> RobotCommand | None:
+        if self._transaction_depth.get() == 0:
+            raise RuntimeError("get_command_for_update requires an active repository transaction")
         with self._connection() as conn:
             self._lock(conn, f"command-request:{site_id}:{request_id}")
             row = conn.execute(

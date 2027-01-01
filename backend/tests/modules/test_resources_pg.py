@@ -4,13 +4,15 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import importlib.util
+from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
 
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
-from psycopg.errors import ExclusionViolation, IntegrityError, LockNotAvailable, RaiseException
+from psycopg.errors import DeadlockDetected, ExclusionViolation, IntegrityError, LockNotAvailable, RaiseException
 from psycopg.types.json import Jsonb
 
 from app.core.pg import connect_from_dsn
@@ -141,6 +143,14 @@ def _capture(call):
     return None
 
 
+def _migration_precheck_sql():
+    migration_path = Path(__file__).resolve().parents[3] / "db" / "migrations" / "versions" / "0007_resources_repository.py"
+    spec = importlib.util.spec_from_file_location("resources_0007_precheck", migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    return next(statement for statement in migration.statements() if statement.startswith("DO $$"))
+
+
 @pytest.mark.parametrize(("database_error", "business_error"), [
     (ExclusionViolation("excluded range"), ResourcesConflictError),
     (IntegrityError("integrity failure"), ResourcesRuleError),
@@ -157,6 +167,12 @@ def test_pg_resources_maps_lock_not_available_to_retryable_unavailable():
     assert error.value.retryable is True
 
 
+def test_pg_resources_maps_deadlock_to_retryable_unavailable():
+    with pytest.raises(ResourcesUnavailableError) as error:
+        PgResourcesRepository._raise_business_error(DeadlockDetected("deadlock"))
+    assert error.value.retryable is True
+
+
 def test_pg_resources_site_scoped_reads_and_insert_order(resources_pg):
     repo, ids, now, employees, models, robots, placements, shifts, assignments = resources_pg
     site_a, site_b = ids["site_a"], ids["site_b"]
@@ -168,7 +184,11 @@ def test_pg_resources_site_scoped_reads_and_insert_order(resources_pg):
     assert repo.get_model(models["a"].id) == models["a"]
     assert repo.get_robot(robots["a"].id, site_b) is None
     assert repo.get_robot(robots["a"].id, site_a) == robots["a"]
-    assert {row.id for row in repo.list_models()} == {models["a"].id, models["b"].id}
+    unplaced_model = RobotModel(uuid4(), models["a"].vendor_id, f"unplaced-{uuid4()}", "scrubber", frozenset())
+    repo.put_model(unplaced_model)
+    model_ids = {row.id for row in repo.list_models()}
+    assert {models["a"].id, models["b"].id, unplaced_model.id} <= model_ids
+    assert repo.get_model(unplaced_model.id) == unplaced_model
     assert [row.id for row in repo.list_robots(site_a)] == [robots["a"].id]
     assert repo.get_robot_by_serial(robots["a"].serial, site_b) is None
     assert repo.get_robot_by_asset_code(robots["a"].asset_code, site_b) is None
@@ -199,17 +219,44 @@ def test_pg_resources_site_scoped_reads_and_insert_order(resources_pg):
     position = Position(uuid4(), site_a, binding.id, ids["employee_a"], ids["device_a"], ids["floor_a"], None,
                         None, True, "floor", now, now, now + timedelta(minutes=1))
     repo.put_position(position)
+    with repo._connect() as conn:
+        original_order = conn.execute(
+            "select insert_seq from fleet.resource_order where table_name='staff_now' and row_id=%s", (position.id,),
+        ).fetchone()[0]
+    updated_position = replace(
+        position, id=uuid4(), measured_at=now + timedelta(seconds=1), received_at=now + timedelta(seconds=1),
+        expires_at=now + timedelta(minutes=2),
+    )
+    repo.put_position(updated_position)
+    with repo._connect() as conn:
+        updated_order = conn.execute(
+            "select insert_seq from fleet.resource_order where table_name='staff_now' and row_id=%s", (updated_position.id,),
+        ).fetchone()[0]
+        order_rows = conn.execute(
+            "select count(*) from fleet.resource_order where table_name='staff_now' and row_id in (%s,%s)",
+            (position.id, updated_position.id),
+        ).fetchone()[0]
+    assert updated_order == original_order
+    assert order_rows == 1
     assert repo.get_position(ids["employee_a"], site_b) is None
     assert repo.list_positions(site_b) == []
-    assert repo.list_positions(site_a) == [position]
+    assert repo.list_positions(site_a) == [updated_position]
     repo.delete_position(ids["employee_a"], site_b)
-    assert repo.get_position(ids["employee_a"], site_a) == position
+    assert repo.get_position(ids["employee_a"], site_a) == updated_position
+    repo.delete_position(ids["employee_a"], site_a)
+    with repo._connect() as conn:
+        assert conn.execute(
+            "select count(*) from fleet.resource_order where table_name='staff_now' and row_id=%s", (updated_position.id,),
+        ).fetchone()[0] == 0
     assert repo.get_binding(site_b, binding.id) is None
 
     command = RobotCommand(uuid4(), site_a, assignments["a"].id, placements["a"].id, ids["user_a"],
                            uuid4(), "start", "queued")
     repo.put_command(command)
-    assert repo.get_command_for_update(site_b, command.request_id) is None
+    with pytest.raises(RuntimeError, match="active repository transaction"):
+        repo.get_command_for_update(site_b, command.request_id)
+    with repo.transaction():
+        assert repo.get_command_for_update(site_b, command.request_id) is None
     assert repo.get_command(site_a, command.request_id) == command
 
     first = Maintenance(uuid4(), site_a, placements["a"].id, employees["a"].id, "first", state="closed")
@@ -300,6 +347,9 @@ def test_pg_resources_site_scoped_upserts_reject_foreign_site_ids(resources_pg):
         lambda: repo.put_command(replace(command, site_id=site_b)),
         lambda: repo.put_device(WearableDevice(ids["device_a"], ids["org_b"], "moved-device")),
         lambda: repo.put_employee(replace(employees["a"], org_id=ids["org_b"])),
+        lambda: repo.put_assignment(replace(assignments["a"], robot_id=ids["robot_b"])),
+        lambda: repo.put_assignment(replace(assignments["a"], item_id=ids["item_b"])),
+        lambda: repo.put_roster(replace(roster, shift_id=shifts["b"].id)),
     )
     for write in foreign_site_writes:
         error = _capture(write)
@@ -342,6 +392,15 @@ def test_pg_resources_run_idempotency_numeric_and_obligation_race(resources_pg):
     with pytest.raises(ResourcesRuleError, match=r"numeric\(18,4\)"):
         repo.put_run(Run(uuid4(), ids["site_a"], placements["a"].id, ids["source_a"], "bad-scale", now,
                          None, "running", Decimal("1.00001"), None, False))
+    counted_id = repo.get_counted_obligation(ids["site_a"], assignment.obligation_id)
+    counted = next(row for row in repo.list_runs(ids["site_a"]) if row.id == counted_id)
+    demoted = service.record_run(
+        ids["site_a"], counted.placement_id, counted.source_id, counted.external_run, counted.start_at,
+        counted.end_at, "failed", counted.area_m2, counted.minutes, counted.warning,
+        actor_id=employees["a"].user_id, assignment_id=assignment.id,
+    )
+    assert demoted.obligation_recorded is False
+    assert repo.get_counted_obligation(ids["site_a"], assignment.obligation_id) is None
 
 
 def test_pg_resources_same_run_key_race_returns_existing_or_conflict(resources_pg):
@@ -367,7 +426,9 @@ def test_pg_resources_same_run_key_race_returns_existing_or_conflict(resources_p
     errors = [outcome for outcome in outcomes if isinstance(outcome, Exception)]
     assert len(rows) + len(errors) == 2
     assert all(isinstance(error, ResourcesConflictError) for error in errors)
-    assert not rows or all(row.id == rows[0].id for row in rows)
+    assert len(rows) >= 1
+    assert len(errors) <= 1
+    assert all(row.id == rows[0].id for row in rows)
     stored = [row for row in repo.list_runs(ids["site_a"]) if row.external_run == external_run]
     assert len(stored) == 1
 
@@ -447,6 +508,47 @@ def test_pg_resources_placement_race_allows_only_one_open_site(resources_pg):
     assert isinstance(next(outcome for outcome in outcomes if outcome is not None), ResourcesConflictError)
 
 
+def test_pg_resources_migration_precheck_rejects_overlapping_legacy_placements(resources_pg):
+    repo, ids, now, *_ = resources_pg
+    precheck = _migration_precheck_sql()
+    first_id, second_id = uuid4(), uuid4()
+    with repo._connect.transaction() as conn:
+        with pytest.raises(RaiseException, match="overlapping validity ranges"):
+            with conn.transaction():
+                conn.execute(
+                    "insert into fleet.placements(id,site_id,robot_id,local_code,vendor_ref,valid) "
+                    "values (%s,%s,%s,%s,%s,tstzrange(%s,%s,'[)'))",
+                    (first_id, ids["site_a"], ids["robot_a"], str(first_id), str(first_id),
+                     now - timedelta(days=40), now - timedelta(days=39)),
+                )
+                conn.execute(
+                    "insert into fleet.placements(id,site_id,robot_id,local_code,vendor_ref,valid) "
+                    "values (%s,%s,%s,%s,%s,tstzrange(%s,%s,'[)'))",
+                    (second_id, ids["site_a"], ids["robot_a"], str(second_id), str(second_id),
+                     now - timedelta(days=39, hours=1), now - timedelta(days=38)),
+                )
+                conn.execute(precheck)
+
+
+def test_pg_resources_migration_precheck_rejects_binding_with_bad_bounds(resources_pg):
+    repo, ids, now, _, _, _, _, shifts, _ = resources_pg
+    binding = Binding(uuid4(), ids["site_a"], ids["device_a"], ids["employee_a"], shifts["a"].id,
+                      now - timedelta(minutes=2), now + timedelta(hours=1), ids["user_a"])
+    repo.put_binding(binding)
+    precheck = _migration_precheck_sql()
+    with repo._connect.transaction() as conn:
+        with pytest.raises(RaiseException, match="required \\[\\) bounds"):
+            with conn.transaction():
+                conn.execute("alter table iot.bindings drop constraint ck_resources_binding_window")
+                conn.execute(
+                    "update iot.bindings set \"window\"=tstzrange(lower(\"window\"),upper(\"window\"),'(]') "
+                    "where site_id=%s and id=%s",
+                    (ids["site_a"], binding.id),
+                )
+                conn.execute(precheck)
+    assert repo.get_binding(ids["site_a"], binding.id) == binding
+
+
 def test_pg_resources_placement_blocks_overlap_with_closed_history(resources_pg):
     repo, ids, now, _, models, _, *_ = resources_pg
     robot = Robot(uuid4(), models["a"].id, f"history-serial-{uuid4()}", f"history-asset-{uuid4()}")
@@ -517,15 +619,45 @@ def test_pg_resources_same_command_request_is_idempotent(resources_pg):
     assert stored is not None and stored.request_id == request_id and stored.action == "pause"
 
 
-def test_pg_resources_savepoint_failure_rolls_back_outer_transaction(resources_pg):
+def test_pg_resources_command_replay_keeps_stored_id_and_lease_duration(resources_pg):
+    repo, ids, _, _, _, _, placements, _, assignments = resources_pg
+    request_id = uuid4()
+    original = RobotCommand(uuid4(), ids["site_a"], assignments["a"].id, placements["a"].id,
+                            ids["user_a"], request_id, "pause", "queued")
+    repo.put_command(original)
+    replay = replace(original, id=uuid4())
+    repo.put_command(replay)
+    stored = repo.get_command(ids["site_a"], request_id)
+    assert stored == original
+    with repo._connect() as conn:
+        duration = conn.execute(
+            "select upper(l.\"window\")-lower(l.\"window\") from fleet.commands c "
+            "join fleet.leases l on l.id=c.lease_id where c.site_id=%s and c.request_id=%s",
+            (ids["site_a"], request_id),
+        ).fetchone()[0]
+    assert duration == timedelta(seconds=5)
+
+
+def test_pg_resources_command_rejects_placement_from_another_robot(resources_pg):
+    repo, ids, _, _, _, _, placements, _, assignments = resources_pg
+    command = RobotCommand(uuid4(), ids["site_a"], assignments["a"].id, placements["b"].id,
+                           ids["user_a"], uuid4(), "pause", "queued")
+    with pytest.raises(ResourcesRuleError, match="placement"):
+        repo.put_command(command)
+
+
+def test_pg_resources_savepoint_failure_leaves_outer_transaction_usable(resources_pg):
     repo, ids, *_ = resources_pg
-    employee = Employee(uuid4(), ids["org_a"], f"rollback-{uuid4()}", "Rollback")
+    before_error = Employee(uuid4(), ids["org_a"], f"savepoint-before-{uuid4()}", "Before savepoint")
+    after_error = Employee(uuid4(), ids["org_a"], f"savepoint-after-{uuid4()}", "After savepoint")
     invalid = Assignment(uuid4(), ids["site_a"], uuid4(), ids["employee_a"], None, uuid4(),
                          datetime.now(timezone.utc), datetime.now(timezone.utc) + timedelta(hours=1),
                          None, None, ids["user_a"])
-    with pytest.raises(ResourcesRuleError):
-        with repo.transaction():
-            repo.put_employee(employee)
+    with repo.transaction():
+        repo.put_employee(before_error)
+        with pytest.raises(ResourcesRuleError):
             repo.put_assignment(invalid)
-    assert repo.get_employee(employee.id, ids["org_a"]) is None
+        repo.put_employee(after_error)
+    assert repo.get_employee(before_error.id, ids["org_a"]) == before_error
+    assert repo.get_employee(after_error.id, ids["org_a"]) == after_error
 

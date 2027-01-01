@@ -60,3 +60,7 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - [ ] Khi Claude nối app factory, khởi tạo `connect = connect_from_dsn(settings.database_url)`, `resources_repository = PgResourcesRepository(connect)`, `resources_service = ResourcesService(resources_repository)` rồi truyền `resources_service` vào `create_app(...)`. Mặc định giữ `commands_enabled=False`; chỉ bật khi có API hãng đã xác minh và `command_capability_verifier`.
 - [ ] Trước triển khai dữ liệu hiện hữu, kiểm tra các dòng `iot.staff_now`: migration 0007 yêu cầu `source_id` là đúng thiết bị đang bind và nhân viên thuộc tổ chức site. Các dòng không đạt sẽ làm migration dừng để đối soát; xem câu hỏi P02 trong `QUESTIONS.md`.
 - [ ] Chốt ánh xạ ca với `fleet.shifts.team_id` và phạm vi tổ chức của danh mục model/robot trước khi mở quản lý đa tổ chức.
+
+## P02 PostgreSQL repository follow-ups
+- [ ] P02: finalize the mapping to `fleet.shifts.team_id`; the current adapter picks the first team by `(created_at,id)` and sets `code=str(shift.id)` because the domain has no `team_id`/`code`.
+- [ ] P02: the unique constraint `(site_id,obligation_id)` is the backstop for one counted run per obligation; the advisory lock serializes application updates and status changes.

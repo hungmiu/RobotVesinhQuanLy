@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
+from dataclasses import replace
 from threading import RLock
 from typing import Protocol
 from uuid import UUID
@@ -89,6 +91,7 @@ class InMemoryResourcesRepository:
 
     def __init__(self) -> None:
         self._lock = RLock()
+        self._transaction_depth: ContextVar[int] = ContextVar(f"resources_memory_depth_{id(self)}", default=0)
         self.employees: dict[UUID, Employee] = {}
         self.site_orgs: dict[UUID, UUID] = {}
         self.models: dict[UUID, RobotModel] = {}
@@ -110,6 +113,7 @@ class InMemoryResourcesRepository:
     def transaction(self) -> AbstractContextManager[None]:
         """Match PostgreSQL rollback behavior while keeping calls thread safe."""
         with self._lock:
+            token = self._transaction_depth.set(self._transaction_depth.get() + 1)
             snapshot = {
                 name: dict(getattr(self, name))
                 for name in (
@@ -124,6 +128,8 @@ class InMemoryResourcesRepository:
                 for name, values in snapshot.items():
                     setattr(self, name, values)
                 raise
+            finally:
+                self._transaction_depth.reset(token)
 
     def put_employee(self, value: Employee) -> None: self.employees[value.id] = value
     def get_employee(self, employee_id: UUID, org_id: UUID) -> Employee | None:
@@ -204,6 +210,16 @@ class InMemoryResourcesRepository:
     def list_all_rosters(self, site_id: UUID) -> list[Roster]:
         return [r for r in self.rosters.values() if r.site_id == site_id]
     def put_assignment(self, value: Assignment) -> None:
+        shift = self.shifts.get(value.shift_id)
+        if shift is None or shift.site_id != value.site_id:
+            raise ResourcesRuleError("ca không thuộc cơ sở")
+        if value.robot_id is not None and not any(
+            placement.site_id == value.site_id and placement.robot_id == value.robot_id
+            and placement.placed_at < value.end_at
+            and (placement.removed_at is None or value.start_at < placement.removed_at)
+            for placement in self.placements.values()
+        ):
+            raise ResourcesRuleError("robot không thuộc cơ sở trong thời gian phân công")
         if value.state in {"assigned", "active"} and any(
             other.id != value.id and other.site_id == value.site_id
             and other.state in {"assigned", "active"}
@@ -240,7 +256,27 @@ class InMemoryResourcesRepository:
                 representable = False
             if not representable:
                 raise ResourcesRuleError(f"{name} không biểu diễn được chính xác trong numeric(18,4)")
-        self.runs[value.id] = value
+        previous = self.runs.get(value.id)
+        previous_assignment = self.assignments.get(previous.assignment_id) if previous and previous.assignment_id else None
+        assignment = self.assignments.get(value.assignment_id) if value.assignment_id else None
+        previous_obligation = previous_assignment.obligation_id if previous_assignment else None
+        obligation = assignment.obligation_id if assignment else None
+        if previous_obligation is not None and previous_obligation != obligation:
+            key = (value.site_id, previous_obligation)
+            if self.counted_obligations.get(key) == value.id:
+                self.counted_obligations.pop(key, None)
+        complete = value.status.lower() in {"complete", "completed", "success", "succeeded"}
+        should_count = bool(value.obligation_recorded and obligation is not None and value.end_at is not None and complete)
+        key = (value.site_id, obligation) if obligation is not None else None
+        if should_count and key is not None:
+            self.counted_obligations.setdefault(key, value.id)
+            recorded = self.counted_obligations.get(key) == value.id
+        else:
+            for old_key, run_id in list(self.counted_obligations.items()):
+                if run_id == value.id:
+                    self.counted_obligations.pop(old_key, None)
+            recorded = False
+        self.runs[value.id] = replace(value, obligation_recorded=recorded)
     def list_runs(self, site_id: UUID) -> list[Run]: return [r for r in self.runs.values() if r.site_id == site_id]
     def get_counted_obligation(self, site_id: UUID, obligation_id: UUID) -> UUID | None:
         return self.counted_obligations.get((site_id, obligation_id))
@@ -257,7 +293,12 @@ class InMemoryResourcesRepository:
         value = self.reworks.get(rework_id)
         return value if value is not None and value.site_id == site_id else None
     def list_reworks(self, site_id: UUID) -> list[Rework]: return [r for r in self.reworks.values() if r.site_id == site_id]
-    def put_maintenance(self, value: Maintenance) -> None: self.maintenance[value.id] = value
+    def put_maintenance(self, value: Maintenance) -> None:
+        placement = self.placements.get(value.placement_id)
+        if placement is None or placement.site_id != value.site_id:
+            raise ResourcesRuleError("robot placement không thuộc cơ sở")
+        self._remember_site_org(value.site_id, value.technician_id)
+        self.maintenance[value.id] = value
     def get_maintenance(self, site_id: UUID, maintenance_id: UUID) -> Maintenance | None:
         value = self.maintenance.get(maintenance_id)
         return value if value is not None and value.site_id == site_id else None
@@ -282,6 +323,10 @@ class InMemoryResourcesRepository:
     def list_bindings(self, site_id: UUID) -> list[Binding]:
         return [b for b in self.bindings.values() if b.site_id == site_id]
     def put_position(self, value: Position) -> None:
+        binding = self.bindings.get(value.binding_id)
+        if (binding is None or binding.site_id != value.site_id or binding.employee_id != value.employee_id
+                or binding.device_id != value.source_id):
+            raise ResourcesRuleError("vị trí không khớp binding, nhân viên, thiết bị hoặc cơ sở")
         self._remember_site_org(value.site_id, value.employee_id)
         self.positions[value.employee_id] = value
     def get_position(self, employee_id: UUID, site_id: UUID) -> Position | None:
@@ -299,4 +344,6 @@ class InMemoryResourcesRepository:
         return value if value is not None and value.site_id == site_id else None
 
     def get_command_for_update(self, site_id: UUID, request_id: UUID) -> RobotCommand | None:
+        if self._transaction_depth.get() == 0:
+            raise RuntimeError("get_command_for_update requires an active repository transaction")
         return self.get_command(site_id, request_id)

@@ -54,3 +54,5 @@
 - `fleet.models`, `fleet.robots` và `fleet.vendors` không có `site_id`/`org_id`; service quản lý chúng như danh mục fleet dùng chung. Site-facing list lọc model/robot theo robot đã bố trí tại site, nhưng thao tác tạo và kiểm tra sê-ri/mã tài sản vẫn dùng danh mục toàn cục. Cần chốt danh mục theo toàn hệ thống, tổ chức hay cơ sở trước khi mở quản lý đa tổ chức.
 - `fleet.rosters.mode` không có trong `Roster`; hiện ghi `scheduled`. Cần xác nhận có cần biểu diễn điều động, nghỉ phép hoặc chế độ roster khác trong UC 02.
 - `fleet.runs.obligation_recorded` không thể backfill đáng tin cậy vì schema cũ không lưu nghĩa vụ đã được tính. Migration đặt false; lượt đã hoàn tất cần đối soát nếu phải tái tạo lịch sử tính nghĩa vụ.
+
+- [P02/T3 resolved] Repository treats `fleet.models` as a shared fleet catalog; model reads are global. Robot lookup/list calls require `site_id` and only expose robots placed at that site. This resolves the T3 catalog scope choice; the older question above remains as historical spec follow-up for multi-organization write policy.

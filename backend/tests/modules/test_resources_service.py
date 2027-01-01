@@ -76,7 +76,7 @@ def test_assignment_rejects_overlapping_person_or_robot_and_incompatible_skill(r
 
 def test_assignment_blocks_robot_under_maintenance_even_if_robot_state_says_ready(resources):
     _, service, site, employee, robot, placement, shift = resources
-    maintenance = service.open_maintenance(site, placement.id, uuid4(), "kẹt chổi")
+    maintenance = service.open_maintenance(site, placement.id, employee.id, "kẹt chổi")
     service.record_maintenance_test(site, maintenance.id, technician_id=maintenance.technician_id, result="pass")
 
     with pytest.raises(ResourcesConflictError, match="bảo trì"):

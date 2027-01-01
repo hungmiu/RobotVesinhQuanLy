@@ -71,7 +71,7 @@ def test_operations_and_field_context_adapters_use_server_session_sites():
     fld = _field_context(_request(repo()))
     assert ops.user_id == fld.user_id == USER and ops.org_id == fld.org_id == ORG
     assert ops.session_site_ids == fld.session_site_ids == frozenset({SITE})
-    assert fld.device_id is None  # thiết bị chưa được xác minh phía máy chủ
+    assert fld.device_id is None  # không gửi X-Device-Id: các luồng ngoại tuyến fail closed
 
 
 def test_auth_backend_failure_is_503_not_500():
@@ -86,3 +86,20 @@ def test_auth_backend_failure_is_503_not_500():
     with pytest.raises(HTTPException) as err:
         _access(_request(Broken()))
     assert err.value.status_code == 503 and "db" not in err.value.detail
+
+
+def test_device_id_header_is_a_validated_uuid_and_never_changes_identity():
+    from fastapi import HTTPException
+
+    from app.main import _field_context
+
+    device = uuid4()
+    req = _request(repo())
+    req.scope["headers"].append((b"x-device-id", str(device).encode()))
+    ctx = _field_context(req)
+    assert ctx.device_id == device and ctx.user_id == USER  # chỉ là mã tách hàng đợi, không đổi danh tính
+    bad = _request(repo())
+    bad.scope["headers"].append((b"x-device-id", b"not-a-uuid"))
+    with pytest.raises(HTTPException) as err:
+        _field_context(bad)
+    assert err.value.status_code == 400

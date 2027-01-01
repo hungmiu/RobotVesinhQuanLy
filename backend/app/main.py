@@ -147,7 +147,13 @@ def create_app_from_env() -> FastAPI:
     from app.bootstrap import build_app
 
     raw_actor = os.environ.get("VCLEAN_SYSTEM_ACTOR_ID")
-    return build_app(dsn, system_actor_id=UUID(raw_actor) if raw_actor else None)
+    verifier = None
+    secret = os.environ.get("VCLEAN_DEV_LOGIN_SECRET")
+    if secret and os.environ.get("VCLEAN_ENV") == "dev":  # đăng nhập dev: chỉ khi env=dev VÀ có secret
+        from app.core.dev_login import DevIdentityVerifier
+
+        verifier = DevIdentityVerifier(secret)
+    return build_app(dsn, identity_verifier=verifier, system_actor_id=UUID(raw_actor) if raw_actor else None)
 
 
 app = create_app_from_env()

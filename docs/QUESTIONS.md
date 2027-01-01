@@ -47,3 +47,10 @@
 - [P06/DB] `stock.consumptions.verified_by_id` là cột duy nhất đang chứa người gửi báo cáo sử dụng; repository ánh xạ `Consumption.recorded_by` vào đây. Cần xác nhận đây là người nhập/ghi nhận hay người kiểm chứng độc lập; tạm coi là người ghi nhận báo cáo, không cấp ngữ nghĩa duyệt riêng.
 - [P03/security] Cần chốt HT và KT có được đọc `/dashboard`, `/alerts`, `/signals` không và phạm vi theo cơ sở/thiết bị nào. Tạm chưa đổi các route khi chưa có quy tắc scope rõ.
 - [P06/DB] Transfer cũ không lưu sender. Migration 0006 để `sender_id` rỗng khi không suy ra được từ dữ liệu và service từ chối nhận các phiếu này; cần quyết định quy trình đối soát người gửi, hủy phiếu hoặc nhập lại.
+# P02 — PostgreSQL resources (T3-resources-pg)
+
+- `fleet.shifts.team_id` là bắt buộc nhưng `Shift` chưa có `team_id`. Tạm chọn tổ đầu tiên của cơ sở theo `(created_at,id)` để dữ liệu ổn định. Cần xác nhận ca thuộc một tổ cụ thể hay cần thêm `team_id` vào domain/API.
+- `iot.staff_now.source_id` đang có FK cũ tới `iot.sources`, trong khi `ResourcesService.ingest_position` yêu cầu `source_id == binding.device_id`. Migration 0007 chuyển FK sang `iot.devices` và dừng nếu dữ liệu cũ không khớp thiết bị đã bind, nhân viên và tổ chức site. Cần xác nhận nguồn vị trí là ID thiết bị hay ID nguồn IoT; nếu là nguồn IoT, domain cần lưu thêm device ID riêng.
+- `fleet.models`, `fleet.robots` và `fleet.vendors` không có `site_id`/`org_id`; service quản lý chúng như danh mục fleet dùng chung. Site-facing list lọc model/robot theo robot đã bố trí tại site, nhưng thao tác tạo và kiểm tra sê-ri/mã tài sản vẫn dùng danh mục toàn cục. Cần chốt danh mục theo toàn hệ thống, tổ chức hay cơ sở trước khi mở quản lý đa tổ chức.
+- `fleet.rosters.mode` không có trong `Roster`; hiện ghi `scheduled`. Cần xác nhận có cần biểu diễn điều động, nghỉ phép hoặc chế độ roster khác trong UC 02.
+- `fleet.runs.obligation_recorded` không thể backfill đáng tin cậy vì schema cũ không lưu nghĩa vụ đã được tính. Migration đặt false; lượt đã hoàn tất cần đối soát nếu phải tái tạo lịch sử tính nghĩa vụ.

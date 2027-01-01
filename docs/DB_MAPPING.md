@@ -26,3 +26,27 @@ Repository dùng tham số `%s`, chuyển unique/FK/CHECK, NOT NULL, lỗi dữ 
 - CHECK nằm trong PostgreSQL và bảo vệ cả lệnh ghi ngoài repository. InMemory mô phỏng các kiểm tra cơ bản về số không âm, trạng thái và xác nhận chuyển kho khi gọi adapter, nhưng không thay thế được constraint của database.
 - `stock.documents.insert_seq` và `stock.lines.insert_seq` là identity để hai adapter trả danh sách chứng từ/dòng theo thứ tự chèn, kể cả khi `created_at` trùng nhau.
 - Migration 0006 kiểm tra dữ liệu balances, transfers, counts, consumptions và khóa site của transfers trước khi thêm CHECK/khóa ngoại. Nếu dữ liệu cũ vi phạm, migration dừng bằng thông báo nêu rõ bảng và constraint cần xử lý. Bộ tách SQL của migration giữ nguyên các khối `DO $$ ... $$` và chỉ tách ở dấu chấm phẩy cấp cao nhất.
+
+## Resources (UC 02.01–02.06)
+
+| Domain | PostgreSQL | Ghi chú |
+|---|---|---|
+| `Employee` | `fleet.employees` | `org_id + code` là khóa nghiệp vụ; đọc theo cơ sở kiểm tra tổ chức của `org.sites`. |
+| `RobotModel` | `fleet.models` | `vendor_id`, `code`, `machine_type`, `capabilities`; model là danh mục dùng chung, màn hình tại cơ sở lọc qua robot đã bố trí ở cơ sở đó. |
+| `Robot` | `fleet.robots` | Sê-ri, mã tài sản và model là khóa bất biến; màn hình cơ sở lọc qua `fleet.placements`. Robot chưa bố trí nằm trong danh mục dùng chung. |
+| `Placement` | `fleet.placements` | `placed_at/removed_at → valid` `[)`; migration 0007 thêm CHECK và unique index chỉ cho một bố trí đang mở trên mỗi robot. Khóa và truy vấn theo `(site_id,id)`. |
+| `Shift` | `fleet.shifts` | `start_at/end_at → window`; do domain chưa có `team_id`, tạm chọn tổ đầu tiên của cơ sở theo `(created_at,id)`. `code` được tạo từ UUID ca. |
+| `Roster` | `fleet.rosters` | `start_at/end_at → window`; `mode` đặt `scheduled` vì domain không có trường này. Khóa site, nhân viên và ca không đổi khi upsert. |
+| `Assignment` | `clean.assignments` | `employee_id → owner_id`; migration 0007 thêm `required_skill`, `required_capability`, `obligation_id`, `insert_seq` và composite FK `(site_id,obligation_id)`. |
+| `Run` | `fleet.runs` | Migration 0007 thêm `needs_reconciliation`, `obligation_recorded` và `insert_seq`. Lượt cũ được backfill `needs_reconciliation = (assignment_id IS NULL)`; `obligation_recorded` mặc định false vì không có bằng chứng lịch sử đủ tin cậy. Khóa idempotency là `(placement_id,source_id,external_run)`, thao tác ghi khóa advisory trước khi lưu. |
+| `Rework` | `fleet.reworks` | Bảng mới ở migration 0007; trạng thái và liên kết phân công/nhân viên được CHECK/FK bảo vệ. Người tạo là IAM user, người xử lý/hoàn tất/review là nhân viên. |
+| `Maintenance` | `fleet.maintenance` | `technician_id` và `accepted_by_id` là nhân viên; hồ sơ đang mở được khóa theo site và placement. |
+| `WearableDevice` | `iot.devices` | Danh mục theo `org_id`; mọi lần đọc service-facing truyền tổ chức. |
+| `Binding` | `iot.bindings` | `start_at/end_at → window`; chỉ một liên kết active bị chồng theo thiết bị hoặc nhân viên trong site. Ghi khóa hai tài nguyên theo thứ tự ổn định. |
+| `Position` | `iot.staff_now` | Chỉ lưu vị trí theo tầng/vùng/bản đồ, không lưu tọa độ. `calibrated` mới mặc định false; `source_id` được ràng buộc sang thiết bị đeo theo hợp đồng hiện tại của service. |
+| `RobotCommand` | `fleet.commands`, `fleet.leases`, `fleet.command_events` | `request_id` là khóa idempotency theo site; cùng request trả bản cũ nếu payload khớp, payload khác trả conflict. Lease active 5 giây được cấp dưới khóa robot; mỗi đổi trạng thái có event. Domain không nhận lease ID nên ID này chỉ lưu nội bộ. |
+| Thứ tự danh sách | `fleet.resource_order` | Migration backfill theo `(created_at,id)` rồi ghi thứ tự insert cho bản ghi mới; cả InMemory và PostgreSQL giữ thứ tự chèn ổn định. |
+
+Migration 0007 kiểm tra trước window, số liệu âm và dữ liệu vị trí cũ; nếu `staff_now` không khớp thiết bị được bind, nhân viên và tổ chức cơ sở thì dừng với thông báo cần đối soát. CHECK giới hạn thời gian/khoảng; giá trị `numeric(18,4)` được kiểm ở repository để không bị PostgreSQL làm tròn trước khi so sánh. Lỗi unique/FK/CHECK/NOT NULL/data được chuyển thành lỗi nghiệp vụ; deadlock, serialization và lỗi kết nối thành unavailable (503).
+
+Các giả định chưa được spec chốt nằm trong `QUESTIONS.md`: ánh xạ `Shift.team_id`, `staff_now.source_id`, và phạm vi tổ chức của danh mục model/robot.

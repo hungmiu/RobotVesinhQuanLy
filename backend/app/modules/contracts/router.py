@@ -109,6 +109,39 @@ def _require_any(
         raise HTTPException(status_code=403, detail="không có quyền xem dữ liệu hợp đồng tại cơ sở này")
 
 
+def _permission_allowed_for_contract(
+    context: ContractsAccessContext, contract_id: UUID, permission: str,
+) -> bool:
+    return _allowed_at(context, context.site_id, permission) or is_allowed(
+        context.grants, context.user_id, context.site_id, permission, context.now,
+        resource=("contract", contract_id),
+    )
+
+
+def _require_contract_permission(
+    context: ContractsAccessContext, contract_id: UUID, permissions: tuple[str, ...],
+) -> None:
+    if not any(_permission_allowed_for_contract(context, contract_id, permission) for permission in permissions):
+        raise HTTPException(status_code=404, detail="không tìm thấy tài nguyên trong phạm vi được cấp")
+
+
+def _require_permission_in_any_scope(
+    context: ContractsAccessContext, permissions: tuple[str, ...],
+) -> None:
+    if any(_allowed_at(context, context.site_id, permission) for permission in permissions):
+        return
+    for grant in context.grants:
+        if grant.user_id != context.user_id or grant.site_id != context.site_id:
+            continue
+        for scope_kind, resource_id in grant.scopes:
+            if resource_id is not None and any(is_allowed(
+                context.grants, context.user_id, context.site_id, permission, context.now,
+                resource=(scope_kind, resource_id),
+            ) for permission in permissions):
+                return
+    raise HTTPException(status_code=404, detail="không tìm thấy tài nguyên trong phạm vi được cấp")
+
+
 def _require_org(context: ContractsAccessContext) -> UUID:
     if context.org_id is None:
         raise HTTPException(status_code=503, detail="contracts organization context is not configured")
@@ -309,8 +342,8 @@ def create_term(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
+    _require_contract_permission(context, contract_id, ("05.manage_contract",))
     _contract_in_context(contract_id, context, service)
-    _require(context, "05.manage_contract")
     return _call(lambda: service.add_term(
         contract_id=contract_id, file_id=body.file_id, valid_from=body.valid_from,
         valid_to=body.valid_to, maker_id=context.user_id,
@@ -324,8 +357,8 @@ def approve_term(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
+    _require_contract_permission(context, contract_id, ("05.manage_contract",))
     _contract_in_context(contract_id, context, service)
-    _require(context, "05.manage_contract")
     return _call(lambda: service.approve_term(
         contract_id=contract_id, term_id=term_id, approver_id=context.user_id,
     ))
@@ -337,8 +370,9 @@ def create_obligation(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
-    _require(context, "05.manage_contract")
+    _require_permission_in_any_scope(context, ("05.manage_contract",))
     term = _call(lambda: service.get_term(body.term_id))
+    _require_contract_permission(context, term.contract_id, ("05.manage_contract",))
     _contract_in_context(term.contract_id, context, service)
     from datetime import timedelta
     from app.modules.cleaning.domain import Cadence
@@ -361,15 +395,24 @@ def list_obligations(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
-    _require_any(context, OBLIGATION_READ_PERMISSIONS)
     if contract_id is not None:
+        _require_contract_permission(context, contract_id, OBLIGATION_READ_PERMISSIONS)
         _contract_in_context(contract_id, context, service)
-    terms_by_id = {term.id: term for contract in service.list_contracts(
-        org_id=_require_org(context), site_id=context.site_id
-    ) for term in service.list_terms(contract.id)}
+    else:
+        _require_permission_in_any_scope(context, OBLIGATION_READ_PERMISSIONS)
+    contracts = service.list_contracts(org_id=_require_org(context), site_id=context.site_id)
+    contract_ids = {
+        contract.id for contract in contracts
+        if any(_permission_allowed_for_contract(context, contract.id, permission)
+               for permission in OBLIGATION_READ_PERMISSIONS)
+    }
+    terms_by_id = {
+        term.id: contract.id for contract in contracts if contract.id in contract_ids
+        for term in service.list_terms(contract.id)
+    }
     rows = _call(lambda: service.list_obligations(context.site_id))
     return [_obligation_read(row) for row in rows if row.term_id in terms_by_id
-            and (contract_id is None or terms_by_id[row.term_id].contract_id == contract_id)]
+            and (contract_id is None or terms_by_id[row.term_id] == contract_id)]
 
 
 @router.post("/obligations/{obligation_id}/approve", response_model=ObligationRead)
@@ -378,10 +421,11 @@ def approve_obligation(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
+    _require_permission_in_any_scope(context, ("05.approve_obligation",))
     row = _call(lambda: service.get_obligation(context.site_id, obligation_id))
     term = _call(lambda: service.get_term(row.term_id))
+    _require_contract_permission(context, term.contract_id, ("05.approve_obligation",))
     _contract_in_context(term.contract_id, context, service)
-    _require(context, "05.approve_obligation")
     row = _call(lambda: service.approve_obligation(
         site_id=context.site_id, obligation_id=obligation_id, reviewer_id=context.user_id,
     ))
@@ -395,8 +439,8 @@ def preview_occurrences(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
+    _require_contract_permission(context, contract_id, ("05.manage_contract", "05.view_targets"))
     _contract_in_context(contract_id, context, service)
-    _require_any(context, ("05.manage_contract", "05.view_targets"))
     return _call(lambda: service.preview_occurrences(
         site_id=context.site_id, contract_id=contract_id, first_day=body.first_day,
         last_day=body.last_day, now=context.now,
@@ -410,8 +454,8 @@ def create_occurrences(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
+    _require_contract_permission(context, contract_id, ("05.manage_contract",))
     _contract_in_context(contract_id, context, service)
-    _require(context, "05.manage_contract")
     return _call(lambda: service.create_occurrences(
         site_id=context.site_id, contract_id=contract_id, first_day=body.first_day,
         last_day=body.last_day, now=context.now,

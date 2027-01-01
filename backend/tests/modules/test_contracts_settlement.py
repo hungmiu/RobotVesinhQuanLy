@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from app.modules.cleaning.domain import Cadence
 from app.modules.contracts.domain import (
     ContractsDependencyUnavailable, ContractsNotFoundError, ContractsRuleError,
-    OccurrenceOrderResult, SettlementState,
+    Confirmation, OccurrenceOrderResult, SettlementState,
 )
 from app.modules.contracts.schemas import ConfirmationCreate, SettlementCreate
 from app.modules.contracts.repository import InMemoryContractsRepository
@@ -232,6 +232,26 @@ def test_two_parties_confirm_same_revision_and_return_requires_reason():
     assert {row.revision for row in final.confirmations} == {1}
 
 
+def test_settlement_does_not_finalize_with_confirmation_from_another_revision():
+    repo, service, site_id, maker_id, _, contract, _, _ = populated()
+    view = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 1), maker_id=maker_id,
+    )
+    service.submit_settlement(
+        site_id=site_id, settlement_id=view.settlement.id, submitted_by_id=uuid4(),
+    )
+    repo.put_confirmation(Confirmation(
+        uuid4(), view.settlement.id, "customer", uuid4(), 0, "confirm", datetime(2026, 1, 2, tzinfo=UTC),
+    ))
+    still_open = service.confirm_settlement(
+        site_id=site_id, settlement_id=view.settlement.id, side="provider", actor_id=uuid4(),
+        decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
+    )
+    assert still_open.settlement.state is SettlementState.SUBMITTED
+    assert {row.revision for row in still_open.confirmations} == {0, 1}
+
+
 def test_reopen_creates_new_revision_and_keeps_previous_signed_version_immutable():
     repo, service, site_id, maker_id, _, contract, _, occurrence = populated()
     original = service.create_settlement(
@@ -241,6 +261,10 @@ def test_reopen_creates_new_revision_and_keeps_previous_signed_version_immutable
     service.submit_settlement(
         site_id=site_id, settlement_id=original.settlement.id, submitted_by_id=uuid4(),
     )
+    with pytest.raises(ContractsRuleError, match="lý do"):
+        service.reopen_settlement(
+            site_id=site_id, settlement_id=original.settlement.id, reviewer_id=uuid4(), reason="  ",
+        )
     service.confirm_settlement(
         site_id=site_id, settlement_id=original.settlement.id, side="customer", actor_id=uuid4(),
         decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),

@@ -126,6 +126,37 @@ def test_customer_and_contract_routes_enforce_org_site_and_sitewide_permission()
     assert no_auth.status_code == 401
 
 
+def test_term_obligation_and_occurrence_denials_use_404_before_resource_lookup():
+    repo, service, org_id, site_id, creator_id, _, contract, term = setup_service()
+    service.approve_term(contract_id=contract.id, term_id=term.id, approver_id=uuid4())
+    obligation = service.create_obligation(
+        site_id=site_id, term_id=term.id, zone_version_id=next(iter(repo.zone_versions)), service_id=uuid4(),
+        code="PRIVATE", unit="m2", qty=Decimal("5"),
+        cadence=Cadence("daily", (time(8),), timedelta(minutes=30)), criteria={}, maker_id=creator_id,
+    )
+    user_id = uuid4()
+    context = ContractsAccessContext(
+        user_id, site_id, [make_grant(user_id, site_id, Role.VH)], NOW, org_id,
+    )
+    client = build_client(service, {"vh": context})
+    missing_id = uuid4()
+    term_path = f"/contracts/{contract.id}/terms/{term.id}/approve"
+    missing_term_path = f"/contracts/{contract.id}/terms/{missing_id}/approve"
+    assert bearer(client, "vh", "POST", term_path).status_code == 404
+    assert bearer(client, "vh", "POST", missing_term_path).status_code == 404
+    term_create = bearer(client, "vh", "POST", f"/contracts/{contract.id}/terms", json={
+        "file_id": str(uuid4()), "valid_from": "2026-02-01T00:00:00Z",
+    })
+    assert term_create.status_code == 404
+    assert bearer(client, "vh", "POST", f"/obligations/{obligation.id}/approve").status_code == 404
+    assert bearer(client, "vh", "POST", f"/obligations/{missing_id}/approve").status_code == 404
+    for target_contract_id in (contract.id, missing_id):
+        response = bearer(client, "vh", "POST", f"/contracts/{target_contract_id}/occurrences/preview", json={
+            "first_day": "2026-01-01", "last_day": "2026-01-02",
+        })
+        assert response.status_code == 404
+
+
 def test_customer_only_sees_approved_contract_terms_and_not_internal_obligations():
     _, service, org_id, site_id, maker_id, _, contract, term = setup_service()
     service.approve_term(contract_id=contract.id, term_id=term.id, approver_id=maker_id)
@@ -153,7 +184,7 @@ def test_customer_only_sees_approved_contract_terms_and_not_internal_obligations
     assert terms.status_code == 200, terms.text
     assert [row["id"] for row in terms.json()] == [str(term.id)]
     assert draft.id not in {row["id"] for row in terms.json()}
-    assert bearer(client, "kh", "GET", "/obligations").status_code == 403
+    assert bearer(client, "kh", "GET", "/obligations").status_code == 404
     assert bearer(client, "kh-no-explicit", "GET", f"/contracts/{contract.id}/terms").status_code == 404
     assert bearer(client, "vh", "POST", "/customers", json={"code": "X", "name": "Denied"}).status_code == 403
 
@@ -181,12 +212,12 @@ def test_obligation_routes_require_role_and_conditional_approval_and_site_scope(
     created = bearer(client, "hd", "POST", "/obligations", json=body)
     assert created.status_code == 201, created.text
     obligation_id = created.json()["id"]
-    assert bearer(client, "hd", "POST", f"/obligations/{obligation_id}/approve").status_code == 403
-    assert bearer(client, "qt-no", "POST", f"/obligations/{obligation_id}/approve").status_code == 403
+    assert bearer(client, "hd", "POST", f"/obligations/{obligation_id}/approve").status_code == 404
+    assert bearer(client, "qt-no", "POST", f"/obligations/{obligation_id}/approve").status_code == 404
     assert bearer(client, "qt", "POST", f"/obligations/{obligation_id}/approve").status_code == 200
     visible = bearer(client, "ql", "GET", "/obligations")
     assert visible.status_code == 200, visible.text
-    assert bearer(client, "kh", "GET", "/obligations").status_code == 403
+    assert bearer(client, "kh", "GET", "/obligations").status_code == 404
 
 
 def test_schedule_preview_permissions_and_fail_closed_publish_dependency():
@@ -209,7 +240,7 @@ def test_schedule_preview_permissions_and_fail_closed_publish_dependency():
     preview = bearer(client, "ql", "POST", f"{path}/preview", json=body)
     assert preview.status_code == 200, preview.text
     assert preview.json()["created"] == 2
-    assert bearer(client, "ql", "POST", path, json=body).status_code == 403
+    assert bearer(client, "ql", "POST", path, json=body).status_code == 404
     missing_provider = bearer(client, "hd", "POST", path, json=body)
     assert missing_provider.status_code == 503
     service.slot_publisher = BrokenPublisher()
@@ -321,6 +352,9 @@ def test_settlement_router_checks_conditional_party_authority_and_masks_customer
     reopened = bearer(client, "qt", "POST", f"/settlements/{settlement_id}/reopen", json={"reason": "review"})
     assert reopened.status_code == 200 and reopened.json()["revision"] == 2
     assert reopened.json()["previous_id"] == settlement_id
+    assert bearer(client, "submitter", "POST", f"/settlements/{settlement_id}/reopen", json={
+        "reason": "not authorized",
+    }).status_code == 403
 
 
 def test_customer_contract_scope_is_required_for_published_docs_settlement_and_confirmation():
@@ -392,4 +426,39 @@ def test_customer_contract_scope_is_required_for_published_docs_settlement_and_c
     staff_read = bearer(client, "staff", "GET", f"/settlements/{settlement_b.id}")
     assert staff_read.status_code == 200, staff_read.text
     assert staff_read.json()["maker_id"] == str(maker_id)
+
+
+def test_confirmation_route_hides_contracts_from_other_site_or_org():
+    repo, service, org_id, site_id, maker_id, customer, contract, _ = setup_service()
+    site_b = uuid4()
+    contract_b = service.create_contract(
+        customer_id=customer.id, code="OTHER-SITE", start=date(2026, 1, 1), end=date(2026, 12, 31),
+        site_ids=frozenset({site_b}),
+    )
+    external_customer = service.create_customer(org_id=uuid4(), code="EXTERNAL", name="External")
+    external_contract = service.create_contract(
+        customer_id=external_customer.id, code="OTHER-ORG", start=date(2026, 1, 1), end=date(2026, 12, 31),
+        site_ids=frozenset({site_id}),
+    )
+    external_site_settlement = Settlement(
+        uuid4(), site_b, contract_b.id, date(2026, 1, 1), date(2026, 1, 1), 1,
+        SettlementState.SUBMITTED, maker_id, submitted_by_id=uuid4(),
+    )
+    external_org_settlement = Settlement(
+        uuid4(), site_id, external_contract.id, date(2026, 1, 1), date(2026, 1, 1), 1,
+        SettlementState.SUBMITTED, maker_id, submitted_by_id=uuid4(),
+    )
+    repo.put_settlement(external_site_settlement)
+    repo.put_settlement(external_org_settlement)
+    reviewer_id = uuid4()
+    reviewer = ContractsAccessContext(
+        reviewer_id, site_id,
+        [make_grant(reviewer_id, site_id, Role.QL, explicit=frozenset({"05.confirm_provider"}))], NOW, org_id,
+    )
+    client = build_client(service, {"reviewer": reviewer})
+    for row in (external_site_settlement, external_org_settlement):
+        response = bearer(client, "reviewer", "POST", f"/settlements/{row.id}/confirmations", json={
+            "side": "provider", "decision": "confirm",
+        })
+        assert response.status_code == 404
 

@@ -13,6 +13,14 @@ interface AuthState {
 
 const AuthContext = createContext<AuthState | null>(null);
 
+function getSavedFieldQueueUserId(): string | null {
+  try {
+    return new FieldOfflineQueue(window.localStorage).getSnapshot().package?.user_id ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // Dang nhap gia lap: chi chon vai tro. Thay bang phien that khi lam UC 07.02.
 export function AuthProvider({ children, initialRole = null, initialUserId = null }: {
   children: ReactNode;
@@ -22,7 +30,7 @@ export function AuthProvider({ children, initialRole = null, initialUserId = nul
   const [role, setRole] = useState<RoleCode | null>(initialRole);
   const [userId, setUserId] = useState<string | null>(initialUserId);
   function login(nextRole: RoleCode, nextUserId: string | null = null) {
-    const savedUserId = new FieldOfflineQueue(window.localStorage).getSnapshot().package?.user_id;
+    const savedUserId = getSavedFieldQueueUserId();
     if (!nextUserId || savedUserId !== nextUserId) clearSavedFieldQueue();
     setRole(nextRole);
     setUserId(nextUserId);

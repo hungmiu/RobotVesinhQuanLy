@@ -71,8 +71,11 @@ class ContractsService:
             raise ContractsNotFoundError("không tìm thấy khách hàng")
         return customer
 
-    def list_customers(self, org_id: UUID) -> list[Customer]:
-        return self.repository.list_customers(org_id)
+    def list_customers(self, org_id: UUID, *, customer_ids: set[UUID] | None = None) -> list[Customer]:
+        customers = self.repository.list_customers(org_id)
+        if customer_ids is None:
+            return customers
+        return [customer for customer in customers if customer.id in customer_ids]
 
     def create_contract(
         self, *, customer_id: UUID, code: str, start: date, end: date, site_ids: frozenset[UUID],

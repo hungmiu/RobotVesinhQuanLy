@@ -257,8 +257,25 @@ def list_customers(
     context: ContractsAccessContext = Depends(get_access_context),
     service: ContractsService = Depends(get_contracts_service),
 ):
-    _require_any(context, READ_PERMISSIONS)
-    return _call(lambda: service.list_customers(_require_org(context)))
+    org_id = _require_org(context)
+    if _internal_read_allowed(context, INTERNAL_READ_PERMISSIONS):
+        return _call(lambda: service.list_customers(org_id))
+
+    contracts = _call(lambda: service.list_contracts(org_id=org_id, site_id=context.site_id))
+    customer_ids = {
+        contract.customer_id for contract in contracts
+        if _customer_allowed_for_contract(context, contract.id)
+    }
+    if customer_ids:
+        return _call(lambda: service.list_customers(org_id, customer_ids=customer_ids))
+
+    has_customer_grant = any(
+        grant.user_id == context.user_id and grant.site_id == context.site_id and grant.role is Role.KH
+        for grant in context.grants
+    )
+    if has_customer_grant:
+        return []
+    raise HTTPException(status_code=403, detail="không có quyền xem khách hàng tại cơ sở này")
 
 
 @router.post("/contracts", response_model=ContractRead, status_code=status.HTTP_201_CREATED)

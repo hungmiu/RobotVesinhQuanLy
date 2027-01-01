@@ -11,11 +11,12 @@ def one(conn, sql):
 
 
 def test_head_revision_and_table_count(conn):
-    assert one(conn, "select version_num from alembic_version") == "0008"
+    assert one(conn, "select version_num from alembic_version") == "0009"
     n = one(conn, f"select count(*) from information_schema.tables where table_type='BASE TABLE' "
                   f"and table_schema in {SCHEMAS} and table_name <> 'telemetry_default'")
-    # 0006 adds stock.minimums; 0007 adds resources tables; 0008 adds ops.rule_recipients.
-    assert n == 101
+    # 0006 adds stock.minimums; 0007 adds resources tables; 0008 adds ops.rule_recipients;
+    # 0009 adds two durable mobile repository tables.
+    assert n == 103
 
 
 def test_every_check_and_column_actually_applied(conn):
@@ -32,7 +33,9 @@ def test_every_check_and_column_actually_applied(conn):
                      "ck_ops_sources_period", "ck_ops_sources_freshness_times", "ck_ops_fresh_checks_result",
                      "ck_ops_fresh_checks_suppression", "ck_ops_alert_state", "ck_ops_incident_state",
                      "ck_ops_incident_confirmation", "ck_report_jobs_site_scope", "ck_report_jobs_snapshot_state",
-                     "ck_report_exports_site_scope", "ck_report_exports_snapshot_state"}
+                     "ck_report_exports_site_scope", "ck_report_exports_snapshot_state",
+                     "ck_field_checkpoint_window", "ck_field_checkins_scope", "ck_field_evidence_metadata", "ck_field_sync_result_object",
+                     "ck_field_downloaded_assignments_values", "ck_field_assignment_activity_values"}
     assert one(conn, "select count(*) from information_schema.columns where table_schema='fleet' "
                      "and table_name='models' and column_name='machine_type'") == 1
     assert one(conn, "select count(*) from information_schema.columns where table_schema='stock' "
@@ -51,6 +54,16 @@ def test_every_check_and_column_actually_applied(conn):
                      "and table_name='exports' and column_name in ('site_id','content','insert_seq')") == 3
     assert one(conn, "select count(*) from information_schema.columns where table_schema='ops' "
                      "and table_name='incidents' and column_name in ('requires_confirmation','confirmed_by_id','confirmed_at')") == 3
+    assert one(conn, "select count(*) from information_schema.tables where table_schema='mobile' "
+                     "and table_name in ('downloaded_assignments','assignment_activity')") == 2
+    assert one(conn, "select count(*) from information_schema.columns where table_schema='mobile' "
+                     "and table_name='checkins' and column_name in ('actor_user_id','device_id','received_at','insert_seq')") == 4
+    assert one(conn, "select count(*) from information_schema.columns where table_schema='mobile' "
+                     "and table_name='checkins' and column_name='decision' and column_default like '%approved%' ") == 1
+    assert one(conn, "select count(*) from information_schema.columns where table_schema='mobile' "
+                     "and table_name='evidence' and column_name in ('zone_id','digest','size_bytes','mime','idempotency_key','insert_seq')") == 6
+    assert one(conn, "select count(*) from information_schema.columns where table_schema='mobile' "
+                     "and table_name='sync_ops' and column_name in ('result','insert_seq')") == 2
     foreign_keys = {r[0] for r in conn.execute("select conname from pg_constraint where conname like 'fk_resources_%'")}
     assert {"fk_resources_assignments_obligation", "fk_resources_obligation_counts_obligation",
             "fk_resources_obligation_counts_run", "fk_resources_staff_now_device_id"} <= foreign_keys
@@ -236,3 +249,146 @@ def test_operations_migration_reports_legacy_alert_check_violation(tmp_path):
     )
     assert upgrade.returncode != 0
     assert "0008 operations migration: existing ops.alerts violate ck_ops_alert_state" in upgrade.stderr
+
+
+def test_field_migration_backfills_legacy_evidence_metadata(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    import uuid
+
+    pgserver = pytest.importorskip("pgserver")
+    server = pgserver.get_server(tmp_path / "legacy_field", cleanup_mode="stop")
+    uri = server.get_uri()
+    root = Path(__file__).resolve().parents[3]
+    env = {
+        **os.environ,
+        "VCLEAN_DATABASE_URL": uri.replace("postgresql://", "postgresql+psycopg://"),
+        "VCLEAN_SKIP_EXTENSIONS": "1",
+    }
+    migration = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "0008"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert migration.returncode == 0, migration.stderr[-2000:]
+
+    site_id, group_id, user_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    building_id, floor_id, zone_id, zone_ver_id = (uuid.uuid4() for _ in range(4))
+    order_id, item_id, assignment_id, file_id, evidence_id = (uuid.uuid4() for _ in range(5))
+    digest = "a" * 64
+    with psycopg.connect(uri) as c:
+        c.execute("set session_replication_role=replica")
+        c.execute("insert into org.sites(id,group_id,code,name,timezone,active) values (%s,%s,'FIELD-MIG-S','Field migration','UTC',true)",
+                  (site_id, group_id))
+        c.execute("insert into iam.users(id,issuer,subject,display_name,state) values (%s,'field-migration',%s,'Field migration user','active')",
+                  (user_id, str(user_id)))
+        c.execute("insert into org.buildings(id,site_id,code,name) values (%s,%s,'FIELD-MIG-B','Field migration building')",
+                  (building_id, site_id))
+        c.execute("insert into org.floors(id,site_id,building_id,code,level) values (%s,%s,%s,'FIELD-MIG-F',1)",
+                  (floor_id, site_id, building_id))
+        c.execute("insert into org.zones(id,site_id,building_id,floor_id,code) values (%s,%s,%s,%s,'FIELD-MIG-Z')",
+                  (zone_id, site_id, building_id, floor_id))
+        c.execute("insert into org.zone_versions(id,site_id,zone_id,name,area_m2,surface,hours,valid) "
+                  "values (%s,%s,%s,'Field migration zone',1,'tile','{}','[2020-01-01, infinity)'::tstzrange)",
+                  (zone_ver_id, site_id, zone_id))
+        c.execute("insert into clean.orders(id,site_id,code,zone_ver_id,source,priority,due_at,state,maker_id) "
+                  "values (%s,%s,'FIELD-MIG-O',%s,'manual',1,now(),'open',%s)",
+                  (order_id, site_id, zone_ver_id, user_id))
+        c.execute("insert into clean.items(id,site_id,order_id,service_id,mandatory,qty,unit,state,progress) "
+                  "values (%s,%s,%s,%s,true,1,'item','open',0)", (item_id, site_id, order_id, uuid.uuid4()))
+        c.execute('insert into clean.assignments(id,site_id,item_id,owner_id,shift_id,"window",state,assigned_by_id) '
+                  "values (%s,%s,%s,%s,%s,'[2020-01-01, infinity)'::tstzrange,'assigned',%s)",
+                  (assignment_id, site_id, item_id, uuid.uuid4(), uuid.uuid4(), user_id))
+        c.execute("insert into sys.files(id,org_id,site_id,object_key,mime,size_bytes,digest,state,purpose) "
+                  "values (%s,%s,%s,'field-migration-file','image/jpeg',123,%s,'ready','mobile_evidence')",
+                  (file_id, uuid.uuid4(), site_id, digest))
+        c.execute("insert into mobile.evidence(id,site_id,assignment_id,file_id,kind,captured_at,uploaded_by_id,state) "
+                  "values (%s,%s,%s,%s,'after',now(),%s,'ready')",
+                  (evidence_id, site_id, assignment_id, file_id, user_id))
+        c.execute("set session_replication_role=origin")
+
+    upgrade = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert upgrade.returncode == 0, upgrade.stderr[-2000:]
+    with psycopg.connect(uri) as c:
+        row = c.execute(
+            "select zone_id,digest,size_bytes,mime,idempotency_key,insert_seq "
+            "from mobile.evidence where id=%s", (evidence_id,),
+        ).fetchone()
+    assert row == (zone_id, digest, 123, "image/jpeg", evidence_id, 1)
+
+
+def test_field_migration_explains_unattributable_checkins(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    import uuid
+
+    pgserver = pytest.importorskip("pgserver")
+    server = pgserver.get_server(tmp_path / "legacy_field_checkin", cleanup_mode="stop")
+    uri = server.get_uri()
+    root = Path(__file__).resolve().parents[3]
+    env = {
+        **os.environ,
+        "VCLEAN_DATABASE_URL": uri.replace("postgresql://", "postgresql+psycopg://"),
+        "VCLEAN_SKIP_EXTENSIONS": "1",
+    }
+    migration = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "0008"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert migration.returncode == 0, migration.stderr[-2000:]
+    with psycopg.connect(uri) as c:
+        c.execute("set session_replication_role=replica")
+        c.execute("insert into mobile.checkins(site_id,assignment_id,method,at,decision) "
+                  "values (%s,%s,'qr',now(),'pending')", (uuid.uuid4(), uuid.uuid4()))
+        c.execute("set session_replication_role=origin")
+
+    upgrade = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert upgrade.returncode != 0
+    assert "0009 field migration: mobile.checkins contains legacy rows without verified actor/device attribution" in upgrade.stderr
+
+
+def test_field_migration_explains_non_object_sync_results(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    import uuid
+
+    pgserver = pytest.importorskip("pgserver")
+    server = pgserver.get_server(tmp_path / "legacy_field_result", cleanup_mode="stop")
+    uri = server.get_uri()
+    root = Path(__file__).resolve().parents[3]
+    env = {
+        **os.environ,
+        "VCLEAN_DATABASE_URL": uri.replace("postgresql://", "postgresql+psycopg://"),
+        "VCLEAN_SKIP_EXTENSIONS": "1",
+    }
+    migration = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "0008"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert migration.returncode == 0, migration.stderr[-2000:]
+    with psycopg.connect(uri) as c:
+        c.execute("set session_replication_role=replica")
+        c.execute(
+            "insert into mobile.sync_ops(site_id,actor_id,client_id,op_id,assignment_id,base_ver,kind,body_hash,"
+            "happened_at,received_at,state,result) values (%s,%s,%s,%s,%s,1,'accept',%s,now(),now(),'accepted','[]'::jsonb)",
+            (uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), "a" * 64),
+        )
+        c.execute("set session_replication_role=origin")
+
+    upgrade = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert upgrade.returncode != 0
+    assert "0009 field migration: existing mobile.sync_ops contain invalid versions, hashes, states, or non-object results" in upgrade.stderr

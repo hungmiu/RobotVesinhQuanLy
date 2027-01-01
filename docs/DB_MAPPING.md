@@ -50,3 +50,24 @@ Repository dùng tham số `%s`, chuyển unique/FK/CHECK, NOT NULL, lỗi dữ 
 Migration 0007 kiểm tra trước window, số liệu âm và dữ liệu vị trí cũ; nếu `staff_now` không khớp thiết bị được bind, nhân viên và tổ chức cơ sở thì dừng với thông báo cần đối soát. CHECK giới hạn thời gian/khoảng; giá trị `numeric(18,4)` được kiểm ở repository để không bị PostgreSQL làm tròn trước khi so sánh. Lỗi unique/FK/CHECK/NOT NULL/data được chuyển thành lỗi nghiệp vụ; deadlock, serialization và lỗi kết nối thành unavailable (503).
 
 Open spec assumptions are listed in `QUESTIONS.md`: mapping `Shift.team_id`/`code` and `staff_now.source_id`. Model catalog is fleet-wide; robot reads require `site_id` and return robots placed at that site.
+
+## Operations (UC 03.03–03.05, 03.08–03.10)
+
+| Domain | PostgreSQL | Ghi chú |
+|---|---|---|
+| `FreshnessSource` | `iot.sources` | `site_id + id` là khóa đọc. `name`, `alert_rule_id` và ba mốc `last_*_at` được bổ sung ở migration 0008; `kind` và `endpoint_id` ánh xạ trực tiếp. Tạo nguồn chưa gắn endpoint cho phép `endpoint_id = NULL`; nguồn mới mặc định `state='active'`. Upsert không đổi site, endpoint hoặc rule. |
+| `FreshnessCheck` | `iot.fresh_checks` | Lưu `expected_at`, `last_measure`, `result`, `alert_suppressed` và `suppression_reason`. Khóa idempotency là `(site_id,source_id,expected_at)`. Danh sách dùng `insert_seq`. |
+| `AlertRule` | `ops.rules` + `ops.rule_recipients` | `threshold` giữ JSONB; người nhận được lưu ở bảng con có site và khóa ngoại composite. `ack_seconds → ack_s`. Thay danh sách người nhận không đổi khóa rule. |
+| `Alert` | `ops.alerts` | Giữ `rule_id`, fingerprint, số lần, trạng thái, chủ trì và hạn nhận. Unique index một cảnh báo `open/acknowledged` cho `(site_id,rule_id,fingerprint)`. Chỉ luồng phát tín hiệu khóa fingerprint và hàng cảnh báo; đọc thường không khóa. |
+| `Signal` | `ops.signals` | `event_key` duy nhất theo site. `source_id` và `alert_id` có FK composite site. Advisory lock theo `(site,event_key)` rồi `(site,rule,fingerprint)` giúp cùng sự kiện trả lại cảnh báo cũ và các sự kiện khác nhau gom vào cùng cảnh báo. |
+| `Receipt` | `ops.notifications` + `ops.receipts` | Repository tạo một notification `purpose='alert'`, `channel='in_app'` cho mỗi alert. `ops.receipts.alert_id` được thêm để đọc trực tiếp theo `(site,alert,recipient)`; `state` giữ trạng thái nhận và `read_at → received_at`. Unique index ngăn biên nhận lặp cho cùng người nhận/cảnh báo. |
+| `Incident` | `ops.incidents` | Thêm `requires_confirmation`, `confirmed_by_id`, `confirmed_at`. Migration suy ra yêu cầu xác nhận từ `kind in ('cleaning','hygiene')`; đóng sự cố cần người đóng và thời điểm. FK alert/order/placement ghép với `site_id`. Thao tác chuyển trạng thái dùng `get_incident_for_update` trong transaction. |
+| `IncidentAction` | `ops.actions` | Append-only theo domain; `incident_id` được kiểm tra composite site. |
+| `ReportJob` | `report.jobs` + `report.job_sites` + `report.facts` | Thêm `site_id` và `insert_seq` vào jobs. Bộ lọc JSONB chứa `from_day`, `to_day`, `scope_kind`, `scope_id`. Một job operations tạo ba fact dimension `actual`, `comparison`, `units`, cùng `source_type='operations_snapshot'`, `source_id=job.id`; chênh lệch được tính lại khi đọc. Definition `OPS_SNAPSHOT` revision 1 là adapter nội bộ cho dữ liệu tổng hợp do `ReportDataProvider` sở hữu. |
+| `ReportExport` | `report.exports` | Thêm `site_id`, `content`, `insert_seq`; nội dung CSV do service tạo được lưu trong DB. `expires_at` hiện đặt bằng `requested_at + 365 ngày`. Các đọc/list export bắt buộc nhận `site_id` và join tới job cùng site. |
+
+Migration 0008 backfill `iot.sources.name` từ `code`, người nhận rule từ các biên nhận alert cũ, và site job/export từ `report.job_sites`/`report.facts` khi chỉ có một site. Nó dừng trước khi thêm constraint nếu có alert mở trùng, state/count alert không hợp lệ, sự cố không thể khôi phục độc lập, rule bật không có người nhận suy ra được, hoặc report cũ trải nhiều site. Job cũ không có đủ ba snapshot facts và export cũ không có nội dung được giữ lại với `legacy_unavailable`, không trả như kết quả hợp lệ.
+
+Các cột `insert_seq` dùng identity cho thứ tự ghi mới; dữ liệu cũ được xếp ổn định theo `(created_at,id)`. Adapter InMemory giữ cùng thứ tự chèn, kể cả khi upsert. `numeric(18,4)` không áp dụng cho domain operations hiện tại; các số liệu báo cáo được provider cấp dưới dạng JSON number.
+
+Mỗi lời gọi ghi của PostgreSQL repository chạy trong SAVEPOINT. Unique/FK/CHECK/NOT NULL/data/integrity lỗi trả `OperationsConflictError` hoặc `OperationsRuleError` để router phản hồi 409; deadlock, serialization, lock timeout, query cancellation và lỗi kết nối trả `OperationsDependencyUnavailable` để router phản hồi 503. Ghi lỗi giữa transaction được rollback; InMemory mô phỏng rollback cho hợp đồng service.

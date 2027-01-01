@@ -36,6 +36,15 @@ def test_zone_version_rejects_non_positive_area_and_bad_validity():
         zv(valid_to=T0)
 
 
+def test_cleaning_decimals_match_numeric_18_4():
+    with pytest.raises(CleaningRuleError, match=r"numeric\(18,4\)"):
+        zv(area_m2=D("1.00001"))
+    with pytest.raises(CleaningRuleError, match=r"numeric\(18,4\)"):
+        Item(uuid4(), uuid4(), True, D("0.00001"))
+    with pytest.raises(CleaningRuleError, match="tiến độ hoặc số ảnh"):
+        Item(uuid4(), uuid4(), True, D("1.0001"))
+
+
 def test_new_zone_version_closes_open_one_and_no_overlap():
     v1 = zv()
     v2 = zv(valid_from=T0 + timedelta(days=30), zone_id=v1.zone_id)

@@ -47,7 +47,13 @@ from .schemas import (
     RunRead,
     ShiftRead,
 )
-from .service import CommandUnavailableError, ResourcesForbiddenError, ResourcesNotFoundError, ResourcesService
+from .service import (
+    CommandUnavailableError,
+    ResourcesForbiddenError,
+    ResourcesNotFoundError,
+    ResourcesService,
+    ResourcesUnavailableError,
+)
 
 
 router = APIRouter(prefix="/api/resources", tags=["resources"])
@@ -95,6 +101,9 @@ def _require_any(context: ResourcesAccessContext, permissions: tuple[str, ...]) 
 def _call(operation):
     try:
         return operation()
+    except ResourcesUnavailableError as exc:
+        headers = {"Retry-After": "1"} if exc.retryable else None
+        raise HTTPException(status_code=503, detail=str(exc), headers=headers) from exc
     except ResourcesNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ResourcesForbiddenError as exc:
@@ -171,7 +180,9 @@ def create_robot(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require(context, "02.catalog")
-    return _call(lambda: service.add_robot(Robot(uuid4(), body.model_id, body.serial, body.asset_code, body.state)))
+    return _call(lambda: service.add_robot(
+        Robot(uuid4(), body.model_id, body.serial, body.asset_code, body.state), site_id=context.site_id,
+    ))
 
 
 @router.get("/placements", response_model=list[PlacementRead])
@@ -368,8 +379,9 @@ def create_maintenance(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require(context, "02.maintain_robot")
+    employee = _actor_employee(context, service)
     return _call(lambda: service.open_maintenance(
-        context.site_id, body.placement_id, context.user_id, body.reason,
+        context.site_id, body.placement_id, employee.id, body.reason,
     ))
 
 
@@ -381,8 +393,9 @@ def test_maintenance(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require(context, "02.maintain_robot")
+    employee = _actor_employee(context, service)
     return _call(lambda: service.record_maintenance_test(
-        context.site_id, maintenance_id, technician_id=context.user_id, result=body.result,
+        context.site_id, maintenance_id, technician_id=employee.id, result=body.result,
     ))
 
 

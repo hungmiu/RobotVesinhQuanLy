@@ -54,3 +54,13 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - [ ] Chuyển kho: `db/schema/0001_initial.sql` bảng `stock.transfers` chưa có `sender_id`, `sender_confirmed_by_id`, `receiver_confirmed_by_id`; phải thêm cột + backfill khi làm migration. Transfer cũ không có sender bị từ chối nhận. `create_transfer`/`receive_transfer` chưa bọc giao dịch (tồn kho có thể lệch khi lỗi giữa chừng).
 - [ ] Quyền đọc: QL (`05.view_targets`) thấy customer toàn org; HT/KT đọc dashboard vận hành rộng; `/balances` dùng quyền thao tác khác để đọc; `X-Device-Id` do client khai (xem QUESTIONS.md).
 - [ ] P06/DB: transfer cũ không có `sender_id` vẫn giữ được lịch sử, nhưng không thể nhận tiếp qua service. Đối soát phiếu cũ theo câu hỏi P06/DB trong `QUESTIONS.md` trước khi cho phép nhận hoặc hủy.
+
+## P02 PostgreSQL repository
+- [x] `PgResourcesRepository` lưu UC 02.01–02.06 qua `fleet`, `iot` và `clean`; migration 0007 thêm các trường domain thiếu, bảng rework/đếm nghĩa vụ và thứ tự chèn. Repository dùng cùng `connect_from_dsn`/transaction factory như inventory; mỗi thao tác ghi chạy trong transaction hoặc SAVEPOINT.
+- [ ] Khi Claude nối app factory, khởi tạo `connect = connect_from_dsn(settings.database_url)`, `resources_repository = PgResourcesRepository(connect)`, `resources_service = ResourcesService(resources_repository)` rồi truyền `resources_service` vào `create_app(...)`. Mặc định giữ `commands_enabled=False`; chỉ bật khi có API hãng đã xác minh và `command_capability_verifier`.
+- [ ] Trước triển khai dữ liệu hiện hữu, kiểm tra các dòng `iot.staff_now`: migration 0007 yêu cầu `source_id` là đúng thiết bị đang bind và nhân viên thuộc tổ chức site. Các dòng không đạt sẽ làm migration dừng để đối soát; xem câu hỏi P02 trong `QUESTIONS.md`.
+- [ ] Chốt ánh xạ ca với `fleet.shifts.team_id` và phạm vi tổ chức của danh mục model/robot trước khi mở quản lý đa tổ chức.
+
+## P02 PostgreSQL repository follow-ups
+- [ ] P02: finalize the mapping to `fleet.shifts.team_id`; the current adapter picks the first team by `(created_at,id)` and sets `code=str(shift.id)` because the domain has no `team_id`/`code`.
+- [ ] P02: the unique constraint `(site_id,obligation_id)` is the backstop for one counted run per obligation; the advisory lock serializes application updates and status changes.

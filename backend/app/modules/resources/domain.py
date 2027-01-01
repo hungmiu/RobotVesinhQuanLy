@@ -13,6 +13,10 @@ class ResourcesRuleError(ValueError):
     """A resource operation violates a domain invariant."""
 
 
+class ResourcesConflictError(ResourcesRuleError):
+    """A resource write conflicts with an existing durable value."""
+
+
 class ReworkState(StrEnum):
     OPEN = "open"
     ASSIGNED = "assigned"

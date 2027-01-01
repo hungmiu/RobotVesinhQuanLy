@@ -591,11 +591,19 @@ class ResourcesService:
         self, *, site_id: UUID, binding_id: UUID, source_id: UUID, floor_id: UUID,
         zone_id: UUID | None, map_id: UUID | None, calibrated: bool,
         precision: str, measured_at: datetime, received_at: datetime, expires_at: datetime,
+        actor_id: UUID,
     ) -> Position | None:
         self._aware(measured_at, "thời điểm đo")
         self._aware(received_at, "thời điểm nhận")
         self._aware(expires_at, "hạn vị trí")
         binding = self._binding(site_id, binding_id)
+        employee = self._employee(binding.employee_id)
+        if employee.user_id is None or employee.user_id != actor_id:
+            raise ResourcesForbiddenError("chỉ chủ sở hữu phiên thiết bị mới được gửi vị trí")
+        if source_id != binding.device_id:
+            raise ResourcesConflictError("nguồn vị trí không khớp thiết bị của phiên gán")
+        if self._device(binding.device_id).state != "ready":
+            raise ResourcesConflictError("thiết bị gửi vị trí không hoạt động")
         if (
             binding.state is not BindingState.ACTIVE
             or not (binding.start_at <= measured_at < binding.end_at)

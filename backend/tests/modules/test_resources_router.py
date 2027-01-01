@@ -172,7 +172,7 @@ def test_robot_command_is_limited_to_the_assigned_employee():
     assert adapter.submitted == [(command.request_id, "start")]
 
 
-def test_qt_can_ingest_position_with_03_configure_permission():
+def test_qt_cannot_read_or_ingest_employee_positions():
     context, service, employee, _, shift, _ = setup(Role.QT)
     device = service.add_device(WearableDevice(uuid4(), context.org_id, "WR-POS"))
     binding = service.bind_device(
@@ -180,16 +180,55 @@ def test_qt_can_ingest_position_with_03_configure_permission():
         start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
     )
 
-    position = ingest_position(
-        PositionIngest(
-            binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(), calibrated=True,
-            precision="floor", measured_at=NOW, expires_at=NOW + timedelta(minutes=1),
-        ),
-        context=context,
-        service=service,
+    body = PositionIngest(
+        binding_id=binding.id, source_id=device.id, floor_id=uuid4(), calibrated=True,
+        precision="floor", measured_at=NOW, expires_at=NOW + timedelta(minutes=1),
     )
+    with pytest.raises(HTTPException) as post_error:
+        ingest_position(body, context=context, service=service)
+    assert post_error.value.status_code == 403
+    with pytest.raises(HTTPException) as get_error:
+        get_position(employee.id, context=context, service=service)
+    assert get_error.value.status_code == 403
 
-    assert position.binding_id == binding.id
+
+def test_position_ingest_requires_owner_and_matching_bound_device():
+    context, service, employee, _, shift, _ = setup(Role.VH)
+    device = service.add_device(WearableDevice(uuid4(), context.org_id, "WR-OWNER"))
+    binding = service.bind_device(
+        site_id=context.site_id, device_id=device.id, employee_id=employee.id, shift_id=shift.id,
+        start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
+    )
+    valid_body = PositionIngest(
+        binding_id=binding.id, source_id=device.id, floor_id=uuid4(), calibrated=True,
+        precision="floor", measured_at=NOW, expires_at=NOW + timedelta(minutes=1),
+    )
+    accepted = ingest_position(valid_body, context=context, service=service)
+    assert accepted.binding_id == binding.id
+
+    other_user = uuid4()
+    other_context = ResourcesAccessContext(
+        other_user, context.site_id,
+        [Grant(
+            other_user, context.site_id, Role.VH, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW, context.org_id,
+    )
+    with pytest.raises(HTTPException) as owner_error:
+        ingest_position(valid_body, context=other_context, service=service)
+    assert owner_error.value.status_code == 403
+
+    with pytest.raises(HTTPException) as error:
+        ingest_position(
+            PositionIngest(
+                binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(), calibrated=True,
+                precision="floor", measured_at=NOW, expires_at=NOW + timedelta(minutes=1),
+            ),
+            context=context,
+            service=service,
+        )
+    assert error.value.status_code == 409
 
 
 def test_position_context_from_another_site_does_not_delete_owner_position():
@@ -200,9 +239,9 @@ def test_position_context_from_another_site_does_not_delete_owner_position():
         start_at=NOW, end_at=shift.end_at, issued_by=context.user_id,
     )
     position = service.ingest_position(
-        site_id=context.site_id, binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(),
+        site_id=context.site_id, binding_id=binding.id, source_id=device.id, floor_id=uuid4(),
         zone_id=None, map_id=None, calibrated=True, precision="floor", measured_at=NOW,
-        received_at=NOW, expires_at=NOW + timedelta(minutes=1),
+        received_at=NOW, expires_at=NOW + timedelta(minutes=1), actor_id=context.user_id,
     )
     other_site = uuid4()
     other_context = ResourcesAccessContext(

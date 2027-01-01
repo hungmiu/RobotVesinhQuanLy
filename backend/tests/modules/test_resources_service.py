@@ -349,9 +349,9 @@ def test_position_is_coarse_expires_and_is_removed_on_device_return(resources):
         start_at=NOW, end_at=shift.end_at, issued_by=uuid4(),
     )
     position = service.ingest_position(
-        site_id=site, binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(),
+        site_id=site, binding_id=binding.id, source_id=device.id, floor_id=uuid4(),
         zone_id=uuid4(), map_id=uuid4(), calibrated=False, precision="room",
-        measured_at=NOW, received_at=NOW, expires_at=NOW + timedelta(minutes=1),
+        measured_at=NOW, received_at=NOW, expires_at=NOW + timedelta(minutes=1), actor_id=employee.user_id,
     )
     assert position.zone_id is None
     assert position.map_id is None
@@ -363,10 +363,10 @@ def test_position_is_coarse_expires_and_is_removed_on_device_return(resources):
     assert repo.get_position(employee.id) is None
 
     service.ingest_position(
-        site_id=site, binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(),
+        site_id=site, binding_id=binding.id, source_id=device.id, floor_id=uuid4(),
         zone_id=None, map_id=None, calibrated=True, precision="floor",
         measured_at=NOW + timedelta(minutes=2), received_at=NOW + timedelta(minutes=2),
-        expires_at=NOW + timedelta(minutes=10),
+        expires_at=NOW + timedelta(minutes=10), actor_id=employee.user_id,
     )
     service.return_device(site, binding.id, returned_at=NOW + timedelta(minutes=3))
     assert service.get_position(site, employee.id, now=NOW + timedelta(minutes=3)) is None
@@ -381,9 +381,9 @@ def test_position_expiration_is_capped_to_five_minutes_from_receipt(resources):
     )
 
     position = service.ingest_position(
-        site_id=site, binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(),
+        site_id=site, binding_id=binding.id, source_id=device.id, floor_id=uuid4(),
         zone_id=None, map_id=None, calibrated=True, precision="floor", measured_at=NOW,
-        received_at=NOW, expires_at=NOW + timedelta(hours=1),
+        received_at=NOW, expires_at=NOW + timedelta(hours=1), actor_id=employee.user_id,
     )
 
     assert position.expires_at == NOW + timedelta(minutes=5)
@@ -462,8 +462,8 @@ def test_late_position_from_returned_binding_is_rejected(resources):
     service.return_device(site, binding.id, returned_at=NOW + timedelta(minutes=5))
     with pytest.raises(ResourcesConflictError, match="phiên gán đang hoạt động"):
         service.ingest_position(
-            site_id=site, binding_id=binding.id, source_id=uuid4(), floor_id=uuid4(),
+            site_id=site, binding_id=binding.id, source_id=device.id, floor_id=uuid4(),
             zone_id=uuid4(), map_id=uuid4(), calibrated=True, precision="zone",
             measured_at=NOW + timedelta(minutes=4), received_at=NOW + timedelta(minutes=6),
-            expires_at=NOW + timedelta(minutes=10),
+            expires_at=NOW + timedelta(minutes=10), actor_id=employee.user_id,
         )

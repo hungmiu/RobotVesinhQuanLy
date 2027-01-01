@@ -508,13 +508,12 @@ def ingest_position(
     context: ResourcesAccessContext = Depends(get_access_context),
     service: ResourcesService = Depends(get_resources_service),
 ):
-    # Position senders use the configured integration permission available to QT.
-    _require(context, "03.configure")
+    _require_any(context, ("02.record_run", "02.accept_part"))
     return _call(lambda: service.ingest_position(
         site_id=context.site_id, binding_id=body.binding_id, source_id=body.source_id,
         floor_id=body.floor_id, zone_id=body.zone_id, map_id=body.map_id,
         calibrated=body.calibrated, precision=body.precision, measured_at=body.measured_at,
-        received_at=context.now, expires_at=body.expires_at,
+        received_at=context.now, expires_at=body.expires_at, actor_id=context.user_id,
     ))
 
 
@@ -524,5 +523,5 @@ def get_position(
     context: ResourcesAccessContext = Depends(get_access_context),
     service: ResourcesService = Depends(get_resources_service),
 ):
-    _require_any(context, ("02.assign", "02.view_runs", "02.configure"))
+    _require_any(context, ("02.assign", "02.view_runs"))
     return service.get_position(context.site_id, employee_id, now=context.now)

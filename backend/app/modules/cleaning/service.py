@@ -152,6 +152,41 @@ class CleaningService:
         self.repo.put_order(order)
         return order
 
+    def ensure_order_for_occurrence(self, site_id: UUID, zone_version_id: UUID, occurrence_id: UUID, slot: SlotSpec,
+                                    created_by: UUID) -> tuple[Order, bool]:
+        """Phiếu sinh từ lịch hợp đồng (UC 05.03 -> 01.02). Idempotent theo occurrence; trả (phiếu, vừa tạo mới)."""
+        if slot.due_at <= slot.start_at:
+            raise CleaningRuleError("thời gian phiếu không hợp lệ")
+        version = self.repo.find_zone_version(site_id, zone_version_id)
+        if version is None:
+            raise CleaningNotFoundError("không tìm thấy phiên bản vùng")
+        order = Order(uuid4(), site_id, version.zone_id, "scheduled", OrderState.NEW, slot.start_at, slot.due_at,
+                      created_by, occurrence_id=occurrence_id)
+        if self.repo.insert_order_for_occurrence(order):
+            return order, True
+        existing = self.repo.list_orders_for_occurrences(site_id, [occurrence_id])
+        if not existing:  # occurrence đã gắn với cơ sở khác: không lộ, không gộp
+            raise CleaningRuleError("lần đến hạn này đã được gắn với phiếu ở cơ sở khác")
+        return existing[0], False
+
+    def create_order_for_occurrence(self, site_id: UUID, zone_version_id: UUID, occurrence_id: UUID, slot: SlotSpec,
+                                    created_by: UUID) -> Order:
+        return self.ensure_order_for_occurrence(site_id, zone_version_id, occurrence_id, slot, created_by)[0]
+
+    def discard_unstarted_occurrence_order(self, site_id: UUID, order_id: UUID) -> bool:
+        """Bù trừ khi công bố lịch hợp đồng lỗi giữa chừng: chỉ xóa phiếu định kỳ còn NEW, chưa giao, chưa có phần việc."""
+        order = self.repo.get_order(site_id, order_id)
+        if (order is None or order.occurrence_id is None or order.state != OrderState.NEW or order.assignees
+                or self.repo.list_items(order_id)):
+            return False
+        return self.repo.delete_order(site_id, order_id)
+
+    def zone_version_by_id(self, version_id: UUID) -> ZoneVersion | None:
+        return self.repo.find_zone_version_any_site(version_id)
+
+    def orders_for_occurrences(self, site_id: UUID, occurrence_ids: list[UUID]) -> list[Order]:
+        return self.repo.list_orders_for_occurrences(site_id, occurrence_ids)
+
     # ----- 01.04 -----
     def _item(self, order_id: UUID, item_id: UUID) -> Item:
         item = next((i for i in self.repo.list_items(order_id) if i.id == item_id), None)
@@ -214,7 +249,7 @@ class CleaningService:
         new_state = transition(order.state, OrderState.CLOSED if accepted else OrderState.REWORK)
         for iid in rework_item_ids if not accepted else ():
             self.repo.put_item(replace(items[iid], rework_open=True, progress=Decimal(0), ver=items[iid].ver + 1))
-        order = replace(order, state=new_state, ver=order.ver + 1)
+        order = replace(order, state=new_state, inspection_id=uuid4(), inspected_by=inspector_id, ver=order.ver + 1)
         self.repo.put_order(order)
         return order
 

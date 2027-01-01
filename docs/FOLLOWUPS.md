@@ -108,3 +108,9 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 
 ## Migration downgrade round-trip review
 - PostgreSQL sạch: `alembic downgrade 0005` từ head chạy xong, nhưng `alembic upgrade head` sau đó dừng ở 0007 vì index `fleet.uq_resources_one_open_placement_per_robot` vẫn còn (`DuplicateTable`). Downgrade 0007 dùng `DROP INDEX` không schema-qualified nên không xóa index trong schema `fleet`. Migration 0007 đã merge; chỉ sửa trong task resources sở hữu migration.
+
+## T3 contracts PG — advisories còn lại từ review
+- Marker xác nhận nay là `contract_confirmation_self_asserted`/`self_asserted` (không phải mandate đã duyệt); thay bằng mandate thật khi P07 cấp mandate ID.
+- 0010: toàn bộ upgrade dừng nếu đã có hàng `contract.settlements` (cần đối soát thủ công); `term_sites` chỉ được điền lúc put_term, thêm site vào hợp đồng sau này sẽ không có term_sites cho term cũ.
+- InMemory `put_contract`/`put_obligation` im lặng trả về khi sai scope còn Pg raise ContractsRuleError — chưa có test ghim hành vi in-memory.
+- Downgrade 0005 chạy được nhưng nâng lại lên head dừng ở 0007: index `fleet.uq_resources_one_open_placement_per_robot` còn sót (migration đã merge, cần sửa bằng migration mới hoặc DROP INDEX IF EXISTS trong downgrade 0007).

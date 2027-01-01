@@ -29,6 +29,7 @@ from app.modules.operations.schemas import ReportCreate
 
 
 NOW = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
+pytestmark = pytest.mark.usefixtures("operations_repository_contract")
 
 
 def make_context(role: Role, permission: str | None = None) -> OperationsAccessContext:

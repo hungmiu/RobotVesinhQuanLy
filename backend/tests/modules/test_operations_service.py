@@ -10,6 +10,7 @@ from app.modules.operations.service import OperationsService
 
 
 NOW = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
+pytestmark = pytest.mark.usefixtures("operations_repository_contract")
 
 
 def make_service():
@@ -78,7 +79,7 @@ def test_freshness_remains_readable_when_its_alert_rule_is_disabled_or_deleted(r
     if rule_state == "disabled":
         repo.put_rule(replace(rule, enabled=False))
     else:
-        del repo.rules[(site_id, rule.id)]
+        repo.remove_rule_for_test(site_id, rule.id)
 
     rows = service.check_freshness(site_id, now=NOW)
 
@@ -555,7 +556,7 @@ def test_report_csv_export_neutralizes_formula_cells_and_records_export():
     assert "'=HYPERLINK" in export.content
     assert "—" in export.content
     assert "tickets" in export.content
-    assert len(repo.list_report_exports(job.id)) == 1
+    assert len(repo.list_report_exports(site_id, job.id)) == 1
 
 
 @pytest.mark.parametrize(

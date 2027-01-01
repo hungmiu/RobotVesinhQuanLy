@@ -435,6 +435,56 @@ def test_create_settlement_locks_contract_before_snapshot_reads(contracts_reposi
     assert events == ["lock", "settlements", "occurrences", "order_results", "obligations", "lines"]
 
 
+def test_pg_concurrent_customer_and_provider_confirmations_finalize_with_two_rows(contracts_repository_backend):
+    backend, repo = contracts_repository_backend
+    if not backend.is_postgres:
+        pytest.skip("this race test requires PostgreSQL row locks")
+    service, repo, _, site_id, maker_id, _, contract, _, _, obligation = build_contracts(
+        contracts_repository_backend,
+    )
+    slot = datetime(2026, 7, 1, 8, tzinfo=UTC)
+    assert repo.put_occurrence(
+        site_id,
+        Occurrence(uuid4(), site_id, obligation.id, slot, slot + timedelta(minutes=30), Decimal("3.0000"),
+                   OccurrenceState.PLANNED),
+    )
+    draft = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=slot.date(), period_end=slot.date(), maker_id=maker_id,
+    )
+    service.submit_settlement(site_id=site_id, settlement_id=draft.settlement.id, submitted_by_id=uuid4())
+    now = datetime(2026, 7, 2, tzinfo=UTC)
+    outcomes = threaded(
+        lambda: service.confirm_settlement(
+            site_id=site_id, settlement_id=draft.settlement.id, side="customer", actor_id=uuid4(),
+            decision="confirm", now=now,
+        ),
+        lambda: service.confirm_settlement(
+            site_id=site_id, settlement_id=draft.settlement.id, side="provider", actor_id=uuid4(),
+            decision="confirm", now=now,
+        ),
+    )
+    assert len(outcomes) == 2 and all(not isinstance(row, ContractsRuleError) for row in outcomes)
+    final = service.get_settlement_view(site_id=site_id, settlement_id=draft.settlement.id)
+    assert final.settlement.state is SettlementState.CONFIRMED
+    assert len(final.confirmations) == 2
+    assert {row.side for row in final.confirmations} == {"customer", "provider"}
+
+
+def test_pg_concurrent_settlement_creation_has_one_winner(contracts_repository_backend):
+    backend, repo = contracts_repository_backend
+    if not backend.is_postgres:
+        pytest.skip("this race test requires PostgreSQL advisory locks")
+    service, repo, _, site_id, maker_id, _, contract, _, _, _ = build_contracts(contracts_repository_backend)
+    create = lambda: service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 8, 1),
+        period_end=date(2026, 8, 1), maker_id=maker_id,
+    )
+    outcomes = threaded(create, create)
+    assert sum(not isinstance(row, ContractsRuleError) for row in outcomes) == 1
+    assert sum(isinstance(row, ContractsRuleError) for row in outcomes) == 1
+    assert len(repo.list_settlements(site_id, contract.id)) == 1
+
+
 def test_failed_second_settlement_line_insert_rolls_back_the_whole_replacement(contracts_repository_backend):
     service, repo, _, site_id, maker_id, _, contract, _, _, obligation = build_contracts(contracts_repository_backend)
     slot = datetime(2026, 4, 1, 8, tzinfo=UTC)

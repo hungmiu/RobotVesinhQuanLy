@@ -15,6 +15,7 @@ from app.modules.inventory.router import (
     create_count,
     create_consumption,
     create_return,
+    create_transfer,
     decide_count,
     get_access_context,
     list_balances,
@@ -29,6 +30,7 @@ from app.modules.inventory.schemas import (
     DocumentCreate,
     MinimumStockUpdate,
     ReturnCreate,
+    TransferCreate,
     TransferReceiptCreate,
 )
 from app.modules.inventory.service import InventoryService
@@ -195,22 +197,45 @@ def test_site_a_cannot_read_or_write_site_b_inventory():
 def test_partial_transfer_receipt_and_return_and_consumption_routes():
     context, service, source, destination = configured_access(Role.TK, frozenset({"06.post_ledger"}))
     repo = service.repository
-    grant = context.grants[0]
-    context = InventoryAccessContext(context.user_id, context.site_id, [Grant(
-        grant.user_id, grant.site_id, grant.role, grant.valid_from, grant.valid_to, grant.state,
-        grant.policy_ver, frozenset({("warehouse", source.id), ("warehouse", destination.id)}),
-        grant.explicit, grant.denied,
-    )], context.now, context.org_id)
     lot_id = repo.list_balances(context.site_id)[0].lot_id
     repo.put_balance(Balance(context.site_id, source.id, lot_id, Decimal("10")))
-    transfer = service.create_transfer(context.site_id, source.id, destination.id, lot_id, Decimal("4"))
+    transfer = create_transfer(
+        TransferCreate(
+            id=uuid4(), from_warehouse_id=source.id, to_warehouse_id=destination.id,
+            lot_id=lot_id, quantity=Decimal("4"),
+        ),
+        context=context,
+        service=service,
+    )
+    assert transfer.sender_id == context.user_id
+    assert transfer.sender_confirmed_by_id == context.user_id
+
+    sender_has_both = InventoryAccessContext(context.user_id, context.site_id, [Grant(
+        context.user_id, context.site_id, Role.TK, context.now - timedelta(days=1), None, "active", 1,
+        frozenset({("warehouse", source.id), ("warehouse", destination.id)}),
+    )], context.now, context.org_id)
+    with pytest.raises(HTTPException) as same_user_error:
+        receive_transfer(
+            transfer.id, TransferReceiptCreate(code="RCV-SAME", quantity=Decimal("2")),
+            context=sender_has_both, service=service,
+        )
+    assert same_user_error.value.status_code == 409
+
+    receiver_id = uuid4()
+    receiver_context = InventoryAccessContext(receiver_id, context.site_id, [Grant(
+        receiver_id, context.site_id, Role.TK, context.now - timedelta(days=1), None, "active", 1,
+        frozenset({("warehouse", destination.id)}),
+    )], context.now, context.org_id)
 
     partial = receive_transfer(
         transfer.id, TransferReceiptCreate(code="RCV-PART", quantity=Decimal("2")),
-        context=context, service=service,
+        context=receiver_context, service=service,
     )
     assert partial.received == Decimal("2")
     assert partial.in_transit == Decimal("2")
+    assert partial.receiver_confirmed_by_id == receiver_id
+    assert repo.get_balance(context.site_id, source.id, lot_id).on_hand == Decimal("6")
+    assert repo.get_balance(context.site_id, destination.id, lot_id).on_hand == Decimal("2")
 
     material = repo.get_material(repo.get_lot(lot_id).material_id)
     recipient_id = uuid4()

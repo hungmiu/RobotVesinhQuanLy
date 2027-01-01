@@ -28,22 +28,27 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.VS: frozenset({"01.update_task", "02.accept_part", "03.report_blocker",
                         "04.upload_photo", "06.report_usage"}),
     Role.QL: frozenset({"01.approve_schedule", "02.assign", "03.dispatch", "03.view_progress", "03.export_report",
-                        "05.view_targets", "06.approve_diff"}),
+                        "05.view_targets", "05.confirm_provider", "06.approve_diff"}),
     Role.GS: frozenset({"01.confirm_task", "02.view_runs", "03.inspect", "04.return_or_approve",
                         "05.reconcile"}),
     Role.KH: frozenset({"01.view_result", "01.submit_complaint", "03.view_report", "03.export_report", "05.respond_sign"}),
-    Role.HD: frozenset({"01.view_schedule", "03.view_summary", "03.export_report", "05.make_settlement"}),
+    Role.HD: frozenset({"01.view_schedule", "03.view_summary", "03.export_report", "05.make_settlement",
+                        "05.manage_contract"}),
     Role.KT: frozenset({"02.maintain_robot", "03.handle_fault", "06.record_replacement"}),
     Role.TK: frozenset({"06.post_ledger"}),
     Role.QT: frozenset({"01.configure_zone", "02.catalog", "03.configure", "06.catalog",
-                        "07.manage_grants", "07.approve_grant"}),
+                        "05.approve_obligation", "07.manage_grants", "07.approve_grant"}),
     Role.HT: frozenset({"03.monitor_connection", "07.operate_server"}),
 }
 
 # Quyền có dấu * trong ma trận: chỉ hiệu lực khi Grant.explicit chứa mã quyền.
 # 07.approve_grant: tư cách PD (phê duyệt theo thẩm quyền) phải được cấp rõ, không mặc nhiên của QT.
 # 03.export_report: spec 03.09 "người xem có quyền xuất riêng" => chỉ hiệu lực khi grant ghi rõ.
-CONDITIONAL = frozenset({"02.run_robot", "03.view_report", "03.export_report", "06.approve_diff", "07.approve_grant"})
+# 05.approve_obligation: PD (phê duyệt theo thẩm quyền) duyệt nghĩa vụ/mở lại kỳ; 05.confirm_provider: người đại diện
+# bên cung cấp (CC) có ủy quyền xác nhận chốt kỳ; 05.respond_sign: KH ký khi được ủy quyền (spec đánh dấu *).
+# Phải nằm trong tập quyền của một vai trò (điều kiện cần) VÀ được cấp rõ trong grant (điều kiện đủ).
+CONDITIONAL = frozenset({"02.run_robot", "03.view_report", "03.export_report", "06.approve_diff", "07.approve_grant",
+                         "05.approve_obligation", "05.confirm_provider", "05.respond_sign"})
 
 SITE_WIDE: tuple[str, UUID | None] = ("site", None)  # phạm vi toàn cơ sở phải ghi rõ (grant_scopes)
 

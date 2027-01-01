@@ -8,6 +8,9 @@ from app.core.auth import AuthError, AuthRepository, resolve_access
 from app.core.auth_router import router as auth_router
 from app.core.sessions import IdentityVerifier, SessionStore
 from app.modules.cleaning.router import CleaningAccessContext
+from app.modules.contracts.router import ContractsAccessContext
+from app.modules.contracts.router import router as contracts_router
+from app.modules.contracts.service import ContractsService
 from app.modules.field.domain import FieldAccessContext
 from app.modules.field.router import router as field_router
 from app.modules.field.service import FieldService
@@ -69,6 +72,11 @@ def _operations_context(request: Request) -> OperationsAccessContext:
     return OperationsAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.org_id, ctx.session_site_ids)
 
 
+def _contracts_context(request: Request) -> ContractsAccessContext:
+    ctx = _access(request)
+    return ContractsAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.org_id)
+
+
 def _device_id(request: Request) -> UUID | None:
     """Mã bản cài đặt ngoại tuyến do client khai (UUID). KHÔNG dùng để cấp quyền: định danh và quyền luôn lấy từ
     phiên máy chủ; mã này chỉ tách hàng đợi/idempotency theo (cơ sở, người dùng, thiết bị)."""
@@ -90,7 +98,8 @@ def _field_context(request: Request) -> FieldAccessContext:
 def create_app(auth_repo: AuthRepository | None = None, inventory_service: InventoryService | None = None,
                cleaning_service: CleaningService | None = None, resources_service: ResourcesService | None = None,
                operations_service: OperationsService | None = None,
-               field_service: FieldService | None = None, session_store: SessionStore | None = None,
+               field_service: FieldService | None = None, contracts_service: ContractsService | None = None,
+               session_store: SessionStore | None = None,
                identity_verifier: IdentityVerifier | None = None) -> FastAPI:
     app = FastAPI(title="T10 V-CLEAN")
     app.state.auth_repo = auth_repo
@@ -113,6 +122,9 @@ def create_app(auth_repo: AuthRepository | None = None, inventory_service: Inven
     app.state.field_service = field_service
     app.state.field_access_context_provider = _field_context
     app.include_router(field_router)
+    app.state.contracts_service = contracts_service
+    app.state.contracts_access_context_provider = _contracts_context
+    app.include_router(contracts_router)
     return app
 
 

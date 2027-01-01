@@ -26,6 +26,7 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - Quyền mới tự thêm vào ma trận (`admin/domain.py`): `03.export_report` (có điều kiện), `01.submit_complaint` (KH). Cần người dùng xác nhận.
 - `develop` từng bị đẩy lên khi test đỏ một lần (đã sửa ở 9402e7b); luôn nối lệnh bằng `&&`.
 - Merge `develop` vào `main` là quyết định của người dùng; chưa ai merge.
+- [ ] P05: nối router qua P07 sau khi cung cấp context IAM và repository PostgreSQL; nối timezone cơ sở, phiên bản vùng qua `CleaningService`, phát occurrence hợp lệ sang UC 01.02, và kết quả order/inspection theo occurrence qua service chủ sở hữu. Hiện P05 chỉ có repository in-memory để test; tích hợp provider thiếu phải trả 503.
 
 ## Đăng nhập (review T2-login)
 - [ ] Không có rate-limit/chống brute-force trên `/api/auth/login` (cần ở reverse proxy hoặc verifier).

@@ -94,7 +94,8 @@ def _call(operation):
     except FieldConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except FieldDependencyUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        headers = {"Retry-After": "1"} if exc.retryable else None
+        raise HTTPException(status_code=503, detail=str(exc), headers=headers) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

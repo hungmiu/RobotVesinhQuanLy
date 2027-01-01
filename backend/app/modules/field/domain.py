@@ -9,6 +9,14 @@ from uuid import UUID
 from app.modules.admin.domain import Grant
 
 
+class FieldConflictError(ValueError):
+    """A field-work idempotency key or immutable row identity conflicts."""
+
+
+class FieldRuleError(ValueError):
+    """A stored value or reference violates a field-work rule."""
+
+
 @dataclass(frozen=True)
 class FieldAccessContext:
     """Identity and authorization data loaded from the authenticated server session."""

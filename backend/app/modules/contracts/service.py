@@ -196,6 +196,8 @@ class ContractsService:
     ) -> SchedulePreview:
         if last_day < first_day:
             raise ContractsRuleError("kỳ sinh lịch: ngày kết thúc trước ngày bắt đầu")
+        if (last_day - first_day).days + 1 > 366:
+            raise ContractsRuleError("kỳ sinh lịch không được vượt quá 366 ngày")
         if now.tzinfo is None or now.utcoffset() is None:
             raise ContractsDependencyUnavailable("server time must include timezone information")
         if self.site_timezone is None:
@@ -297,20 +299,38 @@ class ContractsService:
     ) -> SchedulePreview:
         if self.slot_publisher is None:
             raise ContractsDependencyUnavailable("slot publisher is not configured")
-        preview = self.preview_occurrences(
-            site_id=site_id, contract_id=contract_id, first_day=first_day, last_day=last_day, now=now,
-        )
-        if preview.conflicts:
-            raise ContractsRuleError("lịch có xung đột; cần xử lý trước khi xác nhận")
-        if preview.occurrences:
-            self.slot_publisher.publish(site_id=site_id, occurrences=preview.occurrences)
+        with self.repository.atomic():
+            preview = self.preview_occurrences(
+                site_id=site_id, contract_id=contract_id, first_day=first_day, last_day=last_day, now=now,
+            )
+            if preview.conflicts:
+                raise ContractsRuleError("lịch có xung đột; cần xử lý trước khi xác nhận")
+            if any(
+                row.state is SettlementState.CONFIRMED
+                and row.period_start <= last_day and first_day <= row.period_end
+                for row in self.repository.list_settlements(site_id, contract_id)
+            ):
+                raise ContractsRuleError("không thể sinh thêm occurrence cho kỳ đối soát đã chốt")
+
+            created: list[Occurrence] = []
             for occurrence in preview.occurrences:
-                self.repository.put_occurrence(occurrence)
-        for occurrence_id in preview.obsolete_occurrence_ids:
-            current = self.repository.get_occurrence(site_id, occurrence_id)
-            if current is not None and current.state is OccurrenceState.PLANNED:
-                self.repository.replace_occurrence(replace(current, state=OccurrenceState.ADJUSTMENT_REQUIRED))
-        return preview
+                if self.repository.put_occurrence(occurrence):
+                    created.append(occurrence)
+            if created:
+                try:
+                    self.slot_publisher.publish(site_id=site_id, occurrences=created)
+                except Exception as exc:
+                    for occurrence in created:
+                        self.repository.delete_occurrence(site_id, occurrence.id)
+                    raise ContractsDependencyUnavailable("slot publisher failed") from exc
+            for occurrence_id in preview.obsolete_occurrence_ids:
+                current = self.repository.get_occurrence(site_id, occurrence_id)
+                if current is not None and current.state is OccurrenceState.PLANNED:
+                    self.repository.replace_occurrence(replace(current, state=OccurrenceState.ADJUSTMENT_REQUIRED))
+            return replace(
+                preview, created=len(created), existing=preview.existing + len(preview.occurrences) - len(created),
+                occurrences=tuple(created),
+            )
 
     def _contract_at_site(self, contract_id: UUID, site_id: UUID) -> Contract:
         contract = self.get_contract(contract_id)

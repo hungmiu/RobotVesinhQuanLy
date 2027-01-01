@@ -1,11 +1,12 @@
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from threading import Barrier, Thread
 from uuid import uuid4
 
 import pytest
 
 from app.modules.cleaning.domain import Cadence
-from app.modules.contracts.domain import ContractsDependencyUnavailable, ContractsRuleError
+from app.modules.contracts.domain import ContractsDependencyUnavailable, ContractsRuleError, Occurrence, OccurrenceState
 from app.modules.contracts.repository import InMemoryContractsRepository
 from app.modules.contracts.service import ContractsService
 from app.modules.contracts.domain import ZoneVersionRef
@@ -39,6 +40,11 @@ class RecordingPublisher:
 
     def publish(self, *, site_id, occurrences):
         self.published.append((site_id, tuple(occurrences)))
+
+
+class BrokenPublisher:
+    def publish(self, *, site_id, occurrences):
+        raise RuntimeError("private provider detail")
 
 
 def approved_obligation(service, repo, site_id, user_id, contract, term, *, code="FLOOR", at=time(8, 0), unit="m2"):
@@ -94,6 +100,54 @@ def test_schedule_creation_fails_closed_without_slot_publisher():
         service.create_occurrences(
             site_id=site_id, contract_id=contract.id, first_day=date(2026, 1, 1),
             last_day=date(2026, 1, 1), now=datetime(2025, 12, 1, tzinfo=UTC),
+        )
+
+
+def test_schedule_publisher_errors_are_dependency_failures_and_roll_back_new_rows():
+    repo, service, _, site_id, user_id, _, contract, term = setup_service()
+    approved_obligation(service, repo, site_id, user_id, contract, term)
+    service.slot_publisher = BrokenPublisher()
+    with pytest.raises(ContractsDependencyUnavailable, match="slot publisher failed"):
+        service.create_occurrences(
+            site_id=site_id, contract_id=contract.id, first_day=date(2026, 1, 1),
+            last_day=date(2026, 1, 2), now=datetime(2025, 12, 1, tzinfo=UTC),
+        )
+    assert repo.list_occurrences(site_id, contract.id) == []
+
+
+def test_occurrence_repository_enforces_unique_obligation_slot_under_concurrency():
+    repo, service, _, site_id, user_id, _, contract, term = setup_service()
+    obligation = approved_obligation(service, repo, site_id, user_id, contract, term)
+    slot_at = datetime(2026, 1, 1, 8, tzinfo=UTC)
+    candidates = [
+        Occurrence(uuid4(), site_id, obligation.id, slot_at, slot_at + timedelta(minutes=30), Decimal("20"),
+                   OccurrenceState.PLANNED)
+        for _ in range(2)
+    ]
+    barrier = Barrier(3)
+    results = []
+
+    def insert(row):
+        barrier.wait()
+        results.append(repo.put_occurrence(row))
+
+    threads = [Thread(target=insert, args=(row,)) for row in candidates]
+    for thread in threads:
+        thread.start()
+    barrier.wait()
+    for thread in threads:
+        thread.join(timeout=3)
+        assert not thread.is_alive()
+    assert results.count(True) == 1 and results.count(False) == 1
+    assert len(repo.list_occurrences(site_id, contract.id)) == 1
+
+
+def test_schedule_preview_rejects_more_than_366_days():
+    _, service, _, site_id, _, _, contract, _ = setup_service()
+    with pytest.raises(ContractsRuleError, match="366 ngày"):
+        service.preview_occurrences(
+            site_id=site_id, contract_id=contract.id, first_day=date(2026, 1, 1),
+            last_day=date(2027, 1, 2), now=datetime(2025, 12, 1, tzinfo=UTC),
         )
 
 

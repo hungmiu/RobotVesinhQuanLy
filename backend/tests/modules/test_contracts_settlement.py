@@ -365,6 +365,30 @@ def test_multiple_results_for_one_occurrence_use_maximum_not_sum():
     assert view.lines[0].accepted_qty == Decimal("6")
 
 
+def test_confirmed_settlement_blocks_new_occurrence_creation_for_its_period():
+    _, service, site_id, maker_id, _, contract, _, _ = populated()
+    settlement = service.create_settlement(
+        site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
+        period_end=date(2026, 1, 1), maker_id=maker_id,
+    )
+    service.submit_settlement(
+        site_id=site_id, settlement_id=settlement.settlement.id, submitted_by_id=uuid4(),
+    )
+    service.confirm_settlement(
+        site_id=site_id, settlement_id=settlement.settlement.id, side="customer", actor_id=uuid4(),
+        decision="confirm", now=datetime(2026, 1, 2, tzinfo=UTC),
+    )
+    service.confirm_settlement(
+        site_id=site_id, settlement_id=settlement.settlement.id, side="provider", actor_id=uuid4(),
+        decision="confirm", now=datetime(2026, 1, 2, tzinfo=UTC),
+    )
+    with pytest.raises(ContractsRuleError, match="đã chốt"):
+        service.create_occurrences(
+            site_id=site_id, contract_id=contract.id, first_day=date(2026, 1, 1),
+            last_day=date(2026, 1, 2), now=datetime(2025, 12, 1, tzinfo=UTC),
+        )
+
+
 def test_concurrent_party_confirmations_commit_both_sides_and_finalize_revision():
     repo, service, site_id, maker_id, _, contract, _, _ = populated()
     draft = service.create_settlement(

@@ -41,6 +41,11 @@ class Publisher:
         return None
 
 
+class BrokenPublisher:
+    def publish(self, *, site_id, occurrences):
+        raise RuntimeError("private provider detail")
+
+
 class Results:
     def __init__(self, rows=()):
         self.rows = tuple(rows)
@@ -207,9 +212,18 @@ def test_schedule_preview_permissions_and_fail_closed_publish_dependency():
     assert bearer(client, "ql", "POST", path, json=body).status_code == 403
     missing_provider = bearer(client, "hd", "POST", path, json=body)
     assert missing_provider.status_code == 503
+    service.slot_publisher = BrokenPublisher()
+    publisher_error = bearer(client, "hd", "POST", path, json=body)
+    assert publisher_error.status_code == 503
+    assert "private provider detail" not in publisher_error.text
+    assert repo.list_occurrences(site_id, contract.id) == []
     service.slot_publisher = Publisher()
     published = bearer(client, "hd", "POST", path, json=body)
     assert published.status_code == 200 and published.json()["created"] == 2
+    oversized = bearer(client, "hd", "POST", f"{path}/preview", json={
+        "first_day": "2026-01-01", "last_day": "2027-01-02",
+    })
+    assert oversized.status_code == 422
 
 
 def test_settlement_router_checks_conditional_party_authority_and_masks_customer_basis():

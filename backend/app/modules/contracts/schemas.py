@@ -116,6 +116,14 @@ class SchedulePreviewRequest(ApiModel):
     first_day: date
     last_day: date
 
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.last_day < self.first_day:
+            raise ValueError("last_day phải bằng hoặc sau first_day")
+        if (self.last_day - self.first_day).days + 1 > 366:
+            raise ValueError("khoảng lịch không được vượt quá 366 ngày")
+        return self
+
 
 class OccurrenceRead(ApiModel):
     id: UUID

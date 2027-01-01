@@ -31,7 +31,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
                         "05.view_targets", "06.approve_diff"}),
     Role.GS: frozenset({"01.confirm_task", "02.view_runs", "03.inspect", "04.return_or_approve",
                         "05.reconcile"}),
-    Role.KH: frozenset({"01.view_result", "03.view_report", "03.export_report", "05.respond_sign"}),
+    Role.KH: frozenset({"01.view_result", "01.submit_complaint", "03.view_report", "03.export_report", "05.respond_sign"}),
     Role.HD: frozenset({"01.view_schedule", "03.view_summary", "03.export_report", "05.make_settlement"}),
     Role.KT: frozenset({"02.maintain_robot", "03.handle_fault", "06.record_replacement"}),
     Role.TK: frozenset({"06.post_ledger"}),

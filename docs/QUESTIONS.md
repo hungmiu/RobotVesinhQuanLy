@@ -20,3 +20,12 @@
 - [P03/03.10] Ma trận quyền hiện không mô tả quyền tổng hợp liên cơ sở cho VH chỉ xem các robot được giao. P03 tạm chỉ tổng hợp cơ sở có quyền site-wide trong grant và phiên; cần quyền/resource contract để tổng hợp chính xác một tập robot qua nhiều cơ sở.
 
 - [P03] Quyền xuất báo cáo `03.export_report` do Claude thêm: spec 03.09 chỉ nói "người xem có quyền xuất riêng" nên là quyền CÓ ĐIỀU KIỆN (cần dòng allow trong grant) cho KH, HD, QL; cần xác nhận vai trò nào được cấp. Ngưỡng độ mới của P03 chuyển sang `period_s + grace_s` (khớp iot.sources): cần xác nhận hạn = last_received + period + grace.
+
+## P01 (cleaning) — câu hỏi mở
+- 01.02: spec giao QL lập và phát hành; quy tắc người lập != người duyệt buộc phải có HAI tài khoản QL (lập và duyệt). Xác nhận đây là ý định, hay HĐ/QT mới là người duyệt.
+- 01.03: KH "chỉ gửi phản hồi": hiện chưa có cổng KH gửi phản ánh; QL nhập thay. VH/VS/GS "gửi yêu cầu bổ sung" chưa có endpoint.
+- 01.05: người nhận bàn giao được xác minh bằng grant 01.update_task còn hiệu lực tại vùng (kho xác thực), chưa có bảng ca thật; lý do hủy và lịch sử bàn giao/kiểm tra chưa được lưu (cần bảng lịch sử).
+- KH chỉ thấy phiếu đã đóng (coi là "kết quả đã chia sẻ"); cần xác nhận cơ chế chia sẻ kết quả thực tế.
+- Múi giờ cơ sở và lưu trữ PostgreSQL cho cleaning chưa có; `create_app()` mặc định chưa tạo CleaningService (503 đến khi nối repository thật).
+- P01 vòng 2: thêm quyền `01.submit_complaint` cho KH (gửi phản ánh, 01.03). KH chưa xem được phiếu/kết quả vì Order chưa gắn khách hàng/hợp đồng (chờ P05) — hiện fail closed.
+- P01 vòng 2: bàn giao 2 bước (QL đề xuất, người nhận xác nhận). Vẫn chưa có dữ liệu ca để kiểm tra "thuộc ca mới"; lịch sử làm lại/bàn giao chưa lưu.

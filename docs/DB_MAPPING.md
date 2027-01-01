@@ -87,3 +87,44 @@ Migration 0008 backfill `iot.sources.name` từ `code`, người nhận rule t�
 Các cột `insert_seq` dùng identity cho thứ tự ghi mới; dữ liệu cũ được xếp ổn định theo `(created_at,id)`. Adapter InMemory giữ cùng thứ tự chèn, kể cả khi upsert. `numeric(18,4)` không áp dụng cho domain operations hiện tại; các số liệu báo cáo được provider cấp dưới dạng JSON number.
 
 Mỗi lời gọi ghi của PostgreSQL repository chạy trong SAVEPOINT. Unique/FK/CHECK/NOT NULL/data/integrity lỗi trả `OperationsConflictError` hoặc `OperationsRuleError` để router phản hồi 409; deadlock, serialization, lock timeout, query cancellation và lỗi kết nối trả `OperationsDependencyUnavailable` để router phản hồi 503. Ghi lỗi giữa transaction được rollback; InMemory mô phỏng rollback cho hợp đồng service.
+
+## Contracts (UC 05.01–05.05)
+
+| Domain | PostgreSQL | Ghi chú |
+|---|---|---|
+| `Customer` | `contract.customers` | `org_id + code` là khóa nghiệp vụ. Mọi lần đọc nhận `org_id`; `insert_seq` giữ thứ tự tạo. |
+| `Contract` | `contract.contracts` + `contract.contract_sites` | `contracts.org_id` được backfill từ khách hàng; site liên kết mang `org_id` và chỉ nhận site thuộc cùng tổ chức. Repository chỉ trả hợp đồng/site đã hỏi, không đưa danh sách cơ sở khác vào projection. |
+| `Term` | `contract.terms` + `contract.term_sites` | `valid_from/valid_to → valid` `[)`. `maker_id/approved_by_id` được lưu cùng phụ lục. `term_sites` materialize phạm vi site của hợp đồng để FK `(site_id,term_id)` bảo vệ nghĩa vụ. |
+| `ZoneVersionRef` | `org.zone_versions` | Chỉ đọc theo `(site_id,id)` qua provider; ghi phiên bản vùng thuộc `CleaningService`, không ghi trực tiếp từ contracts. |
+| `Obligation` | `contract.obligations` + `iam.approvals` | `qty → numeric(18,4)`, `cadence/criteria → jsonb`; trạng thái/người lập/người duyệt được lưu tường minh. `state` mặc định `draft`; `maker_id` chỉ NULL cho obligation tương thích được tạo ngoài flow contracts, và service không cho duyệt hàng thiếu người lập. Bản ghi approval hiện tại giữ khóa FK `approval_id`; approval đồng bộ theo trạng thái domain. FK `(site_id,term_id)` tới `term_sites` chặn dùng phụ lục ngoài site. |
+| `Occurrence` | `contract.occurrences` | `due_at/slot_at` và quantity được CHECK; khóa nghiệp vụ `(obligation_id,slot_at)`. Advisory lock theo site/nghĩa vụ/slot làm lần sinh đồng thời trả `False` cho slot đã có. `insert_seq` là thứ tự trả list. |
+| `Settlement` | `contract.settlements` | `period_start/period_end` inclusive ở domain, lưu `daterange [start,end+1)`; tác nhân tạo/trình/mở lại/sửa và lý do mở lại được lưu. FK `(site_id,contract_id)` tới `contract_sites`. Chuyển trạng thái đọc `FOR UPDATE` trong transaction rồi CAS theo state/revision. |
+| `SettlementLine` | `contract.settlement_lines` | `basis → jsonb object`; due/accepted quantity phải vừa `numeric(18,4)` và `accepted_qty <= due_qty`. Thay toàn bộ dòng chạy trong SAVEPOINT, giữ thứ tự `insert_seq`. |
+| `Confirmation` | `contract.confirmations` | Bên, người ký, revision, quyết định, thời điểm và lý do được lưu. Mỗi bên có một xác nhận cho mỗi kỳ. `mandate_id` hiện giữ FK tới marker tổng hợp `iam.approvals(kind='contract_confirmation_self_asserted', decision='self_asserted')`; marker này không chứng minh quyền hoặc mandate đã được duyệt. P07 cần cung cấp mandate đã xác minh qua access context và repository cần lưu ID đó trước khi dùng dữ liệu ký thật. Service không tự suy ra quyền từ marker. |
+| List ordering | `insert_seq` trên các bảng có danh sách | Các adapter InMemory và PostgreSQL trả danh sách theo thứ tự chèn. Backfill dùng `(created_at,id)`; upsert không đổi vị trí cũ. |
+
+Migration 0010 kiểm tra trước state, range, số lượng, approval và liên kết site cũ. Approval nghĩa vụ được backfill từ `iam.approvals`; tác nhân phụ lục legacy để `NULL` khi schema cũ không lưu. Schema cũ không có người lập settlement nên migration dừng có thông báo nếu gặp settlement legacy, tránh tự gán người dùng.
+
+PostgreSQL và InMemory cùng giới hạn Decimal ở `numeric(18,4)` trước khi ghi. Unique/FK/CHECK/NOT NULL/data errors được chuyển thành `ContractsRuleError` (409); deadlock, serialization, timeout, cancellation và lỗi driver/permission được chuyển thành `ContractsDependencyUnavailable` (503). Mỗi ghi dùng SAVEPOINT; service transaction bao trọn thao tác nhiều bước. Đọc thường không khóa; service gọi `get_*_for_update` cho xác nhận, chuyển trạng thái, duyệt nghĩa vụ và phụ lục.
+
+### Cấu hình trong `create_app()`
+
+Claude/P07 có thể nối repository khi khởi tạo app mà không sửa `main.py` trong task này:
+
+```python
+from app.core.pg import connect_from_dsn
+from app.modules.contracts.repository_pg import PgContractsRepository
+from app.modules.contracts.service import ContractsService
+
+contracts_repository = PgContractsRepository(connect_from_dsn(database_url))
+app.state.contracts_service = ContractsService(
+    contracts_repository,
+    site_timezone=site_timezone_provider,
+    zone_version_provider=cleaning_zone_version_provider,
+    slot_publisher=cleaning_slot_publisher,
+    order_result_provider=cleaning_order_result_provider,
+)
+app.state.contracts_access_context_provider = contracts_access_context_provider
+```
+
+Các provider phải lấy site, timezone, quyền và kết quả phiếu từ dịch vụ sở hữu phía máy chủ. Khi thiếu provider, UC tương ứng tiếp tục fail closed bằng 503.

@@ -162,14 +162,14 @@ def _call(operation):
 
 
 def _customer_in_org(customer_id: UUID, context: ContractsAccessContext, service: ContractsService):
-    customer = _call(lambda: service.get_customer(customer_id))
-    if customer.org_id != _require_org(context):
+    customer = _call(lambda: service.get_customer(_require_org(context), customer_id))
+    if customer.org_id != context.org_id:
         raise HTTPException(status_code=404, detail="không tìm thấy khách hàng trong tổ chức hiện tại")
     return customer
 
 
 def _contract_in_context(contract_id: UUID, context: ContractsAccessContext, service: ContractsService):
-    contract = _call(lambda: service.get_contract(contract_id))
+    contract = _call(lambda: service.get_contract(context.site_id, contract_id))
     _customer_in_org(contract.customer_id, context, service)
     if context.site_id not in contract.site_ids:
         raise HTTPException(status_code=404, detail="không tìm thấy hợp đồng tại cơ sở hiện tại")
@@ -289,7 +289,7 @@ def create_contract(
     for site_id in body.site_ids:
         _require(context, "05.manage_contract", site_id)
     return _call(lambda: service.create_contract(
-        customer_id=body.customer_id, code=body.code, start=body.start, end=body.end,
+        org_id=_require_org(context), customer_id=body.customer_id, code=body.code, start=body.start, end=body.end,
         site_ids=body.site_ids,
     ))
 
@@ -308,7 +308,7 @@ def list_contracts(
         if not can_read_internal and not customer_view:
             continue
         if customer_view and (row.state != "active" or not any(
-            term.state.value == "approved" for term in service.list_terms(row.id)
+            term.state.value == "approved" for term in service.list_terms(context.site_id, row.id)
         )):
             continue
         result.append(row)
@@ -328,7 +328,9 @@ def get_contract(
     )
     contract = _contract_in_context(contract_id, context, service)
     if customer_view:
-        if contract.state != "active" or not any(term.state.value == "approved" for term in service.list_terms(contract.id)):
+        if contract.state != "active" or not any(
+            term.state.value == "approved" for term in service.list_terms(context.site_id, contract.id)
+        ):
             raise HTTPException(status_code=404, detail="không tìm thấy hồ sơ đã công bố")
     else:
         _require_any(context, READ_PERMISSIONS)
@@ -346,7 +348,7 @@ def list_terms(
         internal_permissions=("05.manage_contract", "05.view_targets", "05.reconcile"),
     )
     contract = _contract_in_context(contract_id, context, service)
-    rows = _call(lambda: service.list_terms(contract.id))
+    rows = _call(lambda: service.list_terms(context.site_id, contract.id))
     if customer_view:
         rows = [row for row in rows if row.state.value == "approved"]
     return rows
@@ -362,7 +364,7 @@ def create_term(
     _require_contract_permission(context, contract_id, ("05.manage_contract",))
     _contract_in_context(contract_id, context, service)
     return _call(lambda: service.add_term(
-        contract_id=contract_id, file_id=body.file_id, valid_from=body.valid_from,
+        site_id=context.site_id, contract_id=contract_id, file_id=body.file_id, valid_from=body.valid_from,
         valid_to=body.valid_to, maker_id=context.user_id,
     ))
 
@@ -377,7 +379,7 @@ def approve_term(
     _require_contract_permission(context, contract_id, ("05.manage_contract",))
     _contract_in_context(contract_id, context, service)
     return _call(lambda: service.approve_term(
-        contract_id=contract_id, term_id=term_id, approver_id=context.user_id,
+        site_id=context.site_id, contract_id=contract_id, term_id=term_id, approver_id=context.user_id,
     ))
 
 
@@ -388,7 +390,7 @@ def create_obligation(
     service: ContractsService = Depends(get_contracts_service),
 ):
     _require_permission_in_any_scope(context, ("05.manage_contract",))
-    term = _call(lambda: service.get_term(body.term_id))
+    term = _call(lambda: service.get_term(context.site_id, body.term_id))
     _require_contract_permission(context, term.contract_id, ("05.manage_contract",))
     _contract_in_context(term.contract_id, context, service)
     from datetime import timedelta
@@ -425,7 +427,7 @@ def list_obligations(
     }
     terms_by_id = {
         term.id: contract.id for contract in contracts if contract.id in contract_ids
-        for term in service.list_terms(contract.id)
+        for term in service.list_terms(context.site_id, contract.id)
     }
     rows = _call(lambda: service.list_obligations(context.site_id))
     return [_obligation_read(row) for row in rows if row.term_id in terms_by_id
@@ -440,7 +442,7 @@ def approve_obligation(
 ):
     _require_permission_in_any_scope(context, ("05.approve_obligation",))
     row = _call(lambda: service.get_obligation(context.site_id, obligation_id))
-    term = _call(lambda: service.get_term(row.term_id))
+    term = _call(lambda: service.get_term(context.site_id, row.term_id))
     _require_contract_permission(context, term.contract_id, ("05.approve_obligation",))
     _contract_in_context(term.contract_id, context, service)
     row = _call(lambda: service.approve_obligation(
@@ -516,8 +518,8 @@ def list_settlements(
     rows = _call(lambda: service.list_settlement_views(site_id=context.site_id, contract_id=contract_id))
     result = []
     for view in rows:
-        contract = _call(lambda: service.get_contract(view.settlement.contract_id))
-        customer = _call(lambda: service.get_customer(contract.customer_id))
+        contract = _call(lambda: service.get_contract(context.site_id, view.settlement.contract_id))
+        customer = _call(lambda: service.get_customer(_require_org(context), contract.customer_id))
         if customer.org_id != _require_org(context):
             continue
         row_customer_view = not _internal_read_allowed(context, INTERNAL_SETTLEMENT_READ_PERMISSIONS)
@@ -526,7 +528,7 @@ def list_settlements(
         if row_customer_view and view.settlement.state.value == "draft":
             continue
         if row_customer_view and (contract.state != "active" or not any(
-            term.state.value == "approved" for term in service.list_terms(contract.id)
+            term.state.value == "approved" for term in service.list_terms(context.site_id, contract.id)
         )):
             continue
         result.append(_settlement_read(view, customer_view=row_customer_view))
@@ -547,7 +549,8 @@ def get_settlement(
         contract.id, context, internal_permissions=INTERNAL_SETTLEMENT_READ_PERMISSIONS,
     )
     if customer_view and (view.settlement.state.value == "draft" or contract.state != "active"
-                          or not any(term.state.value == "approved" for term in service.list_terms(contract.id))):
+                          or not any(term.state.value == "approved"
+                                     for term in service.list_terms(context.site_id, contract.id))):
         raise HTTPException(status_code=404, detail="không tìm thấy kỳ đối soát đã công bố")
     return _settlement_read(view, customer_view=customer_view)
 
@@ -595,7 +598,7 @@ def confirm_settlement(
         if not _customer_allowed_for_contract(context, contract.id):
             raise HTTPException(status_code=404, detail="không tìm thấy kỳ đối soát trong phạm vi được cấp")
         if view.settlement.state.value == "draft" or contract.state != "active" or not any(
-            term.state.value == "approved" for term in service.list_terms(contract.id)
+            term.state.value == "approved" for term in service.list_terms(context.site_id, contract.id)
         ):
             raise HTTPException(status_code=404, detail="không tìm thấy kỳ đối soát đã công bố")
     else:

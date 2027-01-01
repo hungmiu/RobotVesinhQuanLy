@@ -101,7 +101,7 @@ class Obligation:
     qty: Decimal
     cadence: Cadence
     criteria: dict[str, object]
-    maker_id: UUID
+    maker_id: UUID | None
     state: ObligationState = ObligationState.DRAFT
     approved_by_id: UUID | None = None
 

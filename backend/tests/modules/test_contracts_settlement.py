@@ -19,22 +19,29 @@ from app.modules.contracts.domain import ZoneVersionRef
 
 
 UTC = timezone.utc
+pytestmark = pytest.mark.usefixtures("contracts_repository_backend")
+
+
+class SiteZoneProvider:
+    def __init__(self, repository, site_id):
+        self.repository, self.site_id = repository, site_id
+
+    def get_zone_version(self, zone_version_id):
+        return self.repository.get_zone_version(self.site_id, zone_version_id)
 
 
 def setup_service():
     repo = InMemoryContractsRepository()
-    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=repo)
     org_id, site_id, user_id = uuid4(), uuid4(), uuid4()
+    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo, site_id))
     customer = service.create_customer(org_id=org_id, code="ACME", name="Acme")
-    contract = service.create_contract(
-        customer_id=customer.id, code="C-01", start=date(2026, 1, 1), end=date(2026, 12, 31),
+    contract = service.create_contract(org_id=org_id, customer_id=customer.id, code="C-01", start=date(2026, 1, 1), end=date(2026, 12, 31),
         site_ids=frozenset({site_id}),
     )
-    repo.put_zone_version(ZoneVersionRef(
+    repo.put_zone_version(site_id, ZoneVersionRef(
         uuid4(), site_id, datetime(2026, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC),
     ))
-    term = service.add_term(
-        contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
+    term = service.add_term(site_id=site_id, contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
         valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=uuid4(),
     )
     return repo, service, org_id, site_id, user_id, customer, contract, term
@@ -59,7 +66,7 @@ def populated(*, results=()):
     repo, service, org_id, site_id, maker_id, customer, contract, term = setup_service()
     service.slot_publisher = Publisher()
     service.order_result_provider = FixedResults(results)
-    service.approve_term(contract_id=contract.id, term_id=term.id, approver_id=maker_id)
+    service.approve_term(site_id=site_id, contract_id=contract.id, term_id=term.id, approver_id=maker_id)
     obligation = service.create_obligation(
         site_id=site_id, term_id=term.id, zone_version_id=next(iter(repo.zone_versions)),
         service_id=uuid4(), code="CLEAN", unit="m2", qty=Decimal("80"),
@@ -149,7 +156,7 @@ def test_settlement_requires_order_result_provider_and_site_contract_scope():
             site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
             period_end=date(2026, 1, 2), maker_id=maker_id,
         )
-    with pytest.raises(ContractsNotFoundError, match="cơ sở"):
+    with pytest.raises(ContractsNotFoundError, match="hợp đồng"):
         service.create_settlement(
             site_id=uuid4(), contract_id=contract.id, period_start=date(2026, 1, 1),
             period_end=date(2026, 1, 2), maker_id=maker_id,
@@ -232,7 +239,8 @@ def test_two_parties_confirm_same_revision_and_return_requires_reason():
     assert {row.revision for row in final.confirmations} == {1}
 
 
-def test_settlement_does_not_finalize_with_confirmation_from_another_revision():
+def test_settlement_does_not_finalize_with_confirmation_from_another_revision(contracts_repository_backend):
+    backend, _ = contracts_repository_backend
     repo, service, site_id, maker_id, _, contract, _, _ = populated()
     view = service.create_settlement(
         site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
@@ -241,15 +249,21 @@ def test_settlement_does_not_finalize_with_confirmation_from_another_revision():
     service.submit_settlement(
         site_id=site_id, settlement_id=view.settlement.id, submitted_by_id=uuid4(),
     )
-    repo.put_confirmation(Confirmation(
-        uuid4(), view.settlement.id, "customer", uuid4(), 0, "confirm", datetime(2026, 1, 2, tzinfo=UTC),
-    ))
+    stale_confirmation = Confirmation(
+        uuid4(), view.settlement.id, "customer", uuid4(), 2, "confirm", datetime(2026, 1, 2, tzinfo=UTC),
+    )
+    if backend.is_postgres:
+        with pytest.raises(ContractsRuleError, match="revision xác nhận không khớp"):
+            repo.put_confirmation(site_id, stale_confirmation)
+    else:
+        repo.put_confirmation(site_id, stale_confirmation)
     still_open = service.confirm_settlement(
         site_id=site_id, settlement_id=view.settlement.id, side="provider", actor_id=uuid4(),
         decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
     )
     assert still_open.settlement.state is SettlementState.SUBMITTED
-    assert {row.revision for row in still_open.confirmations} == {0, 1}
+    expected_revisions = {1} if backend.is_postgres else {1, 2}
+    assert {row.revision for row in still_open.confirmations} == expected_revisions
 
 
 def test_reopen_creates_new_revision_and_keeps_previous_signed_version_immutable():
@@ -376,7 +390,7 @@ def test_order_result_provider_non_finite_quantity_is_a_contract_rule_error():
 def test_multiple_results_for_one_occurrence_use_maximum_not_sum():
     repo, service, site_id, maker_id, _, contract, _, occurrence = populated()
     occurrence = replace(occurrence, qty=Decimal("100"))
-    repo.replace_occurrence(occurrence)
+    repo.replace_occurrence(site_id, occurrence)
     service.order_result_provider = FixedResults([
         OccurrenceOrderResult(occurrence.id, uuid4(), None, Decimal("4")),
         OccurrenceOrderResult(occurrence.id, uuid4(), None, Decimal("6")),
@@ -497,7 +511,7 @@ def test_overlapping_settlement_periods_conflict_but_adjacent_and_superseded_do_
         period_end=date(2026, 3, 12), maker_id=maker_id,
     )
     assert repo.put_settlement(
-        replace(old.settlement, state=SettlementState.SUPERSEDED),
+        site_id, replace(old.settlement, state=SettlementState.SUPERSEDED),
         expected_state=SettlementState.DRAFT, expected_revision=old.settlement.revision,
     )
     replacement = service.create_settlement(

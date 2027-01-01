@@ -1,4 +1,8 @@
 """Chạy migration thật trên PostgreSQL tạm (pgserver). Bỏ qua nếu không có pgserver/psycopg."""
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from uuid import uuid4
+
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
@@ -11,12 +15,12 @@ def one(conn, sql):
 
 
 def test_head_revision_and_table_count(conn):
-    assert one(conn, "select version_num from alembic_version") == "0009"
+    assert one(conn, "select version_num from alembic_version") == "0010"
     n = one(conn, f"select count(*) from information_schema.tables where table_type='BASE TABLE' "
                   f"and table_schema in {SCHEMAS} and table_name <> 'telemetry_default'")
-    # 0006 adds stock.minimums; 0007 adds resources tables; 0008 adds ops.rule_recipients;
-    # 0009 adds two durable mobile repository tables.
-    assert n == 103
+    # 0006 adds stock.minimums; 0007 resources tables; 0008 ops.rule_recipients;
+    # 0009 mobile repository tables; 0010 contract.term_sites.
+    assert n == 104
 
 
 def test_every_check_and_column_actually_applied(conn):
@@ -35,7 +39,11 @@ def test_every_check_and_column_actually_applied(conn):
                      "ck_ops_incident_confirmation", "ck_report_jobs_site_scope", "ck_report_jobs_snapshot_state",
                      "ck_report_exports_site_scope", "ck_report_exports_snapshot_state",
                      "ck_field_checkpoint_window", "ck_field_checkins_scope", "ck_field_evidence_metadata", "ck_field_sync_result_object",
-                     "ck_field_downloaded_assignments_values", "ck_field_assignment_activity_values"}
+                     "ck_field_downloaded_assignments_values", "ck_field_assignment_activity_values",
+                     "ck_contract_customers_values", "ck_contract_contracts_state", "ck_contract_terms_values",
+                     "ck_contract_obligations_values", "ck_contract_occurrences_values",
+                     "ck_contract_settlements_values", "ck_contract_settlement_lines_values",
+                     "ck_contract_confirmations_values"}
     assert one(conn, "select count(*) from information_schema.columns where table_schema='fleet' "
                      "and table_name='models' and column_name='machine_type'") == 1
     assert one(conn, "select count(*) from information_schema.columns where table_schema='stock' "
@@ -67,8 +75,203 @@ def test_every_check_and_column_actually_applied(conn):
     foreign_keys = {r[0] for r in conn.execute("select conname from pg_constraint where conname like 'fk_resources_%'")}
     assert {"fk_resources_assignments_obligation", "fk_resources_obligation_counts_obligation",
             "fk_resources_obligation_counts_run", "fk_resources_staff_now_device_id"} <= foreign_keys
+    assert one(conn, "select count(*) from information_schema.tables where table_schema='contract' "
+                     "and table_name='term_sites'") == 1
+    assert one(conn, "select count(*) from information_schema.columns where table_schema='contract' "
+                     "and table_name='settlements' and column_name in "
+                     "('maker_id','submitted_by_id','reopened_by_id','reopen_reason','last_edited_by_id','insert_seq')") == 6
+    assert one(conn, "select count(*) from information_schema.columns where table_schema='contract' "
+                     "and table_name='obligations' and column_name in ('maker_id','approved_by_id','state','insert_seq')") == 4
 
 
+def test_contract_migration_backfills_scope_approval_and_insert_order(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import uuid
+    from pathlib import Path
+
+    pgserver = pytest.importorskip("pgserver")
+    server = pgserver.get_server(tmp_path / "contract_backfill", cleanup_mode="stop")
+    uri = server.get_uri()
+    root = Path(__file__).resolve().parents[3]
+    env = {
+        **os.environ,
+        "VCLEAN_DATABASE_URL": uri.replace("postgresql://", "postgresql+psycopg://"),
+        "VCLEAN_SKIP_EXTENSIONS": "1",
+    }
+    before = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "0009"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert before.returncode == 0, before.stderr[-2000:]
+
+    org_id, group_id, site_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    maker_id, reviewer_id = uuid.uuid4(), uuid.uuid4()
+    file_id, building_id, floor_id, zone_id, zone_ver_id = (uuid.uuid4() for _ in range(5))
+    service_id, customer_old_id, customer_new_id = (uuid.uuid4() for _ in range(3))
+    contract_id, term_id, approval_id, obligation_id = (uuid.uuid4() for _ in range(4))
+    with psycopg.connect(uri) as c:
+        c.execute(
+            "insert into org.organizations(id,code,name) values (%s,'CONTRACT-MIG','Contract migration')",
+            (org_id,),
+        )
+        c.execute("insert into org.site_groups(id,org_id,code,name) values (%s,%s,'MIG-G','Migration')",
+                  (group_id, org_id))
+        c.execute("insert into org.sites(id,group_id,code,name,timezone,active) "
+                  "values (%s,%s,'CONTRACT-MIG-S','Migration site','UTC',true)", (site_id, group_id))
+        for user_id, subject in ((maker_id, "maker"), (reviewer_id, "reviewer")):
+            c.execute("insert into iam.users(id,issuer,subject,display_name,state) "
+                      "values (%s,'contract-migration',%s,%s,'active')", (user_id, subject, subject))
+        c.execute("insert into sys.files(id,org_id,site_id,object_key,mime,size_bytes,digest,state,purpose) "
+                  "values (%s,%s,%s,'contract-migration-file','application/pdf',12,%s,'ready','contract')",
+                  (file_id, org_id, site_id, "b" * 64))
+        c.execute("insert into org.buildings(id,site_id,code,name) values (%s,%s,'MIG-B','Migration')",
+                  (building_id, site_id))
+        c.execute("insert into org.floors(id,site_id,building_id,code,level) "
+                  "values (%s,%s,%s,'MIG-F',1)", (floor_id, site_id, building_id))
+        c.execute("insert into org.zones(id,site_id,building_id,floor_id,code) "
+                  "values (%s,%s,%s,%s,'MIG-Z')", (zone_id, site_id, building_id, floor_id))
+        c.execute("insert into org.zone_versions(id,site_id,zone_id,name,area_m2,surface,hours,valid) "
+                  "values (%s,%s,%s,'Migration zone',10,'tile','{}','[2026-01-01,infinity)'::tstzrange)",
+                  (zone_ver_id, site_id, zone_id))
+        c.execute("insert into clean.services(id,org_id,code,name,method,evidence_rule) "
+                  "values (%s,%s,'MIG-SERVICE','Migration service','manual','{}')", (service_id, org_id))
+        c.execute("insert into contract.customers(id,org_id,code,name,created_at) "
+                  "values (%s,%s,'MIG-OLD','Old customer','2026-01-01'),(%s,%s,'MIG-NEW','New customer','2026-02-01')",
+                  (customer_old_id, org_id, customer_new_id, org_id))
+        c.execute("insert into contract.contracts(id,customer_id,code,start,\"end\",state) "
+                  "values (%s,%s,'MIG-CONTRACT','2026-01-01','2026-12-31','active')",
+                  (contract_id, customer_old_id))
+        c.execute("insert into contract.contract_sites(site_id,contract_id) values (%s,%s)", (site_id, contract_id))
+        c.execute("insert into contract.terms(id,contract_id,revision,valid,file_id,state) "
+                  "values (%s,%s,1,'[2026-01-01,2027-01-01)'::tstzrange,%s,'approved')",
+                  (term_id, contract_id, file_id))
+        c.execute("insert into iam.approvals(id,site_id,kind,target_type,target_id,revision,maker_id,reviewer_id,decision,decided_at) "
+                  "values (%s,%s,'contract_obligation','obligation',%s,1,%s,%s,'approved',now())",
+                  (approval_id, site_id, obligation_id, maker_id, reviewer_id))
+        c.execute("insert into contract.obligations(id,site_id,term_id,zone_ver_id,service_id,code,unit,qty,cadence,criteria,approval_id) "
+                  "values (%s,%s,%s,%s,%s,'MIG-OBLIGATION','m2',10,'{}','{}',%s)",
+                  (obligation_id, site_id, term_id, zone_ver_id, service_id, approval_id))
+
+    upgraded = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert upgraded.returncode == 0, upgraded.stderr[-2000:]
+    with psycopg.connect(uri) as c:
+        customer_order = c.execute("select code from contract.customers order by insert_seq").fetchall()
+        contract_row = c.execute("select org_id from contract.contracts where id=%s", (contract_id,)).fetchone()
+        site_org = c.execute("select org_id from contract.contract_sites where site_id=%s and contract_id=%s",
+                             (site_id, contract_id)).fetchone()
+        obligation_row = c.execute("select maker_id,approved_by_id,state from contract.obligations where id=%s",
+                                   (obligation_id,)).fetchone()
+        term_site = c.execute("select site_id from contract.term_sites where term_id=%s", (term_id,)).fetchone()
+    assert customer_order == [("MIG-OLD",), ("MIG-NEW",)]
+    assert contract_row == (org_id,)
+    assert site_org == (org_id,)
+    assert obligation_row == (maker_id, reviewer_id, "approved")
+    assert term_site == (site_id,)
+
+    downgraded = subprocess.run(
+        [sys.executable, "-m", "alembic", "downgrade", "0009"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert downgraded.returncode == 0, downgraded.stderr[-2000:]
+    with psycopg.connect(uri) as c:
+        assert c.execute("select to_regclass('contract.term_sites')").fetchone() == (None,)
+        assert c.execute("select id,code,name from contract.customers where id=%s", (customer_old_id,)).fetchone() == (
+            customer_old_id, "MIG-OLD", "Old customer",
+        )
+        assert c.execute("select id,contract_id from contract.terms where id=%s", (term_id,)).fetchone() == (
+            term_id, contract_id,
+        )
+        assert c.execute("select id,term_id from contract.obligations where id=%s", (obligation_id,)).fetchone() == (
+            obligation_id, term_id,
+        )
+
+    upgraded_again = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert upgraded_again.returncode == 0, upgraded_again.stderr[-2000:]
+    with psycopg.connect(uri) as c:
+        assert c.execute("select site_id from contract.term_sites where term_id=%s", (term_id,)).fetchone() == (
+            site_id,
+        )
+        assert c.execute("select id,code,name from contract.customers where id=%s", (customer_old_id,)).fetchone() == (
+            customer_old_id, "MIG-OLD", "Old customer",
+        )
+
+
+@pytest.mark.parametrize(
+    ("case", "marker", "message"),
+    [
+        (
+            "customer",
+            "existing contract.customers have blank code/name",
+            "existing contract.customers have blank code/name",
+        ),
+        (
+            "term_actor",
+            "existing contract.terms contain invalid maker_id/approved_by_id values",
+            "existing contract.terms contain invalid maker_id/approved_by_id values",
+        ),
+        (
+            "obligation_scope",
+            "existing obligations have a site/term pair missing from backfilled contract.term_sites",
+            "existing obligations have a site/term pair missing from backfilled contract.term_sites",
+        ),
+    ],
+)
+def test_contract_migration_prechecks_explain_legacy_data_violations(conn, case, marker, message):
+    migration_path = Path(__file__).resolve().parents[3] / "db" / "migrations" / "versions" / "0010_contracts_repository.py"
+    spec = spec_from_file_location("contracts_0010_precheck_test", migration_path)
+    migration = module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(migration)
+    precheck = next(statement for statement in migration.statements() if marker in statement)
+
+    with pytest.raises(RuntimeError, match="rollback precheck fixture"):
+        with conn.transaction():
+            conn.execute("SET LOCAL session_replication_role = 'replica'")
+            if case == "customer":
+                conn.execute("ALTER TABLE contract.customers DROP CONSTRAINT ck_contract_customers_values")
+                conn.execute(
+                    "INSERT INTO contract.customers(id,org_id,code,name) VALUES (%s,%s,'','   ')",
+                    (uuid4(), uuid4()),
+                )
+            elif case == "term_actor":
+                conn.execute("ALTER TABLE contract.terms DROP CONSTRAINT fk_contract_terms_maker")
+                conn.execute("ALTER TABLE contract.terms DROP CONSTRAINT fk_contract_terms_approver")
+                conn.execute("ALTER TABLE contract.terms DROP CONSTRAINT ck_contract_terms_values")
+                conn.execute(
+                    "INSERT INTO contract.terms(id,contract_id,revision,valid,file_id,state,maker_id,approved_by_id) "
+                    "VALUES (%s,%s,1,'[2026-01-01,2027-01-01)'::tstzrange,%s,'approved',%s,%s)",
+                    (uuid4(), uuid4(), uuid4(), uuid4(), uuid4()),
+                )
+            else:
+                site_id, term_id, approval_id, maker_id = uuid4(), uuid4(), uuid4(), uuid4()
+                conn.execute(
+                    "INSERT INTO iam.approvals(id,site_id,kind,target_type,target_id,revision,maker_id,decision) "
+                    "VALUES (%s,%s,'precheck-test','obligation',%s,1,%s,'pending')",
+                    (approval_id, site_id, uuid4(), maker_id),
+                )
+                conn.execute(
+                    "INSERT INTO contract.obligations(id,site_id,term_id,zone_ver_id,service_id,code,unit,qty,"
+                    "cadence,criteria,approval_id,maker_id,state) "
+                    "VALUES (%s,%s,%s,%s,%s,'PRECHECK','m2',1,'{}','{}',%s,%s,'draft')",
+                    (uuid4(), site_id, term_id, uuid4(), uuid4(), approval_id, maker_id),
+                )
+
+            try:
+                with conn.transaction():
+                    conn.execute(precheck)
+            except psycopg.Error as error:
+                assert message in str(error)
+            else:
+                pytest.fail(f"migration precheck accepted invalid {case} data")
+            raise RuntimeError("rollback precheck fixture")
 def test_session_token_hash_is_required_and_unique(conn):
     import uuid
     u = conn.execute("insert into iam.users(issuer,subject,display_name,state) values ('i',%s,'u','active') returning id",

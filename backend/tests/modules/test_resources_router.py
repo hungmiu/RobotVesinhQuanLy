@@ -221,6 +221,16 @@ def test_worker_employee_list_is_limited_to_current_site_shift(role):
     )
     catalog_list = list_employees(context=qt_context, service=service)
     assert {row.id for row in catalog_list} == {employee_a.id, employee_b.id}
+    ql_context = ResourcesAccessContext(
+        context.user_id, context.site_id,
+        [Grant(
+            context.user_id, context.site_id, Role.QL, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW, context.org_id,
+    )
+    manager_list = list_employees(context=ql_context, service=service)
+    assert {row.id for row in manager_list} == {employee_a.id, employee_b.id}
 
 
 def test_vs_sees_and_returns_only_own_binding_while_ql_can_manage_others():

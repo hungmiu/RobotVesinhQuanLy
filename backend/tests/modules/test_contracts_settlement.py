@@ -239,7 +239,8 @@ def test_two_parties_confirm_same_revision_and_return_requires_reason():
     assert {row.revision for row in final.confirmations} == {1}
 
 
-def test_settlement_does_not_finalize_with_confirmation_from_another_revision():
+def test_settlement_does_not_finalize_with_confirmation_from_another_revision(contracts_repository_backend):
+    backend, _ = contracts_repository_backend
     repo, service, site_id, maker_id, _, contract, _, _ = populated()
     view = service.create_settlement(
         site_id=site_id, contract_id=contract.id, period_start=date(2026, 1, 1),
@@ -248,15 +249,21 @@ def test_settlement_does_not_finalize_with_confirmation_from_another_revision():
     service.submit_settlement(
         site_id=site_id, settlement_id=view.settlement.id, submitted_by_id=uuid4(),
     )
-    repo.put_confirmation(site_id, Confirmation(
+    stale_confirmation = Confirmation(
         uuid4(), view.settlement.id, "customer", uuid4(), 2, "confirm", datetime(2026, 1, 2, tzinfo=UTC),
-    ))
+    )
+    if backend.is_postgres:
+        with pytest.raises(ContractsRuleError, match="revision xác nhận không khớp"):
+            repo.put_confirmation(site_id, stale_confirmation)
+    else:
+        repo.put_confirmation(site_id, stale_confirmation)
     still_open = service.confirm_settlement(
         site_id=site_id, settlement_id=view.settlement.id, side="provider", actor_id=uuid4(),
         decision="confirm", now=datetime(2026, 1, 3, tzinfo=UTC),
     )
     assert still_open.settlement.state is SettlementState.SUBMITTED
-    assert {row.revision for row in still_open.confirmations} == {1, 2}
+    expected_revisions = {1} if backend.is_postgres else {1, 2}
+    assert {row.revision for row in still_open.confirmations} == expected_revisions
 
 
 def test_reopen_creates_new_revision_and_keeps_previous_signed_version_immutable():

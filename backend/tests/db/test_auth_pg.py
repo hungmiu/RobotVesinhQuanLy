@@ -188,3 +188,28 @@ def test_login_logout_and_account_lock_on_real_postgres(conn, repo):
     conn.execute("update iam.users set state='locked' where id=%s", (s["user"],))
     conn.commit()
     assert c.post("/api/auth/login", json={"credential": "good"}).status_code == 401
+
+
+def test_unlocking_account_does_not_resurrect_old_sessions(conn, repo):
+    s = seed(conn)
+    c = client_for(repo)
+    assert get(c, s).status_code == 200
+    conn.execute("update iam.users set state='locked' where id=%s", (s["user"],))  # không gọi revoke_* thủ công
+    conn.commit()
+    assert get(c, s).status_code == 401
+    conn.execute("update iam.users set state='active' where id=%s", (s["user"],))
+    conn.commit()
+    assert get(c, s).status_code == 401  # phiên cũ đã bị trigger hủy, không sống lại
+    assert conn.execute("select revoked_at is not null from iam.sessions where token_hash=%s",
+                        (hash_token(s["token"]),)).fetchone()[0]
+
+
+def test_create_session_refuses_a_user_locked_after_lookup(conn, repo):
+    s = seed(conn)
+    conn.execute("update iam.users set state='locked' where id=%s", (s["user"],))
+    conn.commit()
+    from app.core.auth import AuthError
+
+    with pytest.raises(AuthError):
+        repo.create_session(s["user"], hash_token("late"), NOW + timedelta(hours=1))
+    assert conn.execute("select count(*) from iam.sessions where token_hash=%s", (hash_token("late"),)).fetchone()[0] == 0

@@ -26,3 +26,8 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - Quyền mới tự thêm vào ma trận (`admin/domain.py`): `03.export_report` (có điều kiện), `01.submit_complaint` (KH). Cần người dùng xác nhận.
 - `develop` từng bị đẩy lên khi test đỏ một lần (đã sửa ở 9402e7b); luôn nối lệnh bằng `&&`.
 - Merge `develop` vào `main` là quyết định của người dùng; chưa ai merge.
+
+## Đăng nhập (review T2-login)
+- [ ] Không có rate-limit/chống brute-force trên `/api/auth/login` (cần ở reverse proxy hoặc verifier).
+- [ ] Đường dẫn API hiện `/api/<module>`; spec ghi `/api/v1`. Quyết định đổi tiền tố đồng loạt (tất cả router) khi chốt hợp đồng API.
+- [ ] Trigger `trg_users_deactivate_revoke_sessions` (migration 0005) hủy phiên khi user rời `active`; phiên của grant bị thu hồi từng cơ sở được xử lý bằng cách suy cơ sở từ grant còn hiệu lực ở mỗi request.

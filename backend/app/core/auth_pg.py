@@ -11,7 +11,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
-from app.core.auth import SessionRecord
+from app.core.auth import AuthError, SessionRecord
 from app.modules.admin.domain import Grant, Role, Session
 
 MIN_TIME = datetime.min.replace(tzinfo=timezone.utc)  # valid không có cận dưới
@@ -47,9 +47,13 @@ class PgAuthRepository:
 
     def create_session(self, user_id: UUID, token_hash: str, expires_at: datetime) -> None:
         with self._connect() as conn:
-            conn.execute("insert into iam.sessions(user_id, expires_at, token_hash) values (%s, %s, %s)",
-                         (user_id, expires_at, token_hash))
+            n = conn.execute(
+                "insert into iam.sessions(user_id, expires_at, token_hash) "
+                "select id, %s, %s from iam.users where id = %s and state = 'active' for share",
+                (expires_at, token_hash, user_id)).rowcount
             conn.commit()
+        if n == 0:  # tài khoản bị khóa giữa bước tra cứu và bước tạo phiên
+            raise AuthError(401, "thông tin xác thực không hợp lệ")
 
     def revoke_session(self, token_hash: str, now: datetime) -> bool:
         with self._connect() as conn:

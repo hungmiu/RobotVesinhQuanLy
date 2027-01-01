@@ -95,3 +95,16 @@ def test_lock_account_revokes_every_session():
     assert store.revoke_user_sessions(USER, NOW) == 1
     h = {"Authorization": f"Bearer {token}", "X-Site-Id": str(SITE)}
     assert client.get("/api/cleaning/orders", headers=h).status_code == 401
+
+
+def test_oversized_body_rejected_and_logout_backend_failure_is_503():
+    client, store = build()
+    assert client.post("/api/auth/login", content=b"x" * 20000,
+                       headers={"content-type": "application/json"}).status_code == 413
+
+    def boom(token_hash, now):
+        raise ConnectionError("db down with secret")
+
+    store.revoke_session = boom
+    r = client.post("/api/auth/logout", headers={"Authorization": "Bearer abc"})
+    assert r.status_code == 503 and "secret" not in r.text

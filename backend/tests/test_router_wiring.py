@@ -103,3 +103,11 @@ def test_device_id_header_is_a_validated_uuid_and_never_changes_identity():
     with pytest.raises(HTTPException) as err:
         _field_context(bad)
     assert err.value.status_code == 400
+
+
+def test_contracts_context_adapter_uses_server_session_values():
+    from app.main import _contracts_context
+
+    ctx = _contracts_context(_request(repo()))
+    assert ctx.user_id == USER and ctx.site_id == SITE and ctx.org_id == ORG
+    assert [g.user_id for g in ctx.grants] == [USER] and ctx.now is not None

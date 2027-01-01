@@ -206,4 +206,3 @@ def test_repository_writes_cannot_move_site_a_ids_to_site_b(method_name, scoped_
     }
     with pytest.raises(InventoryRuleError):
         calls[method_name]()
-

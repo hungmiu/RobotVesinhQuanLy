@@ -28,4 +28,3 @@ def test_inmemory_repository_enforces_numeric_18_4_and_basic_stock_checks():
         )
     with pytest.raises(InventoryRuleError, match="không được âm"):
         repository.put_minimum(site_id, warehouse.id, material.id, Decimal("-1"))
-

@@ -49,5 +49,3 @@ def test_shared_postgres_helper_maps_data_and_transient_errors():
     with pytest.raises(DatabaseUnavailableError) as outage:
         _raise_safe_integrity_error(OperationalError("private"))
     assert outage.value.retryable is False
-
-

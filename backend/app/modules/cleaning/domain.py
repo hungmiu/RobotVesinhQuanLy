@@ -14,6 +14,16 @@ class CleaningRuleError(Exception):
     """Vi phạm quy tắc nghiệp vụ (service đổi thành 409/422)."""
 
 
+def check_numeric_18_4(value: Decimal, label: str) -> None:
+    maximum = Decimal("99999999999999.9999")
+    try:
+        valid = value.is_finite() and value == value.quantize(Decimal("0.0001")) and abs(value) <= maximum
+    except Exception:
+        valid = False
+    if not valid:
+        raise CleaningRuleError(f"{label} không biểu diễn được chính xác trong numeric(18,4)")
+
+
 # ---------- 01.01 Vùng và phiên bản vùng ----------
 
 Point = tuple[Decimal, Decimal]
@@ -36,6 +46,7 @@ class ZoneVersion:
         return self.valid_from <= at and (self.valid_to is None or at < self.valid_to)
 
     def __post_init__(self):
+        check_numeric_18_4(self.area_m2, "diện tích vùng")
         if self.area_m2 <= 0:
             raise CleaningRuleError("diện tích vùng phải > 0")
         if self.valid_to is not None and self.valid_to <= self.valid_from:
@@ -223,6 +234,11 @@ class Item:
     ver: int = 1
     rework_open: bool = False
     evidence_count: int = 0
+
+    def __post_init__(self):
+        check_numeric_18_4(self.progress, "tiến độ")
+        if not Decimal(0) <= self.progress <= Decimal(1) or self.evidence_count < 0:
+            raise CleaningRuleError("tiến độ hoặc số ảnh không hợp lệ")
 
 
 def order_progress(items: list[Item]) -> Decimal:

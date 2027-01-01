@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 
 from app.core.auth import AuthError, AuthRepository, resolve_access
+from app.core.auth_router import router as auth_router
+from app.core.sessions import IdentityVerifier, SessionStore
 from app.modules.cleaning.router import CleaningAccessContext
 from app.modules.field.domain import FieldAccessContext
 from app.modules.field.router import router as field_router
@@ -75,12 +77,16 @@ def _field_context(request: Request) -> FieldAccessContext:
 def create_app(auth_repo: AuthRepository | None = None, inventory_service: InventoryService | None = None,
                cleaning_service: CleaningService | None = None, resources_service: ResourcesService | None = None,
                operations_service: OperationsService | None = None,
-               field_service: FieldService | None = None) -> FastAPI:
+               field_service: FieldService | None = None, session_store: SessionStore | None = None,
+               identity_verifier: IdentityVerifier | None = None) -> FastAPI:
     app = FastAPI(title="T10 V-CLEAN")
     app.state.auth_repo = auth_repo
     app.state.inventory_service = inventory_service
     app.state.inventory_access_context_provider = _inventory_context
+    app.state.session_store = session_store
+    app.state.identity_verifier = identity_verifier
     app.include_router(api)
+    app.include_router(auth_router)
     app.include_router(inventory_router)
     app.state.cleaning_service = cleaning_service
     app.state.cleaning_access_context_provider = _cleaning_context

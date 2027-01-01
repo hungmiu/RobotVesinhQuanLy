@@ -39,6 +39,32 @@ class PgAuthRepository:
             ).fetchall()
         return SessionRecord(Session(user_id, expires_at, revoked_at, {r[0] for r in sites}))
 
+    def find_active_user(self, issuer: str, subject: str) -> UUID | None:
+        with self._connect() as conn:
+            row = conn.execute("select id from iam.users where issuer = %s and subject = %s and state = 'active'",
+                               (issuer, subject)).fetchone()
+        return row[0] if row else None
+
+    def create_session(self, user_id: UUID, token_hash: str, expires_at: datetime) -> None:
+        with self._connect() as conn:
+            conn.execute("insert into iam.sessions(user_id, expires_at, token_hash) values (%s, %s, %s)",
+                         (user_id, expires_at, token_hash))
+            conn.commit()
+
+    def revoke_session(self, token_hash: str, now: datetime) -> bool:
+        with self._connect() as conn:
+            n = conn.execute("update iam.sessions set revoked_at = %s where token_hash = %s and revoked_at is null",
+                             (now, token_hash)).rowcount
+            conn.commit()
+        return n > 0
+
+    def revoke_user_sessions(self, user_id: UUID, now: datetime) -> int:
+        with self._connect() as conn:
+            n = conn.execute("update iam.sessions set revoked_at = %s where user_id = %s and revoked_at is null",
+                             (now, user_id)).rowcount
+            conn.commit()
+        return n
+
     def org_for_site(self, site_id: UUID) -> UUID | None:
         with self._connect() as conn:
             row = conn.execute(

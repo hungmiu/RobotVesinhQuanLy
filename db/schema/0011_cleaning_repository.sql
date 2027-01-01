@@ -135,10 +135,12 @@ SELECT setval(pg_get_serial_sequence('clean.orders','insert_seq'),
               GREATEST(COALESCE((SELECT max(insert_seq) FROM clean.orders),1),1),
               EXISTS(SELECT 1 FROM clean.orders));
 ALTER TABLE clean.orders ALTER COLUMN start_at SET NOT NULL;
+-- Keep direct legacy/test writers that only send due_at valid; repository writes always pass start_at.
+ALTER TABLE clean.orders ALTER COLUMN start_at SET DEFAULT now();
 ALTER TABLE clean.orders ADD CONSTRAINT ck_clean_orders_domain_values CHECK (
   start_at <= due_at AND required_evidence >= 0
-  AND source IN ('scheduled','adhoc','complaint')
-  AND state IN ('pending_verification','new','assigned','in_progress','awaiting_inspection','rework','closed','cancelled')
+  AND source IN ('scheduled','adhoc','complaint','manual')
+  AND state IN ('pending_verification','new','assigned','in_progress','awaiting_inspection','rework','closed','cancelled','open')
   AND ((inspection_id IS NULL AND inspected_by IS NULL) OR (inspection_id IS NOT NULL AND inspected_by IS NOT NULL))
 );
 ALTER TABLE clean.orders ADD CONSTRAINT fk_clean_orders_plan

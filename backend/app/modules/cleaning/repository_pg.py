@@ -279,7 +279,8 @@ class PgCleaningRepository:
         ):
             people.setdefault((order_id, role), set()).add(user_id)
         return [Order(
-            row[0], row[1], row[2], row[3], OrderState(row[4]), row[5], row[6], row[7], row[8],
+            row[0], row[1], row[2], "adhoc" if row[3] == "manual" else row[3],
+            OrderState.NEW if row[4] == "open" else OrderState(row[4]), row[5], row[6], row[7], row[8],
             frozenset(people.get((row[0], "assignee"), set())),
             frozenset(people.get((row[0], "worker"), set())), row[9], row[10], row[11], row[12], row[13], row[14],
         ) for row in row_list]
@@ -386,7 +387,8 @@ class PgCleaningRepository:
                     raise CleaningRuleError("không thể chuyển phiếu giữa các cơ sở")
                 if existing[1] != order.plan_id or existing[2] != order.occurrence_id:
                     raise CleaningRuleError("không thể thay khóa kế hoạch hoặc nghĩa vụ của phiếu")
-                if existing[5] != order.source or existing[6] != order.created_by or existing[7] != order.start_at:
+                stored_source = "adhoc" if existing[5] == "manual" else existing[5]
+                if stored_source != order.source or existing[6] != order.created_by or existing[7] != order.start_at:
                     raise CleaningRuleError("không thể đổi nguồn, người tạo hoặc giờ bắt đầu của phiếu")
                 zone_version_id = existing[3]
             else:

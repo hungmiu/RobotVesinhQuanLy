@@ -59,6 +59,9 @@ def test_every_check_and_column_actually_applied(conn):
     assert one(conn, "select count(*) from information_schema.columns where table_schema='clean' "
                      "and table_name='orders' and column_name in ('start_at','plan_id','pending_receiver_id',"
                      "'required_evidence','inspection_id','inspected_by','insert_seq')") == 7
+    start_at_default = one(conn, "select column_default from information_schema.columns where table_schema='clean' "
+                                "and table_name='orders' and column_name='start_at'")
+    assert "now()" in start_at_default.lower()
     assert one(conn, "select count(*) from information_schema.tables where table_schema='ops' "
                      "and table_name='rule_recipients'") == 1
     assert one(conn, "select count(*) from information_schema.columns where table_schema='report' "

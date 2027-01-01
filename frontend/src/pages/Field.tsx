@@ -20,7 +20,7 @@ export default function Field() {
   if (!queueRef.current) {
     const localQueue = new FieldOfflineQueue(window.localStorage);
     const savedUserId = localQueue.getSnapshot().package?.user_id;
-    if (userId && savedUserId && savedUserId !== userId) localQueue.clear();
+    if (!userId || !savedUserId || savedUserId !== userId) localQueue.clear();
     queueRef.current = localQueue;
   }
   const queue = queueRef.current;
@@ -43,7 +43,7 @@ export default function Field() {
     setLoading(true);
     try {
       const downloaded = await api<OfflinePackage>("/field/offline/package");
-      if (userId && downloaded.user_id !== userId) {
+      if (!userId || downloaded.user_id !== userId) {
         queue.clear();
         setSnapshot(queue.getSnapshot());
         setError("Gói việc thuộc tài khoản khác nên đã được xóa khỏi thiết bị.");
@@ -253,6 +253,22 @@ export default function Field() {
     saveQueue();
   }
 
+  function retryOperation(opId: string) {
+    try {
+      queue.retry(opId);
+      setSnapshot(queue.getSnapshot());
+      setMessage("Thao tác được tạo lại và sẽ gửi khi bạn đồng bộ.");
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không tạo lại được thao tác.");
+    }
+  }
+
+  function discardOperation(opId: string) {
+    queue.discard(opId);
+    setSnapshot(queue.getSnapshot());
+  }
+
   function setActionError(err: unknown, fallback: string) {
     if (err instanceof ApiError && (err.status === 401 || err.code === "access_revoked")) {
       queue.clear();
@@ -349,6 +365,10 @@ export default function Field() {
               <strong>{statusText[operation.status]}</strong>
               {operation.reason && <small>{operation.reason}</small>}
               {operation.status === "conflict" && operation.current_ver !== null && <small>Phiên bản máy chủ: {operation.current_ver}</small>}
+              {(operation.status === "conflict" || operation.status === "rejected") && <div className="field-queue-actions">
+                <button className="field-button" onClick={() => retryOperation(operation.op_id)}>Gửi lại</button>
+                <button className="field-button field-button-secondary" onClick={() => discardOperation(operation.op_id)}>Bỏ</button>
+              </div>}
             </li>
           ))}
         </ul>

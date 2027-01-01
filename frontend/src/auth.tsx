@@ -1,5 +1,6 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
+import { SESSION_EXPIRED_EVENT } from "./api";
 import { clearSavedFieldQueue } from "./lib/fieldOfflineQueue";
 import type { RoleCode } from "./roles";
 
@@ -21,7 +22,7 @@ export function AuthProvider({ children, initialRole = null, initialUserId = nul
   const [role, setRole] = useState<RoleCode | null>(initialRole);
   const [userId, setUserId] = useState<string | null>(initialUserId);
   function login(nextRole: RoleCode, nextUserId: string | null = null) {
-    if (userId !== nextUserId) clearSavedFieldQueue();
+    if (!nextUserId || userId !== nextUserId) clearSavedFieldQueue();
     setRole(nextRole);
     setUserId(nextUserId);
   }
@@ -30,6 +31,15 @@ export function AuthProvider({ children, initialRole = null, initialUserId = nul
     setRole(null);
     setUserId(null);
   }
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      clearSavedFieldQueue();
+      setRole(null);
+      setUserId(null);
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+  }, []);
   return (
     <AuthContext.Provider value={{ role, userId, login, logout }}>{children}</AuthContext.Provider>
   );

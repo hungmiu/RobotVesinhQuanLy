@@ -83,6 +83,40 @@ describe("FieldOfflineQueue", () => {
 
     expect(queue.getSnapshot().operations.map((row) => row.status)).toEqual(["sent", "conflict", "rejected"]);
     expect(queue.getSnapshot().operations[1].reason).toBe("version changed");
+    expect(queue.getSnapshot().operations[1].payload).toEqual({ checkpoint_code: "QR-A" });
+    expect(queue.getSnapshot().operations[2].payload).toEqual({ checkpoint_code: "QR-A" });
+  });
+
+  it("keeps rejected payloads and can retry them with a fresh id and current version", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue({ ...operation("op-photo"), kind: "evidence", payload: { content_base64: "private-photo" } });
+    queue.mergeResults([
+      { op_id: "op-photo", state: "rejected", reason: "operation time predates package", current_ver: 9, replayed: false },
+    ]);
+    const randomUUID = vi.spyOn(globalThis.crypto, "randomUUID").mockReturnValue("00000000-0000-4000-8000-0000000000aa");
+
+    const retried = queue.retry("op-photo");
+
+    expect(retried.op_id).toBe("00000000-0000-4000-8000-0000000000aa");
+    expect(retried.base_ver).toBe(9);
+    expect(retried.payload).toEqual({ content_base64: "private-photo" });
+    expect(retried.status).toBe("pending");
+    expect(queue.pending().map((row) => row.op_id)).toEqual(["00000000-0000-4000-8000-0000000000aa"]);
+    randomUUID.mockRestore();
+  });
+
+  it("allows an explicit discard of a rejected draft", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue(operation("op-rejected"));
+    queue.mergeResults([
+      { op_id: "op-rejected", state: "rejected", reason: "business rule", current_ver: null, replayed: false },
+    ]);
+
+    queue.discard("op-rejected");
+
+    expect(queue.getSnapshot().operations).toEqual([]);
   });
 
   it("keeps deferred operations pending for a later retry", () => {
@@ -183,6 +217,19 @@ describe("FieldOfflineQueue", () => {
 
     expect(queue.getSnapshot().operations[0].status).toBe("sent");
     expect(queue.getSnapshot().operations[0].payload).toEqual({});
+    expect(queue.getSnapshot().package?.assignments[0].ver).toBe(7);
+  });
+
+  it("updates the package version when an accepted operation advances the server version", () => {
+    const queue = new FieldOfflineQueue(new MockStorage(), "field-test");
+    queue.installPackage(downloaded);
+    queue.enqueue(operation("op-accept", "accept"));
+    queue.mergeResults([
+      { op_id: "op-accept", state: "accepted", reason: null, current_ver: 8, replayed: false },
+    ]);
+
+    expect(queue.getSnapshot().package?.assignments[0].ver).toBe(8);
+    expect(queue.nextBaseVersion("assignment-a")).toBe(8);
   });
 
   it("handles localStorage quota failures and never leaves a photo pending", () => {

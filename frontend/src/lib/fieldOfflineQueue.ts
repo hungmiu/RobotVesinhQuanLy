@@ -141,9 +141,51 @@ export class FieldOfflineQueue {
         status: result.state === "accepted" ? "sent" : result.state,
         reason: result.reason,
         current_ver: result.current_ver,
-        payload: {},
+        payload: result.state === "accepted" ? {} : operation.payload,
       };
     });
+    if (this.snapshot.package) {
+      this.snapshot.package = {
+        ...this.snapshot.package,
+        assignments: this.snapshot.package.assignments.map((assignment) => {
+          const acceptedVersion = results.find((result) =>
+            result.state === "accepted" && result.current_ver !== null
+            && this.snapshot.operations.some((operation) =>
+              operation.op_id === result.op_id && operation.assignment_id === assignment.id,
+            ),
+          )?.current_ver;
+          return acceptedVersion === undefined || acceptedVersion === null
+            ? assignment
+            : { ...assignment, ver: acceptedVersion };
+        }),
+      };
+    }
+    this.persist();
+  }
+
+  retry(opId: string): QueuedOperation {
+    const index = this.snapshot.operations.findIndex((operation) => operation.op_id === opId);
+    const rejected = this.snapshot.operations[index];
+    if (!rejected || (rejected.status !== "conflict" && rejected.status !== "rejected")) {
+      throw new Error("Chỉ có thể gửi lại thao tác bị từ chối hoặc xung đột.");
+    }
+    const assignment = this.snapshot.package?.assignments.find((row) => row.id === rejected.assignment_id);
+    if (!assignment) throw new Error("Phần việc chưa được tải về thiết bị.");
+    const retried: QueuedOperation = {
+      ...structuredClone(rejected),
+      op_id: crypto.randomUUID(),
+      base_ver: rejected.current_ver ?? assignment.ver,
+      status: "pending",
+      reason: null,
+      current_ver: null,
+    };
+    this.snapshot.operations = this.snapshot.operations.map((row, rowIndex) => rowIndex === index ? retried : row);
+    this.persist();
+    return structuredClone(retried);
+  }
+
+  discard(opId: string): void {
+    this.snapshot.operations = this.snapshot.operations.filter((operation) => operation.op_id !== opId);
     this.persist();
   }
 

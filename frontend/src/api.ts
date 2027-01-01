@@ -1,3 +1,7 @@
+import { clearSavedFieldQueue } from "./lib/fieldOfflineQueue";
+
+export const SESSION_EXPIRED_EVENT = "vclean:session-expired";
+
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code: string | null = null) {
     super(message);
@@ -18,6 +22,10 @@ export function apiErrorFromResponse(status: number, raw: string): ApiError {
     if (typeof payloadMessage === "string") message = payloadMessage;
   } catch {
     // Plain text error bodies remain readable for older endpoints.
+  }
+  if (status === 401 && typeof window !== "undefined") {
+    clearSavedFieldQueue();
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
   }
   return new ApiError(status, message, code);
 }

@@ -28,8 +28,17 @@ const mockStorage = {
 function mockApi(options: {
   packageValue?: typeof packageBody;
   errors?: Record<string, { status: number; code: string; message: string }>;
+  syncResults?: {
+    op_id: string;
+    state: "accepted" | "conflict" | "rejected" | "deferred";
+    reason: string | null;
+    current_ver: number | null;
+    replayed: boolean;
+    code?: string | null;
+  }[][];
 } = {}) {
   const calls: { url: string; init?: RequestInit }[] = [];
+  let syncIndex = 0;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, init });
@@ -44,7 +53,7 @@ function mockApi(options: {
       const request = JSON.parse(String(init?.body)) as { client_id: string; operations: { op_id: string }[] };
       body = {
         client_id: request.client_id,
-        results: request.operations.map((operation) => ({
+        results: options.syncResults?.[syncIndex++] ?? request.operations.map((operation) => ({
           op_id: operation.op_id, state: "accepted", reason: null, current_ver: 3, replayed: false,
         })),
       };
@@ -151,6 +160,64 @@ test("sync sends queued operations in happened_at order", async () => {
     .toEqual(["earlier-evidence", "later-checkin"]);
 });
 
+test("a rejected sync draft keeps its payload and can be resent from the field page", async () => {
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage({
+    ...packageBody,
+    assignments: [{ ...packageBody.assignments[0], state: "accepted" }],
+  });
+  queue.enqueue({
+    op_id: "old-checkin", assignment_id: "assignment-a", base_ver: 3, kind: "checkin",
+    payload: { checkpoint_code: "QR-A" }, happened_at: "2026-12-31T09:00:00Z",
+  });
+  mockApi({ syncResults: [
+    [{ op_id: "old-checkin", state: "rejected", reason: "operation time predates package", current_ver: 4, replayed: false }],
+    [{ op_id: "00000000-0000-4000-8000-0000000000ab", state: "accepted", reason: null, current_ver: 5, replayed: false }],
+  ] });
+  vi.spyOn(globalThis.crypto, "randomUUID").mockReturnValue("00000000-0000-4000-8000-0000000000ab");
+  renderField();
+
+  await screen.findByRole("heading", { name: "Dọn sảnh chính" });
+  await userEvent.click(screen.getByRole("button", { name: "Đồng bộ ngay" }));
+  expect(await screen.findByText("operation time predates package")).toBeInTheDocument();
+  expect(new FieldOfflineQueue(mockStorage).getSnapshot().operations[0].payload).toEqual({ checkpoint_code: "QR-A" });
+
+  await userEvent.click(screen.getByRole("button", { name: "Gửi lại" }));
+  expect(new FieldOfflineQueue(mockStorage).pending()).toMatchObject([{
+    op_id: "00000000-0000-4000-8000-0000000000ab", base_ver: 4, payload: { checkpoint_code: "QR-A" },
+  }]);
+  await userEvent.click(screen.getByRole("button", { name: "Đồng bộ ngay" }));
+
+  await waitFor(() => expect(screen.getByText("Đã gửi")).toBeInTheDocument());
+  vi.restoreAllMocks();
+});
+
+test("a new login clears saved work when the previous tab closed without logout", async () => {
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage(packageBody);
+  queue.enqueue({
+    op_id: "worker-a-draft", assignment_id: "assignment-a", base_ver: 3, kind: "checkin",
+    payload: { checkpoint_code: "PRIVATE-QR" }, happened_at: "2026-12-31T09:00:00Z",
+  });
+  mockApi({ errors: {
+    "/offline/package": { status: 503, code: "dependency_unavailable", message: "offline" },
+  } });
+  render(
+    <MemoryRouter initialEntries={["/field"]}>
+      <AuthProvider><App /></AuthProvider>
+    </MemoryRouter>,
+  );
+
+  await userEvent.selectOptions(screen.getByLabelText("Vai trò"), "VS");
+  await userEvent.clear(screen.getByLabelText("Mã tài khoản"));
+  await userEvent.type(screen.getByLabelText("Mã tài khoản"), "worker-b");
+  await userEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
+
+  expect(await screen.findByText(/Không tải được gói việc/)).toBeInTheDocument();
+  expect(screen.queryByText("PRIVATE-QR")).not.toBeInTheDocument();
+  expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
+});
+
 test("an access_revoked response clears the local offline queue", async () => {
   const queue = new FieldOfflineQueue(mockStorage);
   queue.installPackage(packageBody);
@@ -165,6 +232,29 @@ test("an access_revoked response clears the local offline queue", async () => {
 
   expect(await screen.findByRole("alert")).toHaveTextContent("đã được xóa");
   expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
+});
+
+test("an access_revoked sync result clears retained sensitive payloads", async () => {
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage(packageBody);
+  queue.enqueue({
+    op_id: "revoked-photo", assignment_id: "assignment-a", base_ver: 3, kind: "evidence",
+    payload: { content_base64: "private-photo" }, happened_at: "2026-12-31T09:00:00Z",
+  });
+  mockApi({ syncResults: [[{
+    op_id: "revoked-photo", state: "rejected", reason: "grant expired", current_ver: null,
+    replayed: false, code: "access_revoked",
+  }]] });
+  renderField();
+
+  const syncButton = await screen.findByRole("button", { name: /ngay/i });
+  await userEvent.click(syncButton);
+
+  await waitFor(() => {
+    const saved = new FieldOfflineQueue(mockStorage).getSnapshot();
+    expect(saved.operations[0].payload).toEqual({});
+    expect(saved.package).toBeNull();
+  });
 });
 
 test("an expired session logs out and clears saved field data", async () => {

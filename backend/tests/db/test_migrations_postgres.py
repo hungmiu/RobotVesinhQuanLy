@@ -169,6 +169,36 @@ def test_contract_migration_backfills_scope_approval_and_insert_order(tmp_path):
     assert obligation_row == (maker_id, reviewer_id, "approved")
     assert term_site == (site_id,)
 
+    downgraded = subprocess.run(
+        [sys.executable, "-m", "alembic", "downgrade", "0009"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert downgraded.returncode == 0, downgraded.stderr[-2000:]
+    with psycopg.connect(uri) as c:
+        assert c.execute("select to_regclass('contract.term_sites')").fetchone() == (None,)
+        assert c.execute("select id,code,name from contract.customers where id=%s", (customer_old_id,)).fetchone() == (
+            customer_old_id, "MIG-OLD", "Old customer",
+        )
+        assert c.execute("select id,contract_id from contract.terms where id=%s", (term_id,)).fetchone() == (
+            term_id, contract_id,
+        )
+        assert c.execute("select id,term_id from contract.obligations where id=%s", (obligation_id,)).fetchone() == (
+            obligation_id, term_id,
+        )
+
+    upgraded_again = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert upgraded_again.returncode == 0, upgraded_again.stderr[-2000:]
+    with psycopg.connect(uri) as c:
+        assert c.execute("select site_id from contract.term_sites where term_id=%s", (term_id,)).fetchone() == (
+            site_id,
+        )
+        assert c.execute("select id,code,name from contract.customers where id=%s", (customer_old_id,)).fetchone() == (
+            customer_old_id, "MIG-OLD", "Old customer",
+        )
+
 
 def test_session_token_hash_is_required_and_unique(conn):
     import uuid

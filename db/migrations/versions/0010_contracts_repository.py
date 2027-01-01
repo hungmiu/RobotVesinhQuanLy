@@ -105,7 +105,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     for statement in (
-        "DROP TABLE IF EXISTS contract.term_sites",
         "DROP INDEX IF EXISTS contract.ix_contract_confirmations_mandate",
         "DROP INDEX IF EXISTS contract.ix_contract_confirmations_signer",
         "DROP INDEX IF EXISTS contract.ix_contract_lines_site_seq",
@@ -146,6 +145,7 @@ def downgrade() -> None:
         "ALTER TABLE contract.occurrences DROP COLUMN IF EXISTS insert_seq",
         "ALTER TABLE contract.obligations DROP CONSTRAINT IF EXISTS ck_contract_obligations_values",
         "ALTER TABLE contract.obligations DROP CONSTRAINT IF EXISTS fk_contract_obligations_term_site",
+        "DROP TABLE IF EXISTS contract.term_sites",
         "ALTER TABLE contract.obligations DROP CONSTRAINT IF EXISTS fk_contract_obligations_approver",
         "ALTER TABLE contract.obligations DROP CONSTRAINT IF EXISTS fk_contract_obligations_maker",
         "ALTER TABLE contract.obligations DROP COLUMN IF EXISTS insert_seq",

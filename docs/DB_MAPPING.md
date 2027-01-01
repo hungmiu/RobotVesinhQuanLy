@@ -51,6 +51,22 @@ Migration 0007 kiểm tra trước window, số liệu âm và dữ liệu vị 
 
 Open spec assumptions are listed in `QUESTIONS.md`: mapping `Shift.team_id`/`code` and `staff_now.source_id`. Model catalog is fleet-wide; robot reads require `site_id` and return robots placed at that site.
 
+## Field (UC 04.01–04.05)
+
+| Domain / repository data | PostgreSQL | Ghi chú |
+|---|---|---|
+| `Checkpoint` | `mobile.checkpoints` | `valid_from/valid_to → valid` dạng `[)`. `insert_seq` giữ thứ tự tạo; mọi lần đọc đều lọc `site_id`. |
+| `FieldCheckin` | `mobile.checkins` | Lưu assignment, checkpoint, `actor_user_id`, thiết bị đã xác thực, phương thức, thời điểm thao tác/nhận và `ver`. Cột schema cũ `decision` không có trong domain; migration đặt mặc định `approved` vì service hiện chỉ ghi check-in QR đã kiểm tra. Unique `(site_id,assignment_id,checkpoint_id)` làm check-in QR trả cùng bản ghi khi gửi trùng. |
+| `FieldEvidence` | `mobile.evidence` + `sys.files` | Bảng mobile giữ zone, metadata do server tính, `idempotency_key`, actor và state; repository không đọc bytes hay đường dẫn tệp. Khóa idempotency là `(site_id,uploaded_by_id,idempotency_key)`, khóa cùng tệp giữ theo `(assignment_id,file_id,kind)`. Metadata cũ backfill từ `sys.files`; zone đi theo `assignment → item → order → zone_version`. |
+| `FieldInspection` | `clean.inspections` | Protocol có thao tác đọc/ghi tương thích, nhưng luồng UC 04.05 gọi `WorkProvider`/`CleaningService` để giữ ownership của phân hệ clean, lưu append-only theo attempt và giữ kết quả lần đầu. |
+| `SyncReceipt` | `mobile.sync_ops` | Receipt và kết quả JSON object được lưu cùng thao tác. Khóa nguyên tử `(site_id,actor_id,client_id,op_id)`; đọc receipt trong transaction lấy advisory lock để request đồng thời chỉ áp dụng một lần. Replay vẫn xác minh quyền hiện tại qua service trước khi trả receipt. |
+| Tải gói ngoại tuyến | `mobile.downloaded_assignments` | Lưu version, thiết bị, actor, assignment và thời điểm tải đầu/cuối; khóa `(site,actor,client,assignment)`. FK composite ngăn dùng assignment từ cơ sở khác. |
+| Thứ tự thao tác theo loại | `mobile.assignment_activity` | Giữ `last_happened_at` theo site, assignment, actor và kind; activity lock nối tiếp các sync cùng luồng thời gian. Backfill từ `mobile.sync_ops`. |
+
+Migration 0009 kiểm tra trước các cửa sổ QR, metadata file/zone, và receipt sync cũ (kể cả `result` phải là JSON object). Check-in cũ không có actor/thiết bị xác thực không thể gán an toàn; nếu có dòng như vậy migration dừng và yêu cầu đối soát trước khi nâng cấp. Backfill evidence dùng metadata file sẵn có, đặt idempotency key legacy bằng ID evidence, và giữ thứ tự cũ theo `(created_at,id)`. `insert_seq` là nguồn thứ tự cho danh sách checkpoint/check-in/evidence/receipt mới. Mọi truy vấn hiện trường mang `site_id`; mọi upsert giữ nguyên scope và khóa quan hệ.
+
+Unique/FK/CHECK/NOT NULL/data errors được chuyển thành lỗi nghiệp vụ gọn; deadlock, serialization, lock timeout, query cancellation và lỗi driver/permission trở thành dependency unavailable (HTTP 503). `PgConnectionFactory.transaction()` đặt `lock_timeout` cục bộ 5 giây. Mỗi lời gọi repository dùng SAVEPOINT; transaction service có thể rollback toàn bộ nhóm thao tác khi có lỗi.
+
 ## Operations (UC 03.03–03.05, 03.08–03.10)
 
 | Domain | PostgreSQL | Ghi chú |

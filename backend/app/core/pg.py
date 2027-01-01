@@ -14,11 +14,15 @@ from psycopg.errors import (
     DeadlockDetected,
     ExclusionViolation,
     ForeignKeyViolation,
+    InsufficientPrivilege,
     IntegrityError,
+    InterfaceError,
+    InternalError,
     InvalidTextRepresentation,
     LockNotAvailable,
     NotNullViolation,
     OperationalError,
+    ProgrammingError,
     QueryCanceled,
     SerializationFailure,
     UniqueViolation,
@@ -58,7 +62,7 @@ def _raise_safe_integrity_error(error: Exception) -> None:
         raise DatabaseConstraintError("Dữ liệu không đáp ứng ràng buộc nghiệp vụ") from None
     if isinstance(error, (DeadlockDetected, SerializationFailure, LockNotAvailable, QueryCanceled)):
         raise DatabaseUnavailableError(retryable=True) from None
-    if isinstance(error, OperationalError):
+    if isinstance(error, (OperationalError, InterfaceError, InternalError, ProgrammingError, InsufficientPrivilege)):
         raise DatabaseUnavailableError() from None
     raise error
 
@@ -92,7 +96,8 @@ class PgConnectionFactory:
                 yield conn
         except (UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation,
                 InvalidTextRepresentation, DataError, DeadlockDetected, SerializationFailure,
-                LockNotAvailable, QueryCanceled, ExclusionViolation, IntegrityError, OperationalError) as error:
+                LockNotAvailable, QueryCanceled, ExclusionViolation, IntegrityError, OperationalError,
+                InterfaceError, InternalError, ProgrammingError, InsufficientPrivilege) as error:
             _raise_safe_integrity_error(error)
 
     @contextmanager
@@ -101,10 +106,12 @@ class PgConnectionFactory:
         if active is not None:
             try:
                 with active.transaction():
+                    active.execute("SET LOCAL lock_timeout = '5s'")
                     yield active
             except (UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation,
                     InvalidTextRepresentation, DataError, DeadlockDetected, SerializationFailure,
-                    LockNotAvailable, QueryCanceled, ExclusionViolation, IntegrityError, OperationalError) as error:
+                    LockNotAvailable, QueryCanceled, ExclusionViolation, IntegrityError, OperationalError,
+                    InterfaceError, InternalError, ProgrammingError, InsufficientPrivilege) as error:
                 _raise_safe_integrity_error(error)
             return
 
@@ -114,12 +121,14 @@ class PgConnectionFactory:
                 token = self._active.set(conn)
                 try:
                     with conn.transaction():
+                        conn.execute("SET LOCAL lock_timeout = '5s'")
                         yield conn
                 finally:
                     self._active.reset(token)
         except (UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation,
                 InvalidTextRepresentation, DataError, DeadlockDetected, SerializationFailure,
-                LockNotAvailable, QueryCanceled, ExclusionViolation, IntegrityError, OperationalError) as error:
+                LockNotAvailable, QueryCanceled, ExclusionViolation, IntegrityError, OperationalError,
+                InterfaceError, InternalError, ProgrammingError, InsufficientPrivilege) as error:
             _raise_safe_integrity_error(error)
 
 

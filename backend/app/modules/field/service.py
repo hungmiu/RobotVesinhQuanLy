@@ -13,8 +13,8 @@ from uuid import UUID, uuid4
 from app.modules.admin.domain import SITE_WIDE, is_allowed
 
 from .domain import (
-    FieldAccessContext, FieldAssignment, FieldCheckin, FieldEvidence, FieldInspection,
-    InspectionOutcome, OfflineOperation, OfflinePackage, StoredFile, SyncReceipt, SyncResult,
+    FieldAccessContext, FieldAssignment, FieldCheckin, FieldConflictError, FieldEvidence, FieldInspection,
+    FieldRuleError, InspectionOutcome, OfflineOperation, OfflinePackage, StoredFile, SyncReceipt, SyncResult,
 )
 from .repository import FieldRepository
 
@@ -33,12 +33,10 @@ class FieldForbiddenError(PermissionError):
         self.code = code
 
 
-class FieldConflictError(ValueError):
-    pass
-
-
 class FieldDependencyUnavailable(RuntimeError):
-    pass
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class WorkProvider(Protocol):
@@ -203,7 +201,10 @@ class FieldService:
             if existing is not None:
                 return existing
             self.repository.put_checkin(checkin)
-        return checkin
+            saved = self.repository.find_checkin(context.site_id, assignment.id, checkpoint.id)
+            if saved is None:
+                raise FieldDependencyUnavailable("check-in could not be read after persistence")
+            return saved
 
     def submit_evidence(
         self, context: FieldAccessContext, assignment_id: UUID, *, content: bytes,
@@ -260,7 +261,16 @@ class FieldService:
                 digest=digest, size_bytes=len(content), mime=mime, idempotency_key=idempotency_key,
             )
             self.repository.put_evidence(evidence)
-        return evidence
+            saved = self.repository.find_evidence_idempotent(
+                context.site_id, context.user_id, idempotency_key,
+            )
+            if saved is None:
+                raise FieldDependencyUnavailable("evidence could not be read after persistence")
+            if (saved.assignment_id, saved.kind, saved.digest, saved.size_bytes, saved.mime, saved.captured_at) != (
+                assignment_id, kind, digest, len(content), mime, captured_at,
+            ):
+                raise FieldConflictError("khóa idempotency đã được dùng cho nội dung khác")
+            return saved
 
     def inspect_assignment(
         self, context: FieldAccessContext, assignment_id: UUID, *, verdict: str,

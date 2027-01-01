@@ -17,6 +17,8 @@ from app.modules.field.service import FieldService
 NOW = datetime(2026, 12, 31, 9, tzinfo=timezone.utc)
 JPEG = b"\xff\xd8\xffoffline-photo\xff\xd9"
 
+pytestmark = pytest.mark.usefixtures("field_repo_backend")
+
 
 class FakeWorkProvider:
     def __init__(self, assignments):
@@ -146,7 +148,8 @@ def test_offline_replay_rechecks_current_grant_before_returning_old_receipt():
 
     result = service.sync_operation(revoked_context, client_id=device_id, operation=request)
 
-    receipt = repo.sync_receipts[(context.site_id, context.user_id, device_id, request.op_id)]
+    receipt = repo.find_sync_receipt((context.site_id, context.user_id, device_id, request.op_id))
+    assert receipt is not None
     assert first.state == "accepted"
     assert result.state == "rejected"
     assert result.code == "access_revoked"
@@ -433,7 +436,8 @@ def test_same_operation_id_is_independent_for_two_users_in_one_site():
     assert first.state == "accepted" and replay_a.replayed is True
     assert second.state == "conflict" and second.replayed is False
     assert replay_b.state == "conflict" and replay_b.replayed is True
-    assert len([key for key in service.repository.sync_receipts if key[0] == context_a.site_id and key[3] == shared_op_id]) == 2
+    assert service.repository.find_sync_receipt((context_a.site_id, context_a.user_id, device_a, shared_op_id)) is not None
+    assert service.repository.find_sync_receipt((context_a.site_id, user_b, device_a, shared_op_id)) is not None
 
 
 def test_checkin_timestamp_does_not_reject_earlier_evidence_from_same_package():

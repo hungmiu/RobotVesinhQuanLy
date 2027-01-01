@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.modules.admin.domain import Grant, is_allowed
 
-from .domain import Cadence, CleaningRuleError, Order, SlotSpec, ZoneVersion
+from .domain import Cadence, CleaningRuleError, Order, OrderState, SlotSpec, ZoneVersion
 from .schemas import (
     AssignBody, HandoverBody, HandoverResult, InspectBody, ItemCreate, ItemRead, OrderCreate, OrderRead,
     PlanCreate, PlanRead, ProgressRead, ProgressUpdate, PublishRead, VerifyComplaint, ZoneVersionCreate,
@@ -25,8 +25,10 @@ from .service import CleaningForbiddenError, CleaningNotFoundError, CleaningServ
 
 router = APIRouter(prefix="/api/cleaning", tags=["cleaning"])
 
-VIEW_PERMISSIONS = ("01.update_task", "01.approve_schedule", "01.confirm_task", "01.view_result",
-                    "01.view_schedule", "01.configure_zone")
+# Quản lý/giám sát/hợp đồng xem mọi phiếu trong phạm vi; VH/VS chỉ phiếu được giao; KH chỉ kết quả đã đóng.
+MANAGER_VIEW = ("01.approve_schedule", "01.confirm_task", "01.view_schedule")
+VIEW_PERMISSIONS = MANAGER_VIEW + ("01.update_task", "01.view_result")
+ZONE_VIEW_PERMISSIONS = MANAGER_VIEW + ("01.configure_zone",)
 
 
 @dataclass(frozen=True)
@@ -69,9 +71,22 @@ def _call(operation):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _order_read(o: Order) -> OrderRead:
+def _can(ctx: CleaningAccessContext, permission: str, zone_id: UUID) -> bool:
+    return is_allowed(ctx.grants, ctx.user_id, ctx.site_id, permission, ctx.now, ("zone", zone_id))
+
+
+def _visible(ctx: CleaningAccessContext, o: Order) -> bool:
+    if any(_can(ctx, p, o.zone_id) for p in MANAGER_VIEW):
+        return True
+    if _can(ctx, "01.update_task", o.zone_id) and ctx.user_id in o.assignees:
+        return True
+    return _can(ctx, "01.view_result", o.zone_id) and o.state == OrderState.CLOSED
+
+
+def _order_read(o: Order, ctx: CleaningAccessContext | None = None) -> OrderRead:
+    hide = ctx is not None and not any(_can(ctx, p, o.zone_id) for p in MANAGER_VIEW)         and ctx.user_id not in o.assignees  # KH không thấy danh tính người thực hiện
     return OrderRead(id=o.id, zone_id=o.zone_id, source=o.source, state=o.state.value, start_at=o.start_at,
-                     due_at=o.due_at, plan_id=o.plan_id, assignees=sorted(o.assignees, key=str),
+                     due_at=o.due_at, plan_id=o.plan_id, assignees=[] if hide else sorted(o.assignees, key=str),
                      required_evidence=o.required_evidence, ver=o.ver)
 
 
@@ -79,6 +94,8 @@ def _order_for(ctx: CleaningAccessContext, service: CleaningService, order_id: U
     """Load the order inside the caller's site, then check permission against ITS zone (not a client value)."""
     order = _call(lambda: service.get_order(ctx.site_id, order_id))
     _require(ctx, *permissions, zone_id=order.zone_id)
+    if set(permissions) >= set(VIEW_PERMISSIONS) and not _visible(ctx, order):
+        raise HTTPException(status_code=404, detail="không tìm thấy phiếu")  # không lộ phiếu ngoài phạm vi
     return order
 
 
@@ -99,18 +116,20 @@ def create_zone_version(zone_id: UUID, body: ZoneVersionCreate, ctx: CleaningAcc
 @router.get("/zones/{zone_id}/versions", response_model=list[ZoneVersionRead])
 def list_zone_versions(zone_id: UUID, ctx: CleaningAccessContext = Depends(get_access_context),
                        service: CleaningService = Depends(get_service)):
-    _require(ctx, *VIEW_PERMISSIONS, zone_id=zone_id)
+    _require(ctx, *ZONE_VIEW_PERMISSIONS, zone_id=zone_id)
     return service.zone_versions(ctx.site_id, zone_id)
 
 
 @router.post("/plans", response_model=PlanRead, status_code=status.HTTP_201_CREATED)
 def create_plan(body: PlanCreate, ctx: CleaningAccessContext = Depends(get_access_context),
                 service: CleaningService = Depends(get_service)):
-    _require(ctx, "01.configure_zone", zone_id=body.zone_id)
+    _require(ctx, "01.approve_schedule", zone_id=body.zone_id)  # QL lập và phát hành (spec 01.02)
+    try:
+        cadence = Cadence(body.freq, tuple(body.times), timedelta(minutes=body.duration_minutes), tuple(body.weekdays))
+    except CleaningRuleError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _call(lambda: service.create_plan(
-        ctx.site_id, body.zone_id, ctx.user_id,
-        Cadence(body.freq, tuple(body.times), timedelta(minutes=body.duration_minutes), tuple(body.weekdays)),
-        body.first_day, body.last_day, frozenset(body.exclusions)))
+        ctx.site_id, body.zone_id, ctx.user_id, cadence, body.first_day, body.last_day, frozenset(body.exclusions)))
 
 
 def _plan_zone(service: CleaningService, ctx: CleaningAccessContext, plan_id: UUID) -> UUID:
@@ -147,16 +166,13 @@ def create_order(body: OrderCreate, ctx: CleaningAccessContext = Depends(get_acc
 def list_orders(ctx: CleaningAccessContext = Depends(get_access_context),
                 service: CleaningService = Depends(get_service)):
     # Chỉ trả phiếu của vùng mà người dùng có quyền xem (grant theo vùng không lộ vùng khác).
-    orders = [o for o in service.list_orders(ctx.site_id)
-              if any(is_allowed(ctx.grants, ctx.user_id, ctx.site_id, p, ctx.now, ("zone", o.zone_id))
-                     for p in VIEW_PERMISSIONS)]
-    return [_order_read(o) for o in orders]
+    return [_order_read(o, ctx) for o in service.list_orders(ctx.site_id) if _visible(ctx, o)]
 
 
 @router.get("/orders/{order_id}", response_model=OrderRead)
 def get_order(order_id: UUID, ctx: CleaningAccessContext = Depends(get_access_context),
               service: CleaningService = Depends(get_service)):
-    return _order_read(_order_for(ctx, service, order_id, *VIEW_PERMISSIONS))
+    return _order_read(_order_for(ctx, service, order_id, *VIEW_PERMISSIONS), ctx)
 
 
 @router.get("/orders/{order_id}/progress", response_model=ProgressRead)
@@ -229,18 +245,23 @@ def inspect(order_id: UUID, body: InspectBody, ctx: CleaningAccessContext = Depe
 def handover_summary(ctx: CleaningAccessContext = Depends(get_access_context),
                      service: CleaningService = Depends(get_service)):
     groups = service.handover_summary(ctx.site_id)
-    return {g: [_order_read(o) for o in orders if any(
-        is_allowed(ctx.grants, ctx.user_id, ctx.site_id, p, ctx.now, ("zone", o.zone_id))
-        for p in ("01.approve_schedule", "01.update_task"))] for g, orders in groups.items()}
+    return {g: [_order_read(o, ctx) for o in orders if _visible(ctx, o)] for g, orders in groups.items()}
+
+
+def _receiver_eligible(request: Request, ctx: CleaningAccessContext, receiver_id: UUID | None, zone_id: UUID) -> bool:
+    """Người nhận phải có grant còn hiệu lực làm việc tại vùng này (nguồn từ kho xác thực, không từ client)."""
+    repo = getattr(request.app.state, "auth_repo", None)
+    if repo is None or receiver_id is None:
+        return False
+    return is_allowed(repo.grants_for(receiver_id), receiver_id, ctx.site_id, "01.update_task", ctx.now,
+                      ("zone", zone_id))
 
 
 @router.post("/orders/{order_id}/handover", response_model=HandoverResult)
-def hand_over(order_id: UUID, body: HandoverBody, ctx: CleaningAccessContext = Depends(get_access_context),
+def hand_over(order_id: UUID, body: HandoverBody, request: Request,
+              ctx: CleaningAccessContext = Depends(get_access_context),
               service: CleaningService = Depends(get_service)):
-    current = _order_for(ctx, service, order_id, "01.approve_schedule", "01.update_task")
-    manager = is_allowed(ctx.grants, ctx.user_id, ctx.site_id, "01.approve_schedule", ctx.now, ("zone", current.zone_id))
-    if not manager and ctx.user_id not in current.assignees:
-        raise HTTPException(status_code=403, detail="chỉ người đang phụ trách hoặc quản lý mới bàn giao phiếu")
-    order, accepted = _call(lambda: service.hand_over(ctx.site_id, order_id, body.receiver_id,
-                                                      frozenset(body.new_shift_members)))
-    return HandoverResult(order=_order_read(order), accepted=accepted, notify_manager=not accepted)
+    current = _order_for(ctx, service, order_id, "01.approve_schedule")  # QL bàn giao (spec 01.05)
+    eligible = _receiver_eligible(request, ctx, body.receiver_id, current.zone_id)
+    order, accepted = _call(lambda: service.hand_over(ctx.site_id, order_id, body.receiver_id, eligible))
+    return HandoverResult(order=_order_read(order, ctx), accepted=accepted, notify_manager=not accepted)

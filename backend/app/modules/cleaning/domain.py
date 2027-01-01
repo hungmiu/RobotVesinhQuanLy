@@ -1,10 +1,13 @@
 """Quy tắc nghiệp vụ dịch vụ vệ sinh (UC 01.01-01.05): thuần Python, không phụ thuộc DB/HTTP."""
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 from zoneinfo import ZoneInfo
+
+
+UTC = timezone.utc
 
 
 class CleaningRuleError(Exception):
@@ -142,7 +145,7 @@ def expand_cadence(cadence: Cadence, first_day: date, last_day: date, tz: str,
                 start = datetime.combine(day, t, tzinfo=zone)
                 if start.astimezone(ZoneInfo("UTC")).astimezone(zone).replace(tzinfo=None) != start.replace(tzinfo=None):
                     continue  # giờ rơi vào khoảng nhảy giờ mùa: không tồn tại
-                out.append(SlotSpec(start, start + cadence.duration))
+                out.append(SlotSpec(start, (start.astimezone(UTC) + cadence.duration).astimezone(zone)))  # thời lượng thực, không cộng theo giờ tường
         day += timedelta(days=1)
     return out
 

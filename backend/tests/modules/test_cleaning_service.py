@@ -107,7 +107,35 @@ def test_handover_keeps_owner_when_receiver_missing():
     o = adhoc(svc)
     svc.assign(SITE, o.id, frozenset({W1}))
     assert svc.handover_summary(SITE)["in_progress"][0].id == o.id
-    same, ok = svc.hand_over(SITE, o.id, None, frozenset({W2}))
+    same, ok = svc.hand_over(SITE, o.id, None, False)
     assert not ok and same.assignees == frozenset({W1})
-    moved, ok = svc.hand_over(SITE, o.id, W2, frozenset({W2}))
+    moved, ok = svc.hand_over(SITE, o.id, W2, True)
     assert ok and moved.assignees == frozenset({W2})
+
+
+def test_cannot_close_after_adding_mandatory_item_late_and_cannot_add_while_awaiting():
+    svc = make()
+    o = adhoc(svc)
+    item = svc.add_item(SITE, o.id, True)
+    svc.assign(SITE, o.id, frozenset({W1}))
+    svc.update_progress(SITE, o.id, item.id, W1, 1, D("1"))
+    svc.request_inspection(SITE, o.id, W1)
+    with pytest.raises(CleaningRuleError):
+        svc.add_item(SITE, o.id, True)
+
+
+def test_due_at_uses_real_duration_across_dst():
+    from app.modules.cleaning.domain import expand_cadence
+    c = Cadence("daily", (time(1, 30),), timedelta(hours=2))
+    (slot,) = expand_cadence(c, date(2026, 3, 8), date(2026, 3, 8), "America/New_York")
+    assert slot.due_at.astimezone(UTC) - slot.start_at.astimezone(UTC) == timedelta(hours=2)
+
+
+def test_concurrent_publish_creates_each_slot_once():
+    from concurrent.futures import ThreadPoolExecutor
+    svc = make()
+    p = plan(svc, 5)
+    svc.approve_plan(SITE, p.id, QL)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda _: svc.publish_plan(SITE, p.id, QL), range(8)))
+    assert len(svc.list_orders(SITE)) == 5

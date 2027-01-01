@@ -114,7 +114,6 @@ class InspectBody(BaseModel):
 
 class HandoverBody(BaseModel):
     receiver_id: UUID | None = None
-    new_shift_members: list[UUID] = []
 
 
 class HandoverResult(BaseModel):

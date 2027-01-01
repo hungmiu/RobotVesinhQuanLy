@@ -83,12 +83,12 @@ class CleaningService:
             if not within_allowed_hours(version, slot, tz):
                 result.conflicts.append(f"{slot.start_at.isoformat()}: ngoài khung giờ cho phép")
                 continue
-            if self.repo.find_order_by_slot(plan.id, slot.start_at) is not None:
+            order = Order(uuid4(), site_id, plan.zone_id, "scheduled", initial_order_state("scheduled"),
+                          slot.start_at, slot.due_at, actor_id, plan_id=plan.id)
+            if self.repo.insert_order_for_slot(order):  # nguyên tử: (plan_id, start_at) duy nhất
+                result.created += 1
+            else:
                 result.skipped += 1
-                continue
-            self.repo.put_order(Order(uuid4(), site_id, plan.zone_id, "scheduled", initial_order_state("scheduled"),
-                                      slot.start_at, slot.due_at, actor_id, plan_id=plan.id))
-            result.created += 1
         self.repo.put_plan(replace(plan, state=PlanState.PUBLISHED))
         return result
 
@@ -121,8 +121,8 @@ class CleaningService:
 
     def add_item(self, site_id: UUID, order_id: UUID, mandatory: bool) -> Item:
         order = self._order(site_id, order_id)
-        if order.state in (OrderState.CLOSED, OrderState.CANCELLED):
-            raise CleaningRuleError("phiếu đã đóng")
+        if order.state not in (OrderState.NEW, OrderState.ASSIGNED, OrderState.IN_PROGRESS, OrderState.REWORK):
+            raise CleaningRuleError("chỉ thêm phần việc khi phiếu chưa gửi kiểm tra hoặc đóng")
         item = Item(uuid4(), order_id, mandatory, Decimal(0))
         self.repo.put_item(item)
         return item
@@ -196,7 +196,9 @@ class CleaningService:
         order = self._order(site_id, order_id)
         check_independent_inspection(inspector_id, order.assignees | order.workers | {order.created_by})
         items = {i.id: i for i in self.repo.list_items(order_id)}
-        if not accepted:
+        if accepted:  # kiểm tra lại điều kiện hoàn thành tại thời điểm đóng
+            can_request_inspection(list(items.values()), order.required_evidence)
+        else:
             if not rework_item_ids:
                 raise CleaningRuleError("cần chỉ ra phần việc phải làm lại")
             if not rework_item_ids <= items.keys():
@@ -218,12 +220,13 @@ class CleaningService:
         return groups
 
     def hand_over(self, site_id: UUID, order_id: UUID, receiver_id: UUID | None,
-                  new_shift_members: frozenset[UUID]) -> tuple[Order, bool]:
+                  receiver_eligible: bool) -> tuple[Order, bool]:
         """Trả (phiếu, đã nhận). Chưa nhận được thì giữ người cũ; router báo quản lý."""
         order = self._order(site_id, order_id)
         if handover_group(order.state, bool(order.assignees)) is None:
             raise CleaningRuleError("phiếu ở trạng thái này không bàn giao")
-        if not decide_handover(receiver_id, new_shift_members).accepted:
+        members = frozenset({receiver_id}) if receiver_eligible and receiver_id else frozenset()
+        if not decide_handover(receiver_id, members).accepted:
             return order, False
         order = replace(order, assignees=frozenset({receiver_id}), ver=order.ver + 1)
         self.repo.put_order(order)

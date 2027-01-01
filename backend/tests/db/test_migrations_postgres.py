@@ -199,3 +199,40 @@ def test_operations_migration_backfills_source_and_report_scope(tmp_path):
     assert job[0] == site_id
     assert job[1] == "legacy_unavailable"
     assert job[2] > 0
+
+
+def test_operations_migration_reports_legacy_alert_check_violation(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    import uuid
+
+    pgserver = pytest.importorskip("pgserver")
+    server = pgserver.get_server(tmp_path / "legacy_bad_operations", cleanup_mode="stop")
+    uri = server.get_uri()
+    root = Path(__file__).resolve().parents[3]
+    env = {
+        **os.environ,
+        "VCLEAN_DATABASE_URL": uri.replace("postgresql://", "postgresql+psycopg://"),
+        "VCLEAN_SKIP_EXTENSIONS": "1",
+    }
+    migration = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "0007"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert migration.returncode == 0, migration.stderr[-2000:]
+
+    with psycopg.connect(uri) as c:
+        c.execute("set session_replication_role=replica")
+        c.execute("insert into ops.alerts(site_id,rule_id,fingerprint,first_at,last_at,count,state,ack_due) "
+                  "values (%s,%s,'bad-count',now(),now(),0,'open',now()+interval '1 minute')",
+                  (uuid.uuid4(), uuid.uuid4()))
+        c.execute("set session_replication_role=origin")
+
+    upgrade = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert upgrade.returncode != 0
+    assert "0008 operations migration: existing ops.alerts violate ck_ops_alert_state" in upgrade.stderr

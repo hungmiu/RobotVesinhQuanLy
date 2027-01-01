@@ -86,13 +86,12 @@ BEGIN
   END IF;
 END $$;
 
-ALTER TABLE iot.sources ADD COLUMN name text;
+ALTER TABLE iot.sources ADD COLUMN name text NOT NULL DEFAULT '';
 ALTER TABLE iot.sources ADD COLUMN alert_rule_id uuid;
 ALTER TABLE iot.sources ADD COLUMN last_measured_at timestamptz;
 ALTER TABLE iot.sources ADD COLUMN last_received_at timestamptz;
 ALTER TABLE iot.sources ADD COLUMN last_finalized_at timestamptz;
-UPDATE iot.sources SET name = code;
-ALTER TABLE iot.sources ALTER COLUMN name SET NOT NULL;
+UPDATE iot.sources SET name = code WHERE name = '';
 ALTER TABLE iot.sources ALTER COLUMN endpoint_id DROP NOT NULL;
 ALTER TABLE iot.sources ADD CONSTRAINT fk_sources_alert_rule_id
   FOREIGN KEY (site_id, alert_rule_id) REFERENCES ops.rules(site_id, id) ON DELETE RESTRICT;

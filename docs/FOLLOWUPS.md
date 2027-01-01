@@ -71,6 +71,13 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - [ ] Decide how the real BC01–BC08 definition/revision and multi-site job contract should extend `ReportJob`; the current `OPS_SNAPSHOT` definition stores one site snapshot supplied by `ReportDataProvider`.
 - [ ] Confirm report/export retention policy. Until the domain carries an expiry field, repository writes use `as_of + 365 days` for jobs and `requested_at + 365 days` for exports.
 
+## P04 PostgreSQL field repository
+- [x] `PgFieldRepository` persists site-scoped mobile check-ins, evidence metadata, offline receipts, downloaded assignment versions, and operation times. Migration 0009 adds the missing columns/tables, stable insertion order, idempotency constraints and legacy backfills.
+- [ ] When the app wiring is consolidated, construct `connect = connect_from_dsn(settings.database_url)`, `field_repository = PgFieldRepository(connect)`, and `field_service = FieldService(field_repository, work=cleaning_service, file_store=file_store)`, then pass `field_service` and the server-owned `field_access_context_provider` to `create_app(...)`. `work` must call the cleaning owner service; do not replace it with direct `clean` table access. Until P07 supplies a verified device ID in the access context, check-in/offline operations return 503.
+- [ ] Migration 0009 intentionally stops when legacy `mobile.checkins` exist because those rows have no trustworthy performer/device attribution. Reconcile the historical rows before production upgrade; evidence metadata is backfilled from `sys.files` and checked against its site and assignment zone.
+- [ ] Confirm the legacy-required `mobile.checkins.decision` mapping. Current domain only writes validated QR check-ins, so migration 0009 defaults the legacy column to `approved`; manual check-ins still require their own reason and independent reviewer flow.
+- [ ] Review policy for registered mobile devices and replace the current server-verified `device_id` UUID with a composite FK once P07 publishes the authoritative device registration model.
+
 ## T3 operations/resources PG — advisories từ review (kiểm lại sau)
 - operations `list_alerts`: thứ tự đổi từ last_at desc sang thứ tự chèn (cả hai backend); GET /alerts dựa vào thứ tự repo, chưa có test. Cần sort rõ (last_at desc) + test.
 - operations `put_incident` Pg không chặn đổi `kind` (InMemory raise ValueError): thêm `and ops.incidents.kind=excluded.kind` vào WHERE của ON CONFLICT.

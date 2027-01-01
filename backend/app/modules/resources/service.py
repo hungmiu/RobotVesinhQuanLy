@@ -182,8 +182,21 @@ class ResourcesService:
             self.repository.put_roster(roster)
         return roster
 
-    def list_employees(self, org_id: UUID) -> list[Employee]:
-        return self.repository.list_employees(org_id)
+    def list_employees(
+        self, org_id: UUID, *, site_id: UUID | None = None, now: datetime | None = None,
+    ) -> list[Employee]:
+        employees = self.repository.list_employees(org_id)
+        if site_id is None:
+            return employees
+        if now is None:
+            raise ValueError("cần thời điểm máy chủ để lọc nhân viên theo cơ sở")
+        self._aware(now, "thời điểm lọc nhân viên")
+        rostered_ids = {
+            roster.employee_id
+            for roster in self.repository.list_rosters(site_id)
+            if roster.state == "active" and roster.start_at <= now < roster.end_at
+        }
+        return [employee for employee in employees if employee.id in rostered_ids]
 
     def employee_for_user(self, org_id: UUID, user_id: UUID) -> Employee:
         matches = [employee for employee in self.repository.list_employees(org_id) if employee.user_id == user_id]

@@ -19,6 +19,7 @@ from app.modules.resources.router import (
     get_position,
     get_access_context,
     ingest_position,
+    list_employees,
     list_placements,
     verify_rework,
     withdraw_placement,
@@ -190,6 +191,33 @@ def test_qt_cannot_read_or_ingest_employee_positions():
     with pytest.raises(HTTPException) as get_error:
         get_position(employee.id, context=context, service=service)
     assert get_error.value.status_code == 403
+
+
+@pytest.mark.parametrize("role", [Role.VH, Role.VS])
+def test_worker_employee_list_is_limited_to_current_site_shift(role):
+    context, service, employee_a, _, _, _ = setup(role)
+    site_b = uuid4()
+    employee_b = Employee(uuid4(), context.org_id, "EMP-B", "Binh", frozenset({"cleaning"}))
+    shift_b = Shift(uuid4(), site_b, NOW - timedelta(hours=1), NOW + timedelta(hours=2))
+    service.repository.put_employee(employee_b)
+    service.repository.put_shift(shift_b)
+    service.repository.put_roster(
+        Roster(uuid4(), site_b, employee_b.id, shift_b.id, shift_b.start_at, shift_b.end_at),
+    )
+
+    worker_list = list_employees(context=context, service=service)
+    assert {row.id for row in worker_list} == {employee_a.id}
+
+    qt_context = ResourcesAccessContext(
+        context.user_id, context.site_id,
+        [Grant(
+            context.user_id, context.site_id, Role.QT, NOW - timedelta(days=1), None, "active", 1,
+            scopes=frozenset({("site", None)}),
+        )],
+        NOW, context.org_id,
+    )
+    catalog_list = list_employees(context=qt_context, service=service)
+    assert {row.id for row in catalog_list} == {employee_a.id, employee_b.id}
 
 
 def test_position_ingest_requires_owner_and_matching_bound_device():

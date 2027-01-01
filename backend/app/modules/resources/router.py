@@ -114,10 +114,12 @@ def list_employees(
     context: ResourcesAccessContext = Depends(get_access_context),
     service: ResourcesService = Depends(get_resources_service),
 ):
-    _require_any(context, ("02.catalog", "02.assign", "02.record_run", "02.view_runs", "02.maintain_robot"))
+    _require_any(context, ("02.catalog", "02.assign", "02.record_run", "02.accept_part", "02.view_runs", "02.maintain_robot"))
     if context.org_id is None:
         raise HTTPException(status_code=503, detail="resources organization context is not configured")
-    return service.list_employees(context.org_id)
+    if _allowed(context, "02.catalog"):
+        return service.list_employees(context.org_id)
+    return service.list_employees(context.org_id, site_id=context.site_id, now=context.now)
 
 
 @router.post("/employees", response_model=EmployeeRead, status_code=status.HTTP_201_CREATED)

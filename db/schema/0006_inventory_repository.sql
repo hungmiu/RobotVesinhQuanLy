@@ -1,3 +1,34 @@
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM stock.balances
+    WHERE on_hand < 0 OR reserved < 0 OR minimum < 0 OR reserved > on_hand
+  ) THEN
+    RAISE EXCEPTION '0006 inventory migration: existing stock.balances violate ck_balances_nonnegative';
+  END IF;
+  IF EXISTS (SELECT 1 FROM stock.balances WHERE ver < 1) THEN
+    RAISE EXCEPTION '0006 inventory migration: existing stock.balances.ver cannot populate ck_counts_nonnegative';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM stock.transfers
+    WHERE shipped <= 0 OR received < 0 OR received > shipped
+  ) THEN
+    RAISE EXCEPTION '0006 inventory migration: existing stock.transfers violate ck_transfers_quantities';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM stock.counts
+    WHERE expected < 0 OR actual < 0
+  ) THEN
+    RAISE EXCEPTION '0006 inventory migration: existing stock.counts violate ck_counts_nonnegative';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM stock.consumptions
+    WHERE qty < 0 OR held_qty < 0
+  ) THEN
+    RAISE EXCEPTION '0006 inventory migration: existing stock.consumptions violate ck_consumptions_quantities';
+  END IF;
+END $$;
+
 ALTER TABLE stock.documents ADD COLUMN machine_type text;
 ALTER TABLE stock.documents ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE stock.lines ADD COLUMN insert_seq bigint GENERATED ALWAYS AS IDENTITY;
@@ -15,7 +46,7 @@ BEGIN
     LEFT JOIN org.site_groups g ON g.id = s.group_id
     WHERE source.id IS NULL OR destination.id IS NULL
        OR source.site_id <> destination.site_id
-       OR l.id IS NULL OR m.org_id <> g.org_id
+       OR l.id IS NULL OR m.id IS NULL OR g.org_id IS NULL OR m.org_id <> g.org_id
   ) THEN
     RAISE EXCEPTION '0006 inventory migration: stock.transfers contains missing or cross-site warehouse/lot references';
   END IF;

@@ -53,3 +53,4 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - [ ] `GET /api/resources/commands/{request_id}` cho mọi VH cùng cơ sở đọc lệnh của người khác (UUID khó đoán): ràng buộc theo người được giao.
 - [ ] Chuyển kho: `db/schema/0001_initial.sql` bảng `stock.transfers` chưa có `sender_id`, `sender_confirmed_by_id`, `receiver_confirmed_by_id`; phải thêm cột + backfill khi làm migration. Transfer cũ không có sender bị từ chối nhận. `create_transfer`/`receive_transfer` chưa bọc giao dịch (tồn kho có thể lệch khi lỗi giữa chừng).
 - [ ] Quyền đọc: QL (`05.view_targets`) thấy customer toàn org; HT/KT đọc dashboard vận hành rộng; `/balances` dùng quyền thao tác khác để đọc; `X-Device-Id` do client khai (xem QUESTIONS.md).
+- [ ] P06/DB: transfer cũ không có `sender_id` vẫn giữ được lịch sử, nhưng không thể nhận tiếp qua service. Đối soát phiếu cũ theo câu hỏi P06/DB trong `QUESTIONS.md` trước khi cho phép nhận hoặc hủy.

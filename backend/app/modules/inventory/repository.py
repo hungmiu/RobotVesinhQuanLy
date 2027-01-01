@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Protocol
 from uuid import UUID
 
 from .domain import Balance, Consumption, Conversion, Count, InventoryRuleError, Lot, Material, Replenishment, StockDocument, Transfer, Warehouse
+
+
+def _check_numeric_18_4(value: Decimal, label: str) -> None:
+    maximum = Decimal("99999999999999.9999")
+    try:
+        fits_scale = value == value.quantize(Decimal("0.0001"))
+        finite = value.is_finite()
+    except (InvalidOperation, AttributeError):
+        fits_scale = finite = False
+    if not finite or abs(value) > maximum or not fits_scale:
+        raise InventoryRuleError(f"{label} không biểu diễn được chính xác trong numeric(18,4)")
 
 
 class InventoryRepository(Protocol):
@@ -91,6 +102,13 @@ class InMemoryInventoryRepository:
         return self.get_balance(site_id, warehouse_id, lot_id)
 
     def put_balance(self, balance: Balance) -> None:
+        for value, label in ((balance.on_hand, "tồn kho"), (balance.reserved, "lượng giữ chỗ"),
+                             (balance.minimum, "mức tồn tối thiểu")):
+            _check_numeric_18_4(value, label)
+            if value < 0:
+                raise InventoryRuleError(f"{label} không được âm")
+        if balance.reserved > balance.on_hand or balance.version < 1:
+            raise InventoryRuleError("số dư kho không đáp ứng ràng buộc nghiệp vụ")
         if self.get_warehouse(balance.site_id, balance.warehouse_id) is None \
                 or self.get_lot(balance.site_id, balance.lot_id) is None:
             raise InventoryRuleError("kho và lô không thuộc cơ sở")
@@ -107,6 +125,9 @@ class InMemoryInventoryRepository:
         ]
 
     def put_minimum(self, site_id: UUID, warehouse_id: UUID, material_id: UUID, minimum: Decimal) -> None:
+        _check_numeric_18_4(minimum, "mức tồn tối thiểu")
+        if minimum < 0:
+            raise InventoryRuleError("mức tồn tối thiểu không được âm")
         if self.get_warehouse(site_id, warehouse_id) is None or self.get_material(site_id, material_id) is None:
             raise InventoryRuleError("kho và vật tư không thuộc cơ sở")
         self.minimums[(site_id, warehouse_id, material_id)] = minimum
@@ -164,6 +185,9 @@ class InMemoryInventoryRepository:
         return [c for c in self.conversions.values() if c.material_id == material_id and c.pack == pack]
 
     def put_conversion(self, site_id: UUID, conversion: Conversion) -> None:
+        _check_numeric_18_4(conversion.factor, "hệ số quy đổi")
+        if conversion.factor <= 0:
+            raise InventoryRuleError("hệ số quy đổi phải lớn hơn 0")
         if self.get_material(site_id, conversion.material_id) is None:
             raise InventoryRuleError("vật tư không thuộc tổ chức của cơ sở")
         current = self.conversions.get(conversion.id)
@@ -202,6 +226,14 @@ class InMemoryInventoryRepository:
         return self.get_transfer(site_id, transfer_id)
 
     def put_transfer(self, site_id: UUID, transfer: Transfer) -> None:
+        _check_numeric_18_4(transfer.shipped, "lượng điều chuyển")
+        _check_numeric_18_4(transfer.received, "lượng đã nhận")
+        if transfer.shipped <= 0 or transfer.received < 0 or transfer.received > transfer.shipped:
+            raise InventoryRuleError("lượng điều chuyển không đáp ứng ràng buộc nghiệp vụ")
+        if (transfer.sender_id is None) != (transfer.sender_confirmed_by_id is None):
+            raise InventoryRuleError("xác nhận gửi điều chuyển không hợp lệ")
+        if transfer.receiver_confirmed_by_id is not None and transfer.received <= 0:
+            raise InventoryRuleError("xác nhận nhận hàng cần có lượng đã nhận")
         source = self.get_warehouse(site_id, transfer.from_warehouse_id)
         destination = self.get_warehouse(site_id, transfer.to_warehouse_id)
         if source is None or destination is None or self.get_lot(site_id, transfer.lot_id) is None:
@@ -221,6 +253,14 @@ class InMemoryInventoryRepository:
                 if owner_site == site_id and c.issue_id == issue_id]
 
     def put_consumption(self, site_id: UUID, consumption: Consumption) -> None:
+        for value, label in ((consumption.used, "lượng đã dùng"), (consumption.held, "lượng còn giữ"),
+                             (consumption.returned, "lượng đã trả")):
+            if value is not None:
+                _check_numeric_18_4(value, label)
+                if value < 0:
+                    raise InventoryRuleError(f"{label} không được âm")
+        if consumption.status not in {"undetermined", "verified", "discrepancy"}:
+            raise InventoryRuleError("trạng thái tiêu hao không hợp lệ")
         issue_exists = any(
             document.site_id == site_id and document.kind.value == "issue"
             and any(line.id == consumption.issue_id for line in document.lines)
@@ -246,6 +286,14 @@ class InMemoryInventoryRepository:
         return [c for (owner_site, _), c in self.counts.items() if owner_site == site_id]
 
     def put_count(self, site_id: UUID, count: Count) -> None:
+        for value, label in ((count.expected, "tồn sổ kiểm kê"), (count.actual, "số đếm kiểm kê"),
+                             (count.before, "tồn trước điều chỉnh"), (count.after, "tồn sau điều chỉnh")):
+            if value is not None:
+                _check_numeric_18_4(value, label)
+                if value < 0:
+                    raise InventoryRuleError(f"{label} không được âm")
+        if count.balance_version < 1:
+            raise InventoryRuleError("phiên bản số dư kiểm kê không hợp lệ")
         if self.get_warehouse(site_id, count.warehouse_id) is None or self.get_lot(site_id, count.lot_id) is None:
             raise InventoryRuleError("kho hoặc lô kiểm kê không thuộc cơ sở")
         if any(owner_site != site_id and owner_id == count.id for owner_site, owner_id in self.counts):
@@ -256,6 +304,9 @@ class InMemoryInventoryRepository:
         return [r for r in self.replenishments.values() if r.site_id == site_id]
 
     def put_replenishment(self, replenishment: Replenishment) -> None:
+        _check_numeric_18_4(replenishment.quantity, "lượng đề nghị bổ sung")
+        if replenishment.quantity <= 0:
+            raise InventoryRuleError("lượng đề nghị bổ sung phải lớn hơn 0")
         if self.get_warehouse(replenishment.site_id, replenishment.warehouse_id) is None \
                 or self.get_material(replenishment.site_id, replenishment.material_id) is None:
             raise InventoryRuleError("kho và vật tư đề nghị không thuộc cơ sở")

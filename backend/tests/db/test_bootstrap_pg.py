@@ -98,3 +98,35 @@ def test_dev_verifier_rejects_short_secret_and_bad_format():
     assert verifier.verify("dev-secret-123:u") == ("dev", "u")
     assert verifier.verify("dev-secret-123:") is None and verifier.verify("nocolon") is None
     assert verifier.verify("other:u") is None
+
+
+def test_seed_grants_are_never_self_approved(pg_uri, monkeypatch, conn):
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).resolve().parents[3] / "tools" / "seed_dev.py"
+    spec = importlib.util.spec_from_file_location("seed_dev2", path)
+    seed_dev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seed_dev)
+    monkeypatch.setenv("VCLEAN_DATABASE_URL", pg_uri)
+    assert seed_dev.main() == 0
+    bad = conn.execute("select count(*) from iam.approvals a join iam.grants g on g.approval_id=a.id "
+                       "join iam.users u on u.id = g.user_id where u.issuer = 'dev' "
+                       "and (a.reviewer_id = g.user_id or a.maker_id = a.reviewer_id)").fetchone()[0]
+    assert bad == 0
+    assert conn.execute("select count(*) from iam.grants g join iam.users u on u.id=g.user_id where u.issuer='dev'").fetchone()[0] >= 10
+
+
+def test_dev_login_gate_requires_env_dev_and_secret(pg_uri, monkeypatch):
+    from app.main import create_app_from_env
+
+    monkeypatch.setenv("VCLEAN_DATABASE_URL", pg_uri)
+    monkeypatch.setenv("VCLEAN_DEV_LOGIN_SECRET", "dev-secret-123")
+    monkeypatch.delenv("VCLEAN_ENV", raising=False)
+    assert create_app_from_env().state.identity_verifier is None
+    monkeypatch.setenv("VCLEAN_ENV", "prod")
+    assert create_app_from_env().state.identity_verifier is None
+    monkeypatch.setenv("VCLEAN_ENV", "dev")
+    assert create_app_from_env().state.identity_verifier is not None
+    monkeypatch.delenv("VCLEAN_DEV_LOGIN_SECRET")
+    assert create_app_from_env().state.identity_verifier is None

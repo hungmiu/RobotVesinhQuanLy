@@ -2,6 +2,8 @@
 
 Dùng: VCLEAN_DATABASE_URL=... python tools/seed_dev.py   (chạy lại an toàn, không tạo trùng)
 Đăng nhập thử: POST /api/auth/login {"credential": "<VCLEAN_DEV_LOGIN_SECRET>:dev-ql"} (cần VCLEAN_ENV=dev).
+Người lập (dev-seed) và người duyệt (dev-approver) là hai tài khoản riêng, không ai tự duyệt grant của mình;
+seed ghi thẳng approval 'approved' (bỏ qua luồng admin.decide) vì chỉ dùng cho dev.
 Lưu ý: quyền CONDITIONAL (vd 05.approve_obligation, 02.run_robot) không được cấp ở đây; cấp riêng qua grant_permissions.
 """
 import os
@@ -39,6 +41,7 @@ def main() -> int:
             conn, "insert into org.sites(group_id,code,name,timezone,active) "
                   "values (%s,%s,'Cơ sở dev','Asia/Ho_Chi_Minh',true) returning id", (group, TAG))
         maker = ensure_user(conn, "dev-seed", "Dev seed (người lập grant)")
+        approver = ensure_user(conn, "dev-approver", "Dev approver (người duyệt grant, không hưởng quyền nào)")
         system = ensure_user(conn, "dev-system", "Dev system actor")
         out = {}
         for code in ROLES:
@@ -52,7 +55,7 @@ def main() -> int:
                 continue
             approval = one(conn, "insert into iam.approvals(site_id,kind,target_type,target_id,revision,maker_id,"
                                  "reviewer_id,decision) values (%s,'grant','grant',gen_random_uuid(),1,%s,%s,'approved') "
-                                 "returning id", (site, maker, user))
+                                 "returning id", (site, maker, approver))
             grant = one(conn, "insert into iam.grants(site_id,user_id,role_id,valid,approval_id,state,policy_ver) "
                               "values (%s,%s,%s,tstzrange(now() - interval '1 minute', null),%s,'active',1) returning id",
                         (site, user, role, approval))

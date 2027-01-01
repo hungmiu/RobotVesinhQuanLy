@@ -4,6 +4,15 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 
 from app.core.auth import AuthError, AuthRepository, resolve_access
 from app.modules.cleaning.router import CleaningAccessContext
+from app.modules.field.domain import FieldAccessContext
+from app.modules.field.router import router as field_router
+from app.modules.field.service import FieldService
+from app.modules.operations.router import OperationsAccessContext
+from app.modules.operations.router import router as operations_router
+from app.modules.operations.service import OperationsService
+from app.modules.resources.router import ResourcesAccessContext
+from app.modules.resources.router import router as resources_router
+from app.modules.resources.service import ResourcesService
 from app.modules.cleaning.router import router as cleaning_router
 from app.modules.cleaning.service import CleaningService
 from app.modules.inventory.router import InventoryAccessContext
@@ -30,13 +39,43 @@ def _inventory_context(request: Request) -> InventoryAccessContext:
     return InventoryAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.org_id)
 
 
+def _access(request: Request):
+    """Tải AccessContext từ phiên máy chủ; định danh và vai trò không bao giờ lấy từ header do client tự khai."""
+    repo: AuthRepository | None = getattr(request.app.state, "auth_repo", None)
+    if repo is None:
+        raise HTTPException(status_code=503, detail="auth repository is not configured")
+    try:
+        return resolve_access(repo, request.headers.get("Authorization"), request.headers.get("X-Site-Id"),
+                              datetime.now(timezone.utc))
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
 def _cleaning_context(request: Request) -> CleaningAccessContext:
-    inv = _inventory_context(request)
-    return CleaningAccessContext(inv.user_id, inv.site_id, inv.grants, inv.now)
+    ctx = _access(request)
+    return CleaningAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now)
+
+
+def _resources_context(request: Request) -> ResourcesAccessContext:
+    ctx = _access(request)
+    return ResourcesAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.org_id)
+
+
+def _operations_context(request: Request) -> OperationsAccessContext:
+    ctx = _access(request)
+    return OperationsAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.org_id, ctx.session_site_ids)
+
+
+def _field_context(request: Request) -> FieldAccessContext:
+    ctx = _access(request)
+    # device_id chưa được xác minh phía máy chủ nên không lấy từ header (xem docs/QUESTIONS.md).
+    return FieldAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.session_site_ids, ctx.org_id)
 
 
 def create_app(auth_repo: AuthRepository | None = None, inventory_service: InventoryService | None = None,
-               cleaning_service: CleaningService | None = None) -> FastAPI:
+               cleaning_service: CleaningService | None = None, resources_service: ResourcesService | None = None,
+               operations_service: OperationsService | None = None,
+               field_service: FieldService | None = None) -> FastAPI:
     app = FastAPI(title="T10 V-CLEAN")
     app.state.auth_repo = auth_repo
     app.state.inventory_service = inventory_service
@@ -46,6 +85,15 @@ def create_app(auth_repo: AuthRepository | None = None, inventory_service: Inven
     app.state.cleaning_service = cleaning_service
     app.state.cleaning_access_context_provider = _cleaning_context
     app.include_router(cleaning_router)
+    app.state.resources_service = resources_service
+    app.state.resources_access_context_provider = _resources_context
+    app.include_router(resources_router)
+    app.state.operations_service = operations_service
+    app.state.operations_access_context_provider = _operations_context
+    app.include_router(operations_router)
+    app.state.field_service = field_service
+    app.state.field_access_context_provider = _field_context
+    app.include_router(field_router)
     return app
 
 

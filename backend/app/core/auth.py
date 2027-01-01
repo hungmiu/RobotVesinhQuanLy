@@ -32,6 +32,7 @@ class AccessContext:
     site_id: UUID
     grants: list[Grant]
     now: datetime
+    session_site_ids: frozenset[UUID] = frozenset()  # cơ sở mà phiên này được phép (từ grant còn hiệu lực)
 
 
 class AuthRepository(Protocol):
@@ -89,4 +90,5 @@ def resolve_access(repo: AuthRepository, authorization: str | None, site_header:
     org_id = repo.org_for_site(site_id)
     if org_id is None:
         raise AuthError(403, "cơ sở không thuộc tổ chức nào")
-    return AccessContext(record.session.user_id, org_id, site_id, repo.grants_for(record.session.user_id), now)
+    return AccessContext(record.session.user_id, org_id, site_id, repo.grants_for(record.session.user_id), now,
+                         frozenset(record.session.site_ids))

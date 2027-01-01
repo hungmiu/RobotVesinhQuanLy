@@ -37,3 +37,4 @@
 - [P04/A3] Hai thiết bị của cùng người gửi cùng loại thao tác lệch thứ tự có được chấp nhận không? Hiện thao tác có thời điểm cũ hơn thao tác đã ghi bị từ chối; cần chốt quy tắc gom thứ tự liên thiết bị.
 - [P04/A4] Mọi HTTP 401 hiện làm trống hàng đợi ngoại tuyến. Cần xác nhận có áp dụng cho mọi 401 hay chỉ khi phiên đăng nhập hết hạn/không hợp lệ.
 - [P04/A5] Có tải lại gói việc khi còn thao tác “Nhận việc” đang chờ gửi không? Cần chốt cách đối soát thao tác chờ với phiên bản/trạng thái mới trong gói.
+- Nối router (main.py): `device_id` của Field chưa được xác minh phía máy chủ (chưa có bảng thiết bị đã đăng ký), nên context trường để `device_id=None`; cần quy trình đăng ký thiết bị trước khi tin header/thiết bị. `create_app()` mặc định chưa tạo service nào (503) cho tới khi có repository PostgreSQL và luồng đăng nhập cấp token.

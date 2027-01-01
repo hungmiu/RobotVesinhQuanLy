@@ -75,7 +75,7 @@ def test_two_concurrent_issues_cannot_overdraw_or_lose_an_update(pg_inventory_co
         except InventoryRuleError:
             return False
 
-    with ThreadPoolExecutor(max_workers=2) as workers:
+    with ThreadPoolExecutor(max_workers=len(drafts)) as workers:
         outcomes = list(workers.map(post, [draft.id for draft in drafts]))
 
     assert outcomes.count(True) == 5
@@ -93,8 +93,8 @@ def test_concurrent_transfer_receipts_only_add_destination_stock_once(pg_invento
     )
     original_get = backend.repository.get_transfer_for_update
 
-    def delayed_get(transfer_id):
-        result = original_get(transfer_id)
+    def delayed_get(owner_site, transfer_id):
+        result = original_get(owner_site, transfer_id)
         sleep(0.05)
         return result
 

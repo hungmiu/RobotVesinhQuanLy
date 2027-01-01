@@ -15,12 +15,12 @@ def one(conn, sql):
 
 
 def test_head_revision_and_table_count(conn):
-    assert one(conn, "select version_num from alembic_version") == "0010"
+    assert one(conn, "select version_num from alembic_version") == "0011"
     n = one(conn, f"select count(*) from information_schema.tables where table_type='BASE TABLE' "
                   f"and table_schema in {SCHEMAS} and table_name <> 'telemetry_default'")
-    # 0006 adds stock.minimums; 0007 resources tables; 0008 ops.rule_recipients;
-    # 0009 mobile repository tables; 0010 contract.term_sites.
-    assert n == 104
+    # 0006 stock.minimums; 0007 resources tables; 0008 ops.rule_recipients;
+    # 0009 mobile repository tables; 0010 contract.term_sites; 0011 clean.order_people.
+    assert n == 105
 
 
 def test_every_check_and_column_actually_applied(conn):
@@ -43,7 +43,9 @@ def test_every_check_and_column_actually_applied(conn):
                      "ck_contract_customers_values", "ck_contract_contracts_state", "ck_contract_terms_values",
                      "ck_contract_obligations_values", "ck_contract_occurrences_values",
                      "ck_contract_settlements_values", "ck_contract_settlement_lines_values",
-                     "ck_contract_confirmations_values"}
+                     "ck_contract_confirmations_values", "ck_clean_plans_values",
+                     "ck_clean_orders_domain_values", "ck_clean_items_domain_values",
+                     "ck_clean_order_people_role"}
     assert one(conn, "select count(*) from information_schema.columns where table_schema='fleet' "
                      "and table_name='models' and column_name='machine_type'") == 1
     assert one(conn, "select count(*) from information_schema.columns where table_schema='stock' "
@@ -54,6 +56,12 @@ def test_every_check_and_column_actually_applied(conn):
                      "and table_name='assignments' and column_name in ('required_skill','required_capability','obligation_id')") == 3
     assert one(conn, "select count(*) from information_schema.tables where table_schema='fleet' "
                      "and table_name in ('reworks','obligation_run_counts','resource_order')") == 3
+    assert one(conn, "select count(*) from information_schema.columns where table_schema='clean' "
+                     "and table_name='orders' and column_name in ('start_at','plan_id','pending_receiver_id',"
+                     "'required_evidence','inspection_id','inspected_by','insert_seq')") == 7
+    start_at_default = one(conn, "select column_default from information_schema.columns where table_schema='clean' "
+                                "and table_name='orders' and column_name='start_at'")
+    assert "now()" in start_at_default.lower()
     assert one(conn, "select count(*) from information_schema.tables where table_schema='ops' "
                      "and table_name='rule_recipients'") == 1
     assert one(conn, "select count(*) from information_schema.columns where table_schema='report' "
@@ -595,3 +603,40 @@ def test_field_migration_explains_non_object_sync_results(tmp_path):
     )
     assert upgrade.returncode != 0
     assert "0009 field migration: existing mobile.sync_ops contain invalid versions, hashes, states, or non-object results" in upgrade.stderr
+
+
+def test_cleaning_migration_downgrade_and_upgrade_round_trip(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    pgserver = pytest.importorskip("pgserver")
+    server = pgserver.get_server(tmp_path / "cleaning_round_trip", cleanup_mode="stop")
+    uri = server.get_uri()
+    root = Path(__file__).resolve().parents[3]
+    env = {
+        **os.environ,
+        "VCLEAN_DATABASE_URL": uri.replace("postgresql://", "postgresql+psycopg://"),
+        "VCLEAN_SKIP_EXTENSIONS": "1",
+    }
+    base = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "0010"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert base.returncode == 0, base.stderr[-2000:]
+    upgraded = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert upgraded.returncode == 0, upgraded.stderr[-2000:]
+    downgraded = subprocess.run(
+        [sys.executable, "-m", "alembic", "downgrade", "0010"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert downgraded.returncode == 0, downgraded.stderr[-2000:]
+    redone = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env,
+        capture_output=True, text=True,
+    )
+    assert redone.returncode == 0, redone.stderr[-2000:]

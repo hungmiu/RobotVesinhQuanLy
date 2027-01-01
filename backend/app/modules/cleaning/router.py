@@ -21,7 +21,7 @@ from .schemas import (
     PlanCreate, PlanRead, ProgressRead, ProgressUpdate, PublishRead, VerifyComplaint, ZoneVersionCreate,
     ZoneVersionRead,
 )
-from .service import CleaningForbiddenError, CleaningNotFoundError, CleaningService
+from .service import CleaningForbiddenError, CleaningNotFoundError, CleaningService, CleaningUnavailableError
 
 router = APIRouter(prefix="/api/cleaning", tags=["cleaning"])
 
@@ -63,6 +63,8 @@ def _require(ctx: CleaningAccessContext, *permissions: str, zone_id: UUID | None
 def _call(operation):
     try:
         return operation()
+    except CleaningUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except CleaningNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except CleaningForbiddenError as exc:

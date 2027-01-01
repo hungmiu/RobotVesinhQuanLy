@@ -106,6 +106,15 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - `ZoneVersionRef` vẫn phải đọc qua provider `CleaningService`; không dùng `PgContractsRepository.put_zone_version` để ghi bảng `org`.
 - Kiểm tra lại CREATE APP wiring ở `docs/DB_MAPPING.md` khi Claude/P07 nối provider, đặc biệt provider timezone và `OrderResultProvider` theo site/occurrence.
 
+## T3 cleaning PG — việc cần theo dõi
+- [x] `PgCleaningRepository` lưu `clean.plans`, `clean.orders`, `clean.items`, `clean.order_people`, inspections và `org.zone_versions`; migration 0011 có pre-check, backfill, composite site FK, CHECK, FK index và downgrade pre-check.
+- [x] `CleaningService` dùng transaction cho thao tác nhiều bước; ghi repository dùng SAVEPOINT; list trả theo `insert_seq`; lỗi ràng buộc trở thành `CleaningRuleError`, lỗi hạ tầng trở thành HTTP 503.
+- [ ] P05 `CleaningZoneVersionProvider.get_zone_version(zone_version_id)` chưa nhận `site_id`. Adapter P05 nằm ngoài phạm vi sở hữu của task này, nên repository còn giữ exact-ID lookup không scope cho provider cũ. Đổi interface provider và mọi caller sang `(site_id, zone_version_id)` rồi xóa lookup không scope trước khi dùng provider này làm ranh giới tenant.
+- [ ] `Item` chưa mang `service_id`, `qty`, `unit`; hiện repository ghi `NULL`, `1`, `'task'`. Thêm các trường domain/API trước khi cần lập phần việc theo dịch vụ và định mức.
+- [ ] `Order` chưa mang complaint ID/customer; `source='complaint'` chỉ giữ trạng thái xác minh trên order. Chốt quan hệ khi UC 01.03 mở luồng khách hàng gửi phản ánh và xem kết quả.
+- [ ] `Order` chưa mang checklist kiểm tra; hiện inspection lưu checklist JSON rỗng. Thêm checklist và dữ liệu lịch sử bàn giao/kiểm tra khi P01 chốt yêu cầu audit.
+- [ ] Khi Claude nối `main.py`, khởi tạo `connect = connect_from_dsn(settings.database_url)`, `cleaning_repository = PgCleaningRepository(connect)`, `cleaning_service = CleaningService(cleaning_repository, site_timezone_provider)` rồi truyền `cleaning_service` vào `create_app(auth_repo, cleaning_service=cleaning_service)`. Provider timezone phải lấy cấu hình server-side của site.
+
 ## Migration downgrade round-trip review
 - PostgreSQL sạch: `alembic downgrade 0005` từ head chạy xong, nhưng `alembic upgrade head` sau đó dừng ở 0007 vì index `fleet.uq_resources_one_open_placement_per_robot` vẫn còn (`DuplicateTable`). Downgrade 0007 dùng `DROP INDEX` không schema-qualified nên không xóa index trong schema `fleet`. Migration 0007 đã merge; chỉ sửa trong task resources sở hữu migration.
 

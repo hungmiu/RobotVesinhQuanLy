@@ -14,8 +14,8 @@ SITE, ZONE = uuid4(), uuid4()
 QL, OWNER, W1, W2, GS = (uuid4() for _ in range(5))
 
 
-def make(hours=()):
-    svc = CleaningService(InMemoryCleaningRepository(), lambda site: "Asia/Ho_Chi_Minh")
+def make(hours=(), repo=None):
+    svc = CleaningService(repo or InMemoryCleaningRepository(), lambda site: "Asia/Ho_Chi_Minh")
     svc.add_zone_version(ZoneVersion(uuid4(), SITE, ZONE, "Sảnh", D("16"), "tile", T0, hours=hours))
     return svc
 
@@ -28,8 +28,8 @@ def plan(svc, days=3):
     return svc.create_plan(SITE, ZONE, OWNER, cadence(), date(2026, 6, 1), date(2026, 6, 1) + timedelta(days=days - 1))
 
 
-def test_plan_requires_independent_approval_before_publish():
-    svc = make()
+def test_plan_requires_independent_approval_before_publish(cleaning_repository_backend):
+    svc = make(repo=cleaning_repository_backend[1])
     p = plan(svc)
     with pytest.raises(CleaningRuleError):
         svc.publish_plan(SITE, p.id, QL)  # chưa duyệt
@@ -39,18 +39,20 @@ def test_plan_requires_independent_approval_before_publish():
     assert svc.publish_plan(SITE, p.id, QL).created == 3
 
 
-def test_republish_is_idempotent_and_hours_conflicts_reported():
-    svc = make(hours=((time(6, 0), time(7, 0)),))
+def test_republish_is_idempotent_and_hours_conflicts_reported(cleaning_repository_backend):
+    svc = make(hours=((time(6, 0), time(7, 0)),), repo=cleaning_repository_backend[1])
     p = plan(svc, 2)
     svc.approve_plan(SITE, p.id, QL)
     r = svc.publish_plan(SITE, p.id, QL)
     assert r.created == 0 and len(r.conflicts) == 2
-    svc2 = make()
-    p2 = plan(svc2)
-    svc2.approve_plan(SITE, p2.id, QL)
-    svc2.publish_plan(SITE, p2.id, QL)
-    again = svc2.publish_plan(SITE, p2.id, QL)
-    assert (again.created, again.skipped) == (0, 3) and len(svc2.list_orders(SITE)) == 3
+    site2, zone2 = uuid4(), uuid4()
+    svc2 = CleaningService(cleaning_repository_backend[1], lambda _site: "Asia/Ho_Chi_Minh")
+    svc2.add_zone_version(ZoneVersion(uuid4(), site2, zone2, "Sảnh 2", D("16"), "tile", T0))
+    p2 = svc2.create_plan(site2, zone2, OWNER, cadence(), date(2026, 6, 1), date(2026, 6, 3))
+    svc2.approve_plan(site2, p2.id, QL)
+    svc2.publish_plan(site2, p2.id, QL)
+    again = svc2.publish_plan(site2, p2.id, QL)
+    assert (again.created, again.skipped) == (0, 3) and len(svc2.list_orders(site2)) == 3
 
 
 def adhoc(svc, evidence=0):
@@ -58,8 +60,8 @@ def adhoc(svc, evidence=0):
     return svc.create_order(SITE, ZONE, "adhoc", slot, QL, evidence)
 
 
-def test_complaint_needs_verification_before_assignment():
-    svc = make()
+def test_complaint_needs_verification_before_assignment(cleaning_repository_backend):
+    svc = make(repo=cleaning_repository_backend[1])
     slot = SlotSpec(T0 + timedelta(days=10), T0 + timedelta(days=10, hours=1))
     o = svc.create_order(SITE, ZONE, "complaint", slot, QL)
     assert o.state == OrderState.PENDING_VERIFICATION
@@ -69,8 +71,8 @@ def test_complaint_needs_verification_before_assignment():
     assert svc.assign(SITE, o.id, frozenset({W1})).state == OrderState.ASSIGNED
 
 
-def test_full_lifecycle_with_independent_inspection_and_rework():
-    svc = make()
+def test_full_lifecycle_with_independent_inspection_and_rework(cleaning_repository_backend):
+    svc = make(repo=cleaning_repository_backend[1])
     o = adhoc(svc, evidence=1)
     item = svc.add_item(SITE, o.id, True)
     svc.assign(SITE, o.id, frozenset({W1}))
@@ -95,15 +97,15 @@ def test_full_lifecycle_with_independent_inspection_and_rework():
     assert svc.inspect(SITE, o.id, GS, True).state == OrderState.CLOSED
 
 
-def test_other_site_cannot_see_order():
-    svc = make()
+def test_other_site_cannot_see_order(cleaning_repository_backend):
+    svc = make(repo=cleaning_repository_backend[1])
     o = adhoc(svc)
     with pytest.raises(CleaningNotFoundError):
         svc.get_order(uuid4(), o.id)
 
 
-def test_handover_needs_eligible_receiver_and_receiver_confirmation():
-    svc = make()
+def test_handover_needs_eligible_receiver_and_receiver_confirmation(cleaning_repository_backend):
+    svc = make(repo=cleaning_repository_backend[1])
     o = adhoc(svc)
     svc.assign(SITE, o.id, frozenset({W1}))
     assert svc.handover_summary(SITE)["in_progress"][0].id == o.id
@@ -119,8 +121,8 @@ def test_handover_needs_eligible_receiver_and_receiver_confirmation():
     assert moved.assignees == frozenset({W2}) and W1 in moved.workers and moved.pending_receiver is None
 
 
-def test_cannot_close_after_adding_mandatory_item_late_and_cannot_add_while_awaiting():
-    svc = make()
+def test_cannot_close_after_adding_mandatory_item_late_and_cannot_add_while_awaiting(cleaning_repository_backend):
+    svc = make(repo=cleaning_repository_backend[1])
     o = adhoc(svc)
     item = svc.add_item(SITE, o.id, True)
     svc.assign(SITE, o.id, frozenset({W1}))
@@ -137,9 +139,9 @@ def test_due_at_uses_real_duration_across_dst():
     assert slot.due_at.astimezone(UTC) - slot.start_at.astimezone(UTC) == timedelta(hours=2)
 
 
-def test_concurrent_publish_creates_each_slot_once():
+def test_concurrent_publish_creates_each_slot_once(cleaning_repository_backend):
     from concurrent.futures import ThreadPoolExecutor
-    svc = make()
+    svc = make(repo=cleaning_repository_backend[1])
     p = plan(svc, 5)
     svc.approve_plan(SITE, p.id, QL)
     with ThreadPoolExecutor(4) as pool:
@@ -147,8 +149,8 @@ def test_concurrent_publish_creates_each_slot_once():
     assert len(svc.list_orders(SITE)) == 5
 
 
-def test_evidence_submitter_or_previous_assignee_cannot_inspect_after_reassignment():
-    svc = make()
+def test_evidence_submitter_or_previous_assignee_cannot_inspect_after_reassignment(cleaning_repository_backend):
+    svc = make(repo=cleaning_repository_backend[1])
     o = adhoc(svc)
     item = svc.add_item(SITE, o.id, True)
     svc.assign(SITE, o.id, frozenset({W1}))
@@ -160,8 +162,8 @@ def test_evidence_submitter_or_previous_assignee_cannot_inspect_after_reassignme
         svc.inspect(SITE, o.id, W1, True)  # W1 đã gửi bằng chứng
 
 
-def test_duplicate_adhoc_slot_rejected_and_no_evidence_after_close():
-    svc = make()
+def test_duplicate_adhoc_slot_rejected_and_no_evidence_after_close(cleaning_repository_backend):
+    svc = make(repo=cleaning_repository_backend[1])
     o = adhoc(svc)
     with pytest.raises(CleaningRuleError):
         adhoc(svc)

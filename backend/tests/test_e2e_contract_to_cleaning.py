@@ -21,8 +21,8 @@ SITE, ZONE, ORG = uuid4(), uuid4(), uuid4()
 SYSTEM, HD, PD, WORKER, GS, KH, CC = (uuid4() for _ in range(7))
 
 
-def build():
-    cleaning = CleaningService(InMemoryCleaningRepository(), lambda site: "UTC")
+def build(cleaning_repo=None):
+    cleaning = CleaningService(cleaning_repo or InMemoryCleaningRepository(), lambda site: "UTC")
     version = ZoneVersion(uuid4(), SITE, ZONE, "Sảnh", D("16"), "tile", T0)
     cleaning.add_zone_version(version)
     repo = InMemoryContractsRepository()
@@ -49,7 +49,7 @@ def build():
         site_id=SITE, term_id=term.id, zone_version_id=version.id, service_id=uuid4(), code="LAU", unit="luot",
         qty=D("1"), cadence=Cadence("daily", (time(8, 0),), timedelta(hours=1)), criteria={}, maker_id=HD)
     contracts.approve_obligation(site_id=SITE, obligation_id=ob.id, reviewer_id=PD)
-    return cleaning, contracts, contract
+    return cleaning, contracts, contract, version
 
 
 def close_order(cleaning, order_id):
@@ -60,8 +60,8 @@ def close_order(cleaning, order_id):
     return cleaning.inspect(SITE, order_id, GS, True)
 
 
-def test_full_flow_contract_schedule_orders_settlement_and_confirmation():
-    cleaning, contracts, contract = build()
+def test_full_flow_contract_schedule_orders_settlement_and_confirmation(cleaning_repository_backend):
+    cleaning, contracts, contract, _version = build(cleaning_repository_backend[1])
     contracts.create_occurrences(site_id=SITE, contract_id=contract.id, first_day=date(2026, 3, 1),
                                  last_day=date(2026, 3, 3), now=NOW)
     orders = cleaning.list_orders(SITE)
@@ -73,7 +73,7 @@ def test_full_flow_contract_schedule_orders_settlement_and_confirmation():
 
     close_order(cleaning, orders[0].id)  # đạt
     close_order(cleaning, orders[1].id)  # đạt
-    cleaning.repo.put_order(replace(cleaning.get_order(SITE, orders[2].id), state=OrderState.CANCELLED))
+    cleaning.repo.put_order(SITE, replace(cleaning.get_order(SITE, orders[2].id), state=OrderState.CANCELLED))
 
     view = contracts.create_settlement(site_id=SITE, contract_id=contract.id, period_start=date(2026, 3, 1),
                                        period_end=date(2026, 3, 3), maker_id=HD)
@@ -97,8 +97,8 @@ def test_full_flow_contract_schedule_orders_settlement_and_confirmation():
     assert done.settlement.state == SettlementState.CONFIRMED
 
 
-def test_worker_cannot_inspect_contract_order_and_unclosed_orders_count_nothing():
-    cleaning, contracts, contract = build()
+def test_worker_cannot_inspect_contract_order_and_unclosed_orders_count_nothing(cleaning_repository_backend):
+    cleaning, contracts, contract, _version = build(cleaning_repository_backend[1])
     contracts.create_occurrences(site_id=SITE, contract_id=contract.id, first_day=date(2026, 3, 1),
                                  last_day=date(2026, 3, 1), now=NOW)
     (order,) = cleaning.list_orders(SITE)
@@ -113,8 +113,8 @@ def test_worker_cannot_inspect_contract_order_and_unclosed_orders_count_nothing(
     assert view.lines[0].due_qty == D("1") and view.lines[0].accepted_qty == D("0")  # chưa đóng thì chưa tính
 
 
-def test_closed_order_result_carries_the_independent_inspection_id():
-    cleaning, contracts, contract = build()
+def test_closed_order_result_carries_the_independent_inspection_id(cleaning_repository_backend):
+    cleaning, contracts, contract, _version = build(cleaning_repository_backend[1])
     contracts.create_occurrences(site_id=SITE, contract_id=contract.id, first_day=date(2026, 3, 1),
                                  last_day=date(2026, 3, 1), now=NOW)
     (order,) = cleaning.list_orders(SITE)
@@ -125,8 +125,8 @@ def test_closed_order_result_carries_the_independent_inspection_id():
     assert view.lines[0].basis["accepted_inspection_id"] == str(closed.inspection_id)
 
 
-def test_publish_failure_midway_leaves_no_orphan_orders_and_rerun_creates_each_once():
-    cleaning, contracts, contract = build()
+def test_publish_failure_midway_leaves_no_orphan_orders_and_rerun_creates_each_once(cleaning_repository_backend):
+    cleaning, contracts, contract, _version = build(cleaning_repository_backend[1])
     real = cleaning.ensure_order_for_occurrence
     calls = {"n": 0}
 
@@ -147,8 +147,8 @@ def test_publish_failure_midway_leaves_no_orphan_orders_and_rerun_creates_each_o
     assert len(cleaning.list_orders(SITE)) == 3
 
 
-def test_started_order_is_never_discarded_and_foreign_site_occurrence_is_a_clean_error():
-    cleaning, contracts, contract = build()
+def test_started_order_is_never_discarded_and_foreign_site_occurrence_is_a_clean_error(cleaning_repository_backend):
+    cleaning, contracts, contract, version = build(cleaning_repository_backend[1])
     contracts.create_occurrences(site_id=SITE, contract_id=contract.id, first_day=date(2026, 3, 1),
                                  last_day=date(2026, 3, 1), now=NOW)
     (order,) = cleaning.list_orders(SITE)
@@ -157,20 +157,19 @@ def test_started_order_is_never_discarded_and_foreign_site_occurrence_is_a_clean
     from app.modules.cleaning.domain import SlotSpec
 
     other_site = uuid4()
-    cleaning.add_zone_version(ZoneVersion(uuid4(), other_site, uuid4(), "Khác", D("10"), "tile", T0))
-    foreign_version = next(v for (s, _z), vs in cleaning.repo.zone_versions.items() if s == other_site for v in vs)
+    foreign_version = ZoneVersion(uuid4(), other_site, uuid4(), "Khác", D("10"), "tile", T0)
+    cleaning.add_zone_version(foreign_version)
     with pytest.raises(CleaningRuleError):
         cleaning.ensure_order_for_occurrence(other_site, foreign_version.id, order.occurrence_id,
                                              SlotSpec(T0 + timedelta(days=90), T0 + timedelta(days=90, hours=1)), SYSTEM)
 
 
-def test_concurrent_publish_of_same_occurrence_creates_exactly_one_order():
+def test_concurrent_publish_of_same_occurrence_creates_exactly_one_order(cleaning_repository_backend):
     from concurrent.futures import ThreadPoolExecutor
 
     from app.modules.cleaning.domain import SlotSpec
 
-    cleaning, _contracts, _contract = build()
-    version = next(v for vs in cleaning.repo.zone_versions.values() for v in vs)
+    cleaning, _contracts, _contract, version = build(cleaning_repository_backend[1])
     occurrence = uuid4()
     slot = SlotSpec(datetime(2026, 3, 1, 8, tzinfo=UTC), datetime(2026, 3, 1, 9, tzinfo=UTC))
     with ThreadPoolExecutor(8) as pool:

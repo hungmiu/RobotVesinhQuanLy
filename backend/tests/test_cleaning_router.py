@@ -15,7 +15,7 @@ USERS = {role: uuid4() for role in ("QT", "QL", "QL2", "VH", "VH2", "GS", "KH")}
 ROLES = {"QT": Role.QT, "QL": Role.QL, "QL2": Role.QL, "VH": Role.VH, "VH2": Role.VH, "GS": Role.GS, "KH": Role.KH}
 
 
-def build(scoped_vh2=None):
+def build(scoped_vh2=None, cleaning_repo=None):
     auth = InMemoryAuthRepository()
     for name, uid in USERS.items():
         auth.add_session(name, SessionRecord(Session(uid, NOW + timedelta(hours=1), site_ids={SITE}), ORG))
@@ -23,7 +23,7 @@ def build(scoped_vh2=None):
         if name == "VH2" and scoped_vh2:
             scopes = frozenset({("zone", scoped_vh2)})
         auth.add_grant(Grant(uid, SITE, ROLES[name], NOW - timedelta(days=1), None, "active", 1, scopes))
-    service = CleaningService(InMemoryCleaningRepository(), lambda site: "UTC")
+    service = CleaningService(cleaning_repo or InMemoryCleaningRepository(), lambda site: "UTC")
     return TestClient(create_app(auth, cleaning_service=service))
 
 
@@ -43,8 +43,8 @@ def test_unconfigured_service_fails_closed():
     assert r.status_code in (401, 503)
 
 
-def test_roles_gate_zone_plan_and_publish():
-    c = build()
+def test_roles_gate_zone_plan_and_publish(cleaning_repository_backend):
+    c = build(cleaning_repo=cleaning_repository_backend[1])
     zone_version(c)
     body = {"zone_id": str(ZONE), "freq": "daily", "times": ["08:00:00"], "duration_minutes": 60,
             "first_day": "2026-06-01", "last_day": "2026-06-03"}
@@ -61,8 +61,8 @@ def test_roles_gate_zone_plan_and_publish():
     assert call(c, "QL", "POST", f"/plans/{pid}/publish").json()["skipped"] == 3
 
 
-def test_order_lifecycle_over_http_with_assignment_and_independent_inspection():
-    c = build()
+def test_order_lifecycle_over_http_with_assignment_and_independent_inspection(cleaning_repository_backend):
+    c = build(cleaning_repo=cleaning_repository_backend[1])
     zone_version(c)
     slot = {"start_at": "2026-06-10T08:00:00Z", "due_at": "2026-06-10T09:00:00Z"}
     o = call(c, "QL", "POST", "/orders", json={"zone_id": str(ZONE), "source": "adhoc", **slot}).json()
@@ -79,8 +79,8 @@ def test_order_lifecycle_over_http_with_assignment_and_independent_inspection():
     assert call(c, "GS", "POST", f"/orders/{oid}/inspect", json={"accepted": True}).json()["state"] == "closed"
 
 
-def test_zone_scoped_grant_hides_other_zones_and_unknown_site_orders():
-    c = build(scoped_vh2=OTHER_ZONE)
+def test_zone_scoped_grant_hides_other_zones_and_unknown_site_orders(cleaning_repository_backend):
+    c = build(scoped_vh2=OTHER_ZONE, cleaning_repo=cleaning_repository_backend[1])
     zone_version(c)
     slot = {"start_at": "2026-06-10T08:00:00Z", "due_at": "2026-06-10T09:00:00Z"}
     o = call(c, "QL", "POST", "/orders", json={"zone_id": str(ZONE), "source": "adhoc", **slot}).json()
@@ -90,8 +90,8 @@ def test_zone_scoped_grant_hides_other_zones_and_unknown_site_orders():
     assert call(c, "QL", "GET", f"/orders/{uuid4()}").status_code == 404
 
 
-def test_handover_by_unassigned_worker_is_forbidden_and_missing_receiver_notifies():
-    c = build()
+def test_handover_by_unassigned_worker_is_forbidden_and_missing_receiver_notifies(cleaning_repository_backend):
+    c = build(cleaning_repo=cleaning_repository_backend[1])
     zone_version(c)
     slot = {"start_at": "2026-06-10T08:00:00Z", "due_at": "2026-06-10T09:00:00Z"}
     oid = call(c, "QL", "POST", "/orders", json={"zone_id": str(ZONE), "source": "adhoc", **slot}).json()["id"]
@@ -109,8 +109,8 @@ def test_handover_by_unassigned_worker_is_forbidden_and_missing_receiver_notifie
     assert call(c, "VH2", "POST", f"/orders/{oid}/handover/accept").json()["assignees"] == [str(USERS["VH2"])]
 
 
-def test_read_scope_worker_sees_only_assigned_and_customer_only_closed_without_assignees():
-    c = build()
+def test_read_scope_worker_sees_only_assigned_and_customer_only_closed_without_assignees(cleaning_repository_backend):
+    c = build(cleaning_repo=cleaning_repository_backend[1])
     zone_version(c)
     slot = {"start_at": "2026-06-10T08:00:00Z", "due_at": "2026-06-10T09:00:00Z"}
     mine = call(c, "QL", "POST", "/orders", json={"zone_id": str(ZONE), "source": "adhoc", **slot}).json()["id"]
@@ -129,8 +129,8 @@ def test_read_scope_worker_sees_only_assigned_and_customer_only_closed_without_a
     assert call(c, "KH", "GET", f"/orders/{mine}").status_code == 404
 
 
-def test_customer_can_submit_complaint_server_side_time_and_pending_verification():
-    c = build()
+def test_customer_can_submit_complaint_server_side_time_and_pending_verification(cleaning_repository_backend):
+    c = build(cleaning_repo=cleaning_repository_backend[1])
     zone_version(c)
     r = call(c, "KH", "POST", "/complaints", json={"zone_id": str(ZONE)})
     assert r.status_code == 201 and r.json()["state"] == "pending_verification" and r.json()["source"] == "complaint"

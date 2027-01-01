@@ -5,15 +5,15 @@ from uuid import uuid4
 import pytest
 
 from app.modules.inventory.domain import Balance, Conversion, DocumentKind, Lot, Material, Warehouse
-from app.modules.inventory.repository import InMemoryInventoryRepository
 from app.modules.inventory.service import InventoryConflictError, InventoryService
 
 
 @pytest.fixture
-def inventory():
-    repo = InMemoryInventoryRepository()
+def inventory(inventory_backend, inventory_repo):
+    repo = inventory_repo
     service = InventoryService(repo)
     site_id, org_id, user_id = uuid4(), uuid4(), uuid4()
+    inventory_backend.prepare_context(site_id, org_id, user_id)
     warehouse = Warehouse(uuid4(), site_id, "WH-01", "Main store")
     destination = Warehouse(uuid4(), site_id, "WH-02", "Field store")
     material = Material(uuid4(), org_id, "SOAP", "Liquid soap", "L", frozenset())
@@ -265,7 +265,7 @@ def test_expired_lot_stock_does_not_hide_grouped_low_stock_alert(inventory):
         repo.put_lot(new_lot)
     repo.put_balance(Balance(site, warehouse.id, valid_second.id, Decimal("10"), version=4))
     repo.put_balance(Balance(site, warehouse.id, expired.id, Decimal("50"), version=8))
-    balances_before = dict(repo.balances)
+    balances_before = {(b.site_id, b.warehouse_id, b.lot_id): b for b in repo.list_balances(site)}
 
     minimum = service.set_minimum(
         site_id=site, warehouse_id=warehouse.id, material_id=material.id,
@@ -280,8 +280,8 @@ def test_expired_lot_stock_does_not_hide_grouped_low_stock_alert(inventory):
     assert alerts[0].available == Decimal("20")
     assert alerts[0].lot_count == 2
     assert repo.get_minimum(site, warehouse.id, material.id) == Decimal("30")
-    assert repo.balances == balances_before
-    assert len(repo.balances) == 3
+    assert {(b.site_id, b.warehouse_id, b.lot_id): b for b in repo.list_balances(site)} == balances_before
+    assert len(repo.list_balances(site)) == 3
     assert repo.get_balance(site, warehouse.id, lot.id).on_hand == Decimal("10")
     assert repo.get_balance(site, warehouse.id, lot.id).version == 1
     assert repo.get_balance(site, warehouse.id, valid_second.id).on_hand == Decimal("10")
@@ -295,7 +295,7 @@ def test_minimum_stock_is_set_by_warehouse_and_material_and_alerts_group_lots(in
     second_lot = Lot(uuid4(), material.id, "LOT-B", None)
     repo.put_lot(second_lot)
     repo.put_balance(Balance(site, warehouse.id, second_lot.id, Decimal("2")))
-    balances_before = dict(repo.balances)
+    balances_before = {(b.site_id, b.warehouse_id, b.lot_id): b for b in repo.list_balances(site)}
 
     service.set_minimum(site_id=site, warehouse_id=warehouse.id, material_id=material.id,
                         minimum=Decimal("15"))
@@ -304,7 +304,7 @@ def test_minimum_stock_is_set_by_warehouse_and_material_and_alerts_group_lots(in
     second_balance = repo.get_balance(site, warehouse.id, second_lot.id)
     alerts = service.list_low_stock_alerts(site)
     assert repo.get_minimum(site, warehouse.id, material.id) == Decimal("15")
-    assert repo.balances == balances_before
+    assert {(b.site_id, b.warehouse_id, b.lot_id): b for b in repo.list_balances(site)} == balances_before
     assert first_balance.minimum == Decimal("3")
     assert second_balance.minimum == Decimal("0")
     assert len(alerts) == 1

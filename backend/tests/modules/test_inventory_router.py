@@ -9,7 +9,6 @@ import pytest
 
 from app.modules.admin.domain import Grant, Role
 from app.modules.inventory.domain import Balance, DocumentKind, Lot, Material, Warehouse
-from app.modules.inventory.repository import InMemoryInventoryRepository
 from app.modules.inventory.router import (
     InventoryAccessContext,
     create_count,
@@ -36,9 +35,9 @@ from app.modules.inventory.schemas import (
 from app.modules.inventory.service import InventoryService
 
 
-def configured_access(role: Role, permission_scopes: frozenset[str], *, explicit: frozenset[str] = frozenset()):
-    repo = InMemoryInventoryRepository()
+def configured_access(backend, repo, role: Role, permission_scopes: frozenset[str], *, explicit: frozenset[str] = frozenset()):
     site_id, user_id, org_id = uuid4(), uuid4(), uuid4()
+    backend.prepare_context(site_id, org_id, user_id)
     warehouse = Warehouse(uuid4(), site_id, "WH-01", "Main store")
     other_warehouse = Warehouse(uuid4(), site_id, "WH-02", "Second store")
     material = Material(uuid4(), org_id, "SOAP", "Liquid soap", "L", frozenset())
@@ -57,8 +56,8 @@ def configured_access(role: Role, permission_scopes: frozenset[str], *, explicit
     return context, InventoryService(repo), warehouse, other_warehouse
 
 
-def test_stock_read_obeys_warehouse_scope():
-    context, service, warehouse, other = configured_access(Role.TK, frozenset({"06.post_ledger"}))
+def test_stock_read_obeys_warehouse_scope(inventory_backend, inventory_repo):
+    context, service, warehouse, other = configured_access(inventory_backend, inventory_repo, Role.TK, frozenset({"06.post_ledger"}))
     positions = list_balances(warehouse_id=None, context=context, service=service)
     assert [row.warehouse_id for row in positions] == [warehouse.id]
     with pytest.raises(HTTPException) as error:
@@ -66,14 +65,14 @@ def test_stock_read_obeys_warehouse_scope():
     assert error.value.status_code == 403
 
 
-def test_usage_role_can_read_its_scoped_stock_without_post_permission():
-    context, service, warehouse, _ = configured_access(Role.VH, frozenset({"06.report_usage"}))
+def test_usage_role_can_read_its_scoped_stock_without_post_permission(inventory_backend, inventory_repo):
+    context, service, warehouse, _ = configured_access(inventory_backend, inventory_repo, Role.VH, frozenset({"06.report_usage"}))
     rows = list_balances(warehouse_id=None, context=context, service=service)
     assert [row.warehouse_id for row in rows] == [warehouse.id]
 
 
-def test_write_requires_the_specific_stock_permission():
-    context, service, warehouse, _ = configured_access(Role.VH, frozenset({"06.report_usage"}))
+def test_write_requires_the_specific_stock_permission(inventory_backend, inventory_repo):
+    context, service, warehouse, _ = configured_access(inventory_backend, inventory_repo, Role.VH, frozenset({"06.report_usage"}))
     with pytest.raises(HTTPException) as error:
         create_count(
             CountCreate(warehouse_id=warehouse.id, lot_id=uuid4(), actual=Decimal("1")),
@@ -82,14 +81,14 @@ def test_write_requires_the_specific_stock_permission():
     assert error.value.status_code == 403
 
 
-def test_missing_auth_integration_fails_closed():
+def test_missing_auth_integration_fails_closed(inventory_backend):
     with pytest.raises(HTTPException) as error:
         get_access_context(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())))
     assert error.value.status_code == 503
 
 
-def test_minimum_stock_write_requires_catalog_permission_and_groups_low_stock():
-    context, service, warehouse, _ = configured_access(Role.QT, frozenset({"06.catalog"}))
+def test_minimum_stock_write_requires_catalog_permission_and_groups_low_stock(inventory_backend, inventory_repo):
+    context, service, warehouse, _ = configured_access(inventory_backend, inventory_repo, Role.QT, frozenset({"06.catalog"}))
     body = MinimumStockUpdate(warehouse_id=warehouse.id, minimum=Decimal("10"))
 
     result = set_material_minimum(
@@ -105,7 +104,7 @@ def test_minimum_stock_write_requires_catalog_permission_and_groups_low_stock():
     assert alerts[0].lot_count == 1
 
     reader, reader_service, reader_warehouse, _ = configured_access(
-        Role.VH, frozenset({"06.report_usage"})
+        inventory_backend, inventory_repo, Role.VH, frozenset({"06.report_usage"})
     )
     with pytest.raises(HTTPException) as denied:
         set_material_minimum(
@@ -116,8 +115,8 @@ def test_minimum_stock_write_requires_catalog_permission_and_groups_low_stock():
     assert denied.value.status_code == 403
 
 
-def test_count_approval_needs_explicit_conditional_grant_at_router():
-    context, service, warehouse, _ = configured_access(Role.QL, frozenset({"06.approve_diff"}))
+def test_count_approval_needs_explicit_conditional_grant_at_router(inventory_backend, inventory_repo):
+    context, service, warehouse, _ = configured_access(inventory_backend, inventory_repo, Role.QL, frozenset({"06.approve_diff"}))
     maker_id = uuid4()
     count = service.create_count(
         site_id=context.site_id, warehouse_id=warehouse.id,
@@ -139,9 +138,9 @@ def test_count_approval_needs_explicit_conditional_grant_at_router():
     assert approved.state == "approved"
 
 
-def test_count_creator_cannot_approve_through_router_even_with_explicit_grant():
+def test_count_creator_cannot_approve_through_router_even_with_explicit_grant(inventory_backend, inventory_repo):
     context, service, warehouse, _ = configured_access(
-        Role.QL, frozenset({"06.approve_diff"}), explicit=frozenset({"06.approve_diff"})
+        inventory_backend, inventory_repo, Role.QL, frozenset({"06.approve_diff"}), explicit=frozenset({"06.approve_diff"})
     )
     lot_id = service.repository.list_balances(context.site_id)[0].lot_id
     count = service.create_count(
@@ -156,8 +155,8 @@ def test_count_creator_cannot_approve_through_router_even_with_explicit_grant():
     assert "tự duyệt" in error.value.detail
 
 
-def test_site_a_cannot_read_or_write_site_b_inventory():
-    context, service, warehouse_a, _ = configured_access(Role.TK, frozenset({"06.post_ledger"}))
+def test_site_a_cannot_read_or_write_site_b_inventory(inventory_backend, inventory_repo):
+    context, service, warehouse_a, _ = configured_access(inventory_backend, inventory_repo, Role.TK, frozenset({"06.post_ledger"}))
     repo = service.repository
     site_b = uuid4()
     warehouse_b = Warehouse(uuid4(), site_b, "WH-B", "Site B")
@@ -194,8 +193,8 @@ def test_site_a_cannot_read_or_write_site_b_inventory():
     assert sitewide_write_error.value.status_code == 404
 
 
-def test_partial_transfer_receipt_and_return_and_consumption_routes():
-    context, service, source, destination = configured_access(Role.TK, frozenset({"06.post_ledger"}))
+def test_partial_transfer_receipt_and_return_and_consumption_routes(inventory_backend, inventory_repo):
+    context, service, source, destination = configured_access(inventory_backend, inventory_repo, Role.TK, frozenset({"06.post_ledger"}))
     repo = service.repository
     lot_id = repo.list_balances(context.site_id)[0].lot_id
     repo.put_balance(Balance(context.site_id, source.id, lot_id, Decimal("10")))
@@ -245,7 +244,7 @@ def test_partial_transfer_receipt_and_return_and_consumption_routes():
         recipient_id=recipient_id,
     )
     service.post_document(context.site_id, issue.id, today=date(2026, 1, 1))
-    usage_context, _, _, _ = configured_access(Role.VH, frozenset({"06.report_usage"}))
+    usage_context, _, _, _ = configured_access(inventory_backend, inventory_repo, Role.VH, frozenset({"06.report_usage"}))
     usage_context = InventoryAccessContext(recipient_id, context.site_id, [Grant(
         recipient_id, context.site_id, Role.VH,
         usage_context.now - timedelta(days=1), None, "active", 1,
@@ -264,8 +263,8 @@ def test_partial_transfer_receipt_and_return_and_consumption_routes():
     assert returned.state == "posted"
 
 
-def test_consumption_reporter_must_be_issue_recipient_or_assigned_team_or_robot():
-    owner_context, service, warehouse, _ = configured_access(Role.VH, frozenset({"06.report_usage"}))
+def test_consumption_reporter_must_be_issue_recipient_or_assigned_team_or_robot(inventory_backend, inventory_repo):
+    owner_context, service, warehouse, _ = configured_access(inventory_backend, inventory_repo, Role.VH, frozenset({"06.report_usage"}))
     lot_id = service.repository.list_balances(owner_context.site_id)[0].lot_id
     material = service.repository.get_material(service.repository.get_lot(lot_id).material_id)
     issue = service.create_document(
@@ -300,8 +299,8 @@ def test_consumption_reporter_must_be_issue_recipient_or_assigned_team_or_robot(
     assert supervisor_error.value.status_code == 403
 
 
-def test_ql_cannot_report_consumption_even_when_named_as_issue_recipient():
-    stock_context, service, warehouse, _ = configured_access(Role.TK, frozenset({"06.post_ledger"}))
+def test_ql_cannot_report_consumption_even_when_named_as_issue_recipient(inventory_backend, inventory_repo):
+    stock_context, service, warehouse, _ = configured_access(inventory_backend, inventory_repo, Role.TK, frozenset({"06.post_ledger"}))
     repo = service.repository
     lot_id = repo.list_balances(stock_context.site_id)[0].lot_id
     material = repo.get_material(repo.get_lot(lot_id).material_id)
@@ -329,8 +328,8 @@ def test_ql_cannot_report_consumption_even_when_named_as_issue_recipient():
     assert error.value.status_code == 403
 
 
-def test_consumption_allows_issue_team_member_and_technician_assigned_to_robot():
-    stock_context, service, warehouse, _ = configured_access(Role.TK, frozenset({"06.post_ledger"}))
+def test_consumption_allows_issue_team_member_and_technician_assigned_to_robot(inventory_backend, inventory_repo):
+    stock_context, service, warehouse, _ = configured_access(inventory_backend, inventory_repo, Role.TK, frozenset({"06.post_ledger"}))
     repo = service.repository
     lot_id = repo.list_balances(stock_context.site_id)[0].lot_id
     material = repo.get_material(repo.get_lot(lot_id).material_id)
@@ -377,7 +376,7 @@ def test_consumption_allows_issue_team_member_and_technician_assigned_to_robot()
     assert robot_usage.status == "verified"
 
 
-def test_document_create_rejects_client_supplied_machine_type():
+def test_document_create_rejects_client_supplied_machine_type(inventory_backend):
     with pytest.raises(ValidationError, match="machine_type"):
         DocumentCreate(
             warehouse_id=uuid4(), code="OUT", kind=DocumentKind.ISSUE,
@@ -385,8 +384,8 @@ def test_document_create_rejects_client_supplied_machine_type():
         )
 
 
-def test_foreign_org_material_is_not_available_to_inventory_context():
-    context, service, _, _ = configured_access(Role.QT, frozenset({"06.catalog"}))
+def test_foreign_org_material_is_not_available_to_inventory_context(inventory_backend, inventory_repo):
+    context, service, _, _ = configured_access(inventory_backend, inventory_repo, Role.QT, frozenset({"06.catalog"}))
     foreign_material = Material(uuid4(), uuid4(), "FOREIGN", "Foreign item", "each", frozenset())
     service.repository.put_material(foreign_material)
     now = context.now

@@ -326,3 +326,4 @@ class Order:
     required_evidence: int = 0
     pending_receiver: UUID | None = None  # bàn giao chờ người nhận xác nhận
     ver: int = 1
+    occurrence_id: UUID | None = None  # lần đến hạn của nghĩa vụ hợp đồng (UC 05.03); duy nhất

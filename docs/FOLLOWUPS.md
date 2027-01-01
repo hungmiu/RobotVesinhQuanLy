@@ -35,3 +35,9 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - [ ] Không có rate-limit/chống brute-force trên `/api/auth/login` (cần ở reverse proxy hoặc verifier).
 - [ ] Đường dẫn API hiện `/api/<module>`; spec ghi `/api/v1`. Quyết định đổi tiền tố đồng loạt (tất cả router) khi chốt hợp đồng API.
 - [ ] Trigger `trg_users_deactivate_revoke_sessions` (migration 0005) hủy phiên khi user rời `active`; phiên của grant bị thu hồi từng cơ sở được xử lý bằng cách suy cơ sở từ grant còn hiệu lực ở mỗi request.
+
+## Cầu nối P05 <-> P01 (claude/T2-p05-p01)
+- [ ] P01 chưa đo khối lượng thực tế từng phiếu: phiếu ĐÃ ĐÓNG (qua kiểm tra độc lập) được coi là đạt toàn bộ định mức của occurrence (`adapters/contracts_cleaning.py`). Cần trường khối lượng/đơn vị ở kết quả phiếu để đối soát m² chính xác (A3 của review P05).
+- [ ] `CleaningSlotPublisher` tạo phiếu bằng tài khoản hệ thống (`system_actor`); cần định nghĩa tài khoản hệ thống thật khi nối vào `create_app`. Phiếu do hệ thống tạo không ràng buộc "người tạo không được kiểm tra".
+- [ ] Publish/đối soát hiện chạy trong bộ nhớ; với PostgreSQL phải nằm trong cùng giao dịch hoặc dùng outbox để tránh lệch hợp đồng<->phiếu khi lỗi giữa chừng.
+- [ ] `create_app` chưa khởi tạo các service thật và chưa nối CleaningService vào ContractsService (chỉ có trong test e2e).

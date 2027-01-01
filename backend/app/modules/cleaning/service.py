@@ -152,6 +152,26 @@ class CleaningService:
         self.repo.put_order(order)
         return order
 
+    def create_order_for_occurrence(self, site_id: UUID, zone_version_id: UUID, occurrence_id: UUID, slot: SlotSpec,
+                                    created_by: UUID) -> Order:
+        """Phiếu sinh từ lịch hợp đồng (UC 05.03 -> 01.02). Idempotent theo occurrence: gọi lại không tạo trùng."""
+        if slot.due_at <= slot.start_at:
+            raise CleaningRuleError("thời gian phiếu không hợp lệ")
+        version = self.repo.find_zone_version(site_id, zone_version_id)
+        if version is None:
+            raise CleaningNotFoundError("không tìm thấy phiên bản vùng")
+        order = Order(uuid4(), site_id, version.zone_id, "scheduled", OrderState.NEW, slot.start_at, slot.due_at,
+                      created_by, occurrence_id=occurrence_id)
+        if self.repo.insert_order_for_occurrence(order):
+            return order
+        return self.repo.list_orders_for_occurrences(site_id, [occurrence_id])[0]
+
+    def zone_version_by_id(self, version_id: UUID) -> ZoneVersion | None:
+        return self.repo.find_zone_version_any_site(version_id)
+
+    def orders_for_occurrences(self, site_id: UUID, occurrence_ids: list[UUID]) -> list[Order]:
+        return self.repo.list_orders_for_occurrences(site_id, occurrence_ids)
+
     # ----- 01.04 -----
     def _item(self, order_id: UUID, item_id: UUID) -> Item:
         item = next((i for i in self.repo.list_items(order_id) if i.id == item_id), None)

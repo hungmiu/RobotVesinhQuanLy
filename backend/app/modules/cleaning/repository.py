@@ -20,6 +20,10 @@ class CleaningRepository(Protocol):
     def find_order_by_slot(self, plan_id: UUID, start_at: datetime) -> Order | None: ...
     def put_order(self, order: Order) -> None: ...
     def insert_order_for_slot(self, order: Order) -> bool: ...  # False nếu (plan_id, start_at) đã có
+    def insert_order_for_occurrence(self, order: Order) -> bool: ...  # False nếu occurrence đã có phiếu
+    def list_orders_for_occurrences(self, site_id: UUID, occurrence_ids: list[UUID]) -> list[Order]: ...
+    def find_zone_version(self, site_id: UUID, version_id: UUID) -> ZoneVersion | None: ...
+    def find_zone_version_any_site(self, version_id: UUID) -> ZoneVersion | None: ...
     def list_items(self, order_id: UUID) -> list[Item]: ...
     def put_item(self, item: Item) -> None: ...
 
@@ -61,6 +65,32 @@ class InMemoryCleaningRepository:
                 return False
             self.orders[order.id] = order
             return True
+
+    def insert_order_for_occurrence(self, order):
+        with self._lock:
+            if any(o.occurrence_id == order.occurrence_id for o in self.orders.values()):
+                return False
+            self.orders[order.id] = order
+            return True
+
+    def list_orders_for_occurrences(self, site_id, occurrence_ids):
+        wanted = set(occurrence_ids)
+        return [o for o in self.orders.values() if o.site_id == site_id and o.occurrence_id in wanted]
+
+    def find_zone_version(self, site_id, version_id):
+        for (site, _zone), versions in self.zone_versions.items():
+            if site == site_id:
+                found = next((v for v in versions if v.id == version_id), None)
+                if found is not None:
+                    return found
+        return None
+
+    def find_zone_version_any_site(self, version_id):
+        for versions in self.zone_versions.values():
+            found = next((v for v in versions if v.id == version_id), None)
+            if found is not None:
+                return found
+        return None
 
     def put_order(self, order):
         self.orders[order.id] = order

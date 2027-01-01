@@ -1,11 +1,14 @@
 import logging
+import os
 from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from app.core.auth import AuthError, AuthRepository, resolve_access
 from app.core.auth_router import router as auth_router
+from app.core.pg import DatabaseUnavailableError
 from app.core.sessions import IdentityVerifier, SessionStore
 from app.modules.cleaning.router import CleaningAccessContext
 from app.modules.contracts.router import ContractsAccessContext
@@ -102,6 +105,14 @@ def create_app(auth_repo: AuthRepository | None = None, inventory_service: Inven
                session_store: SessionStore | None = None,
                identity_verifier: IdentityVerifier | None = None) -> FastAPI:
     app = FastAPI(title="T10 V-CLEAN")
+
+    @app.exception_handler(DatabaseUnavailableError)
+    def _database_unavailable(request: Request, exc: DatabaseUnavailableError) -> JSONResponse:
+        # Lưới an toàn: lỗi hạ tầng DB lọt từ service (vd tra múi giờ) là 503, không phải 500 và không lộ chi tiết.
+        logger.warning("database unavailable on %s", request.url.path)
+        headers = {"Retry-After": "5"} if getattr(exc, "retryable", False) else None
+        return JSONResponse(status_code=503, content={"detail": "dịch vụ dữ liệu tạm thời không khả dụng"}, headers=headers)
+
     app.state.auth_repo = auth_repo
     app.state.inventory_service = inventory_service
     app.state.inventory_access_context_provider = _inventory_context
@@ -128,4 +139,15 @@ def create_app(auth_repo: AuthRepository | None = None, inventory_service: Inven
     return app
 
 
-app = create_app()
+def create_app_from_env() -> FastAPI:
+    """Có VCLEAN_DATABASE_URL: nối PostgreSQL thật (app.bootstrap); không có: khung rỗng, các router fail closed 503."""
+    dsn = os.environ.get("VCLEAN_DATABASE_URL")
+    if not dsn:
+        return create_app()
+    from app.bootstrap import build_app
+
+    raw_actor = os.environ.get("VCLEAN_SYSTEM_ACTOR_ID")
+    return build_app(dsn, system_actor_id=UUID(raw_actor) if raw_actor else None)
+
+
+app = create_app_from_env()

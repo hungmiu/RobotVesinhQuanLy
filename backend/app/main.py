@@ -1,4 +1,5 @@
 import logging
+import os
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -128,4 +129,15 @@ def create_app(auth_repo: AuthRepository | None = None, inventory_service: Inven
     return app
 
 
-app = create_app()
+def create_app_from_env() -> FastAPI:
+    """Có VCLEAN_DATABASE_URL: nối PostgreSQL thật (app.bootstrap); không có: khung rỗng, các router fail closed 503."""
+    dsn = os.environ.get("VCLEAN_DATABASE_URL")
+    if not dsn:
+        return create_app()
+    from app.bootstrap import build_app
+
+    raw_actor = os.environ.get("VCLEAN_SYSTEM_ACTOR_ID")
+    return build_app(dsn, system_actor_id=UUID(raw_actor) if raw_actor else None)
+
+
+app = create_app_from_env()

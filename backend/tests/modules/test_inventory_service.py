@@ -1,29 +1,30 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from contextlib import contextmanager
 from uuid import uuid4
 
 import pytest
 
-from app.modules.inventory.domain import Balance, Conversion, DocumentKind, Lot, Material, Warehouse
-from app.modules.inventory.repository import InMemoryInventoryRepository
-from app.modules.inventory.service import InventoryConflictError, InventoryService
+from app.modules.inventory.domain import Balance, Conversion, DocumentKind, DocumentLine, DocumentState, Lot, Material, StockDocument, Warehouse
+from app.modules.inventory.service import InventoryConflictError, InventoryService, InventoryUnavailableError, _atomic
 
 
 @pytest.fixture
-def inventory():
-    repo = InMemoryInventoryRepository()
+def inventory(inventory_backend, inventory_repo):
+    repo = inventory_repo
     service = InventoryService(repo)
     site_id, org_id, user_id = uuid4(), uuid4(), uuid4()
+    inventory_backend.prepare_context(site_id, org_id, user_id)
     warehouse = Warehouse(uuid4(), site_id, "WH-01", "Main store")
     destination = Warehouse(uuid4(), site_id, "WH-02", "Field store")
     material = Material(uuid4(), org_id, "SOAP", "Liquid soap", "L", frozenset())
     lot = Lot(uuid4(), material.id, "LOT-A", None)
     repo.put_warehouse(warehouse)
     repo.put_warehouse(destination)
-    repo.put_material(material)
-    repo.put_lot(lot)
+    repo.put_material(org_id, material)
+    repo.put_lot(site_id, lot)
     repo.put_balance(Balance(site_id, warehouse.id, lot.id, Decimal("10"), Decimal("0"), Decimal("3")))
-    repo.put_conversion(Conversion(uuid4(), material.id, "can-5l", Decimal("5"), datetime(2025, 1, 1, tzinfo=timezone.utc)))
+    repo.put_conversion(site_id, Conversion(uuid4(), material.id, "can-5l", Decimal("5"), datetime(2025, 1, 1, tzinfo=timezone.utc)))
     return repo, service, site_id, user_id, warehouse, destination, material, lot
 
 
@@ -42,6 +43,28 @@ def test_draft_does_not_change_stock_and_reposting_is_idempotent(inventory):
     assert repo.get_balance(site, warehouse.id, lot.id).on_hand == Decimal("20")
 
 
+def test_document_and_line_order_matches_insert_order_inside_one_transaction(inventory):
+    repo, _, site, actor, warehouse, _, _, lot = inventory
+    expected = []
+    with repo.transaction():
+        for document_index in range(6):
+            document_id = uuid4()
+            lines = tuple(
+                DocumentLine(uuid4(), lot.id, Decimal("1"), Decimal("1"), Decimal("1"))
+                for _ in range(2)
+            )
+            document = StockDocument(
+                document_id, site, warehouse.id, f"ORDER-{document_index}", DocumentKind.RECEIPT,
+                DocumentState.DRAFT, actor, lines,
+            )
+            repo.put_document(document)
+            expected.append((document.code, tuple(line.id for line in lines)))
+
+    actual = [(document.code, tuple(line.id for line in document.lines)) for document in repo.list_documents(site)
+              if document.code.startswith("ORDER-")]
+    assert actual == expected
+
+
 def test_issue_checks_available_quantity_not_just_on_hand(inventory):
     repo, service, site, actor, warehouse, _, _, lot = inventory
     draft = service.create_document(
@@ -55,8 +78,8 @@ def test_issue_checks_available_quantity_not_just_on_hand(inventory):
 
 def test_compatible_robot_issue_uses_site_scoped_resources_lookup(inventory):
     repo, _, site, actor, warehouse, _, material, lot = inventory
-    repo.put_material(Material(material.id, material.org_id, material.code, material.name, material.base_unit,
-                               frozenset({"scrubber"})))
+    repo.put_material(material.org_id, Material(material.id, material.org_id, material.code, material.name, material.base_unit,
+                                                frozenset({"scrubber"})))
     robot_id = uuid4()
     calls = []
 
@@ -110,6 +133,18 @@ def test_transfer_decrements_source_and_only_increments_destination_on_receipt(i
     assert repo.get_balance(site, destination.id, lot.id).on_hand == Decimal("3")
     receipt = repo.get_document_by_code(site, "RCV-1")
     assert receipt.transfer_id == transfer.id
+
+
+def test_transfer_sender_cannot_receive_without_router(inventory):
+    repo, service, site, sender, warehouse, destination, _, lot = inventory
+    transfer = service.create_transfer(
+        site, warehouse.id, destination.id, lot.id, Decimal("2"), actor_id=sender,
+    )
+
+    with pytest.raises(ValueError, match="không được tự xác nhận"):
+        service.receive_transfer(site, transfer.id, Decimal("1"), code="RCV-SELF", actor_id=sender)
+
+    assert repo.get_balance(site, destination.id, lot.id) is None
 
 
 def test_return_and_usage_reconcile_issue_without_double_decrementing_stock(inventory):
@@ -262,10 +297,10 @@ def test_expired_lot_stock_does_not_hide_grouped_low_stock_alert(inventory):
     expired = Lot(uuid4(), material.id, "LOT-EXPIRED", date(2020, 1, 1))
     unused = Lot(uuid4(), material.id, "LOT-UNUSED", None)
     for new_lot in (valid_second, expired, unused):
-        repo.put_lot(new_lot)
+        repo.put_lot(site, new_lot)
     repo.put_balance(Balance(site, warehouse.id, valid_second.id, Decimal("10"), version=4))
     repo.put_balance(Balance(site, warehouse.id, expired.id, Decimal("50"), version=8))
-    balances_before = dict(repo.balances)
+    balances_before = {(b.site_id, b.warehouse_id, b.lot_id): b for b in repo.list_balances(site)}
 
     minimum = service.set_minimum(
         site_id=site, warehouse_id=warehouse.id, material_id=material.id,
@@ -280,8 +315,8 @@ def test_expired_lot_stock_does_not_hide_grouped_low_stock_alert(inventory):
     assert alerts[0].available == Decimal("20")
     assert alerts[0].lot_count == 2
     assert repo.get_minimum(site, warehouse.id, material.id) == Decimal("30")
-    assert repo.balances == balances_before
-    assert len(repo.balances) == 3
+    assert {(b.site_id, b.warehouse_id, b.lot_id): b for b in repo.list_balances(site)} == balances_before
+    assert len(repo.list_balances(site)) == 3
     assert repo.get_balance(site, warehouse.id, lot.id).on_hand == Decimal("10")
     assert repo.get_balance(site, warehouse.id, lot.id).version == 1
     assert repo.get_balance(site, warehouse.id, valid_second.id).on_hand == Decimal("10")
@@ -293,9 +328,9 @@ def test_expired_lot_stock_does_not_hide_grouped_low_stock_alert(inventory):
 def test_minimum_stock_is_set_by_warehouse_and_material_and_alerts_group_lots(inventory):
     repo, service, site, _, warehouse, _, material, lot = inventory
     second_lot = Lot(uuid4(), material.id, "LOT-B", None)
-    repo.put_lot(second_lot)
+    repo.put_lot(site, second_lot)
     repo.put_balance(Balance(site, warehouse.id, second_lot.id, Decimal("2")))
-    balances_before = dict(repo.balances)
+    balances_before = {(b.site_id, b.warehouse_id, b.lot_id): b for b in repo.list_balances(site)}
 
     service.set_minimum(site_id=site, warehouse_id=warehouse.id, material_id=material.id,
                         minimum=Decimal("15"))
@@ -304,7 +339,7 @@ def test_minimum_stock_is_set_by_warehouse_and_material_and_alerts_group_lots(in
     second_balance = repo.get_balance(site, warehouse.id, second_lot.id)
     alerts = service.list_low_stock_alerts(site)
     assert repo.get_minimum(site, warehouse.id, material.id) == Decimal("15")
-    assert repo.balances == balances_before
+    assert {(b.site_id, b.warehouse_id, b.lot_id): b for b in repo.list_balances(site)} == balances_before
     assert first_balance.minimum == Decimal("3")
     assert second_balance.minimum == Decimal("0")
     assert len(alerts) == 1
@@ -337,9 +372,44 @@ def test_count_approval_is_independent_and_replenishment_is_not_stock(inventory)
 
 
 def test_catalog_rejects_overlapping_conversion_period(inventory):
-    _, service, _, _, _, _, material, _ = inventory
+    _, service, site, _, _, _, material, _ = inventory
     with pytest.raises(InventoryConflictError, match="trùng"):
-        service.add_conversion(Conversion(
+        service.add_conversion(site, Conversion(
             uuid4(), material.id, "can-5l", Decimal("4"),
             datetime(2026, 1, 1, tzinfo=timezone.utc),
         ))
+
+
+@pytest.mark.parametrize(
+    ("retryable", "always_fail", "expected_attempts"),
+    [(True, False, 2), (True, True, 2), (False, True, 1)],
+)
+def test_atomic_retries_only_one_retryable_database_abort(retryable, always_fail, expected_attempts):
+    class FlakyRepository:
+        attempts = 0
+
+        @contextmanager
+        def transaction(self):
+            yield
+
+        def write(self):
+            self.attempts += 1
+            if always_fail or self.attempts == 1:
+                raise InventoryUnavailableError("private database detail", retryable=retryable)
+            return "saved"
+
+    class Probe:
+        def __init__(self):
+            self.repository = FlakyRepository()
+
+        @_atomic
+        def save(self):
+            return self.repository.write()
+
+    probe = Probe()
+    if always_fail:
+        with pytest.raises(InventoryUnavailableError):
+            probe.save()
+    else:
+        assert probe.save() == "saved"
+    assert probe.repository.attempts == expected_attempts

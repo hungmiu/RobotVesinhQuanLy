@@ -20,6 +20,10 @@ class InventoryRuleError(ValueError):
     """A stock operation violates a domain invariant."""
 
 
+class InventoryConflictError(InventoryRuleError):
+    """A stock write conflicts with an existing business record."""
+
+
 class DocumentKind(StrEnum):
     RECEIPT = "receipt"
     ISSUE = "issue"

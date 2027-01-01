@@ -3,12 +3,16 @@
 Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent tự chạy liên tục. Câu hỏi cần người dùng quyết định nằm ở `docs/QUESTIONS.md`; file này là danh sách việc kỹ thuật để kiểm lại.
 
 ## Tích hợp / hạ tầng
-- [ ] Chưa có repository PostgreSQL cho các module nghiệp vụ (chỉ `core/auth_pg.py` dùng Postgres thật). `create_app()` mặc định trả 503 cho mọi route nghiệp vụ.
+- [ ] Repository PostgreSQL cho module inventory đã có ở T3; các module nghiệp vụ còn lại chưa nối. `create_app()` vẫn cần nhận service của từng module khi Claude tích hợp `main.py`.
 - [ ] Đăng nhập: đã có cấp/thu hồi phiên phía máy chủ (`core/sessions.py`, `/api/auth/login|logout`, PG thật) nhưng CHƯA có IdentityVerifier thật (OIDC/SSO; `iam.users` dùng issuer+subject, không lưu mật khẩu) nên `/api/auth/login` trả 503 mặc định. Chưa có API khóa tài khoản/grant (07.01, 07.03–07.06); `revoke_user_sessions` đã sẵn cho khóa tài khoản. Không có rate-limit/chống brute-force trên login (thuộc verifier/reverse proxy). Cần chọn IdP.
 - [ ] `device_id` của Field lấy từ header `X-Device-Id` (UUID do client khai, đã kiểm định dạng) và CHỈ dùng tách hàng đợi/idempotency theo (cơ sở, người dùng, thiết bị); không bao giờ dùng để cấp quyền. Spec không có bảng đăng ký thiết bị (mobile.* chỉ 4 bảng); nếu cần chặn thiết bị thất lạc/thu hồi từng thiết bị thì phải thêm bảng + luồng đăng ký (cần quyết định).
 - [ ] Múi giờ cơ sở (`site_timezone`) chưa nối `org.sites`.
 - [ ] Dev Postgres (`pgserver`) thiếu `btree_gist`: `VCLEAN_SKIP_EXTENSIONS=1` chỉ dùng dev/test; ràng buộc EXCLUDE, RLS, partition telemetry theo tháng chưa làm. Staging/production phải bỏ cờ này.
 - [ ] Worker ghi freshness; verifier năng lực robot (02.04); nguồn `machine_type` cho P06.
+
+## P06 PostgreSQL repository
+- [x] T3-inventory-pg: `PgInventoryRepository` lưu UC 06.01–06.05 trên schema `stock`; migration `0006` bổ sung xác nhận chuyển kho, trạng thái kiểm kê, snapshot `balance_ver`, dữ liệu tiêu hao và mức tồn theo kho/vật tư. Service dùng transaction `READ COMMITTED`; số dư và phiếu điều chuyển được khóa trước khi cập nhật.
+- [ ] Khi Claude nối `main.py`, khởi tạo `connect = connect_from_dsn(settings.database_url)`, `inventory_repository = PgInventoryRepository(connect)`, `inventory_service = InventoryService(inventory_repository)` rồi truyền `inventory_service` vào `create_app(auth_repo, inventory_service, ...)`. Chi tiết cột xem `docs/DB_MAPPING.md`; dùng chung factory transaction giữa các repository.
 
 ## Nghiệp vụ chưa đầy đủ
 - [ ] P01: lịch sử bàn giao/kiểm tra/làm lại chưa lưu; KH chưa xem được phiếu (Order chưa gắn khách hàng/hợp đồng, chờ P05); chưa có dữ liệu ca để kiểm "thuộc ca mới".
@@ -49,3 +53,4 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - [ ] `GET /api/resources/commands/{request_id}` cho mọi VH cùng cơ sở đọc lệnh của người khác (UUID khó đoán): ràng buộc theo người được giao.
 - [ ] Chuyển kho: `db/schema/0001_initial.sql` bảng `stock.transfers` chưa có `sender_id`, `sender_confirmed_by_id`, `receiver_confirmed_by_id`; phải thêm cột + backfill khi làm migration. Transfer cũ không có sender bị từ chối nhận. `create_transfer`/`receive_transfer` chưa bọc giao dịch (tồn kho có thể lệch khi lỗi giữa chừng).
 - [ ] Quyền đọc: QL (`05.view_targets`) thấy customer toàn org; HT/KT đọc dashboard vận hành rộng; `/balances` dùng quyền thao tác khác để đọc; `X-Device-Id` do client khai (xem QUESTIONS.md).
+- [ ] P06/DB: transfer cũ không có `sender_id` vẫn giữ được lịch sử, nhưng không thể nhận tiếp qua service. Đối soát phiếu cũ theo câu hỏi P06/DB trong `QUESTIONS.md` trước khi cho phép nhận hoặc hủy.

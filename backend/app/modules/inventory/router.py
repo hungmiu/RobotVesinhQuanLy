@@ -42,7 +42,7 @@ from .schemas import (
     TransferRead,
     TransferReceiptCreate,
 )
-from .service import InventoryNotFoundError, InventoryService
+from .service import InventoryNotFoundError, InventoryService, InventoryUnavailableError
 
 
 router = APIRouter(prefix="/api/inventory", tags=["inventory"])
@@ -122,6 +122,12 @@ def _call(operation):
         return operation()
     except InventoryNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except InventoryUnavailableError:
+        raise HTTPException(
+            status_code=503,
+            detail="dịch vụ vật tư tạm thời không khả dụng",
+            headers={"Retry-After": "1"},
+        ) from None
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -202,9 +208,9 @@ def create_conversion(
     service: InventoryService = Depends(get_inventory_service),
 ):
     _require(context, "06.catalog")
-    material_org_id = _call(lambda: service.material_org_id(material_id))
+    material_org_id = _call(lambda: service.material_org_id(context.site_id, material_id))
     _require_org(context, material_org_id)
-    return _call(lambda: service.add_conversion(
+    return _call(lambda: service.add_conversion(context.site_id,
         Conversion(uuid4(), material_id, body.pack, body.factor, body.valid_from, body.valid_to)
     ))
 
@@ -217,7 +223,7 @@ def set_material_minimum(
     service: InventoryService = Depends(get_inventory_service),
 ):
     _require(context, "06.catalog", body.warehouse_id)
-    material_org_id = _call(lambda: service.material_org_id(material_id))
+    material_org_id = _call(lambda: service.material_org_id(context.site_id, material_id))
     _require_org(context, material_org_id)
     return _call(lambda: service.set_minimum(
         site_id=context.site_id, warehouse_id=body.warehouse_id,
@@ -232,10 +238,10 @@ def create_lot(
     service: InventoryService = Depends(get_inventory_service),
 ):
     _require(context, "06.post_ledger")
-    material_org_id = _call(lambda: service.material_org_id(body.material_id))
+    material_org_id = _call(lambda: service.material_org_id(context.site_id, body.material_id))
     _require_org(context, material_org_id)
     lot = Lot(uuid4(), body.material_id, body.code, body.expires_on)
-    return _call(lambda: service.add_lot(lot))
+    return _call(lambda: service.add_lot(context.site_id, lot))
 
 
 @router.post("/documents", response_model=DocumentRead, status_code=status.HTTP_201_CREATED)
@@ -245,7 +251,7 @@ def create_document(
     service: InventoryService = Depends(get_inventory_service),
 ):
     _require(context, "06.post_ledger", body.warehouse_id)
-    _require_org(context, _call(lambda: service.lot_org_id(body.lot_id)))
+    _require_org(context, _call(lambda: service.lot_org_id(context.site_id, body.lot_id)))
     return _call(lambda: service.create_document(
         site_id=context.site_id, warehouse_id=body.warehouse_id, code=body.code,
         kind=body.kind, actor_id=context.user_id, lot_id=body.lot_id, quantity=body.quantity,
@@ -284,7 +290,7 @@ def create_transfer(
     service: InventoryService = Depends(get_inventory_service),
 ):
     _require(context, "06.post_ledger", body.from_warehouse_id)
-    _require_org(context, _call(lambda: service.lot_org_id(body.lot_id)))
+    _require_org(context, _call(lambda: service.lot_org_id(context.site_id, body.lot_id)))
     return _call(lambda: service.create_transfer(
         context.site_id, body.from_warehouse_id, body.to_warehouse_id, body.lot_id, body.quantity,
         actor_id=context.user_id, transfer_id=body.id,
@@ -346,7 +352,7 @@ def create_count(
     service: InventoryService = Depends(get_inventory_service),
 ):
     _require(context, "06.post_ledger", body.warehouse_id)
-    _require_org(context, _call(lambda: service.lot_org_id(body.lot_id)))
+    _require_org(context, _call(lambda: service.lot_org_id(context.site_id, body.lot_id)))
     return _call(lambda: service.create_count(
         site_id=context.site_id, warehouse_id=body.warehouse_id, lot_id=body.lot_id,
         actual=body.actual, counted_by=context.user_id,
@@ -389,7 +395,7 @@ def create_replenishment(
     service: InventoryService = Depends(get_inventory_service),
 ):
     _require(context, "06.post_ledger", body.warehouse_id)
-    _require_org(context, _call(lambda: service.material_org_id(body.material_id)))
+    _require_org(context, _call(lambda: service.material_org_id(context.site_id, body.material_id)))
     return _call(lambda: service.request_replenishment(
         site_id=context.site_id, warehouse_id=body.warehouse_id, material_id=body.material_id,
         quantity=body.quantity, maker_id=context.user_id,

@@ -46,8 +46,8 @@ class ContractsService:
         *,
         site_timezone: Callable[[UUID], str] | None = None,
         zone_version_provider: ZoneVersionProvider | None = None,
-        slot_publisher=None,
-        order_result_provider=None,
+        slot_publisher: SlotPublisher | None = None,
+        order_result_provider: OrderResultProvider | None = None,
     ) -> None:
         self.repository = repository
         self.site_timezone = site_timezone
@@ -192,6 +192,8 @@ class ContractsService:
     ) -> SchedulePreview:
         if last_day < first_day:
             raise ContractsRuleError("kỳ sinh lịch: ngày kết thúc trước ngày bắt đầu")
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ContractsDependencyUnavailable("server time must include timezone information")
         if self.site_timezone is None:
             raise ContractsDependencyUnavailable("site timezone provider is not configured")
         contract = self._contract_at_site(contract_id, site_id)
@@ -241,9 +243,11 @@ class ContractsService:
         # A new approved term can make future planned entries for the same service
         # series obsolete. Keep those entries intact and surface them for an explicit adjustment.
         obligations_by_id = {row.id: row for row in eligible}
-        candidate_slot_times = {row.slot_at for row in candidates}
         for candidate in candidates:
             current_obligation = obligations_by_id[candidate.obligation_id]
+            replacement_slot_times = {
+                row.slot_at for row in candidates if row.obligation_id == current_obligation.id
+            }
             for prior in eligible:
                 if prior.id == current_obligation.id or not (
                     prior.site_id == current_obligation.site_id
@@ -255,7 +259,7 @@ class ContractsService:
                 for occurrence in old:
                     if occurrence.obligation_id != prior.id or occurrence.slot_at < now:
                         continue
-                    if period_start <= occurrence.slot_at < period_end and occurrence.slot_at not in candidate_slot_times:
+                    if period_start <= occurrence.slot_at < period_end and occurrence.slot_at not in replacement_slot_times:
                         needs_change_ids.add(occurrence.id)
 
         proposed = created_rows

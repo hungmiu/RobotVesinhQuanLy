@@ -210,3 +210,9 @@ class SettlementRead(ApiModel):
 
 class SettlementReopen(ApiModel):
     reason: str = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_reason(self):
+        if not self.reason.strip():
+            raise ValueError("mở lại kỳ phải có lý do")
+        return self

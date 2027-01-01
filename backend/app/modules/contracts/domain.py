@@ -216,6 +216,8 @@ def validate_term_window(contract: Contract, term: Term) -> None:
 
 def term_at(contract: Contract, terms: Iterable[Term], at: datetime) -> Term | None:
     """Return the approved half-open term applying to ``at`` for this contract."""
+    if at.tzinfo is None or at.utcoffset() is None:
+        raise ContractsRuleError("thời điểm tra phụ lục phải có múi giờ")
     matches = [
         item for item in terms
         if item.contract_id == contract.id and item.state is TermState.APPROVED

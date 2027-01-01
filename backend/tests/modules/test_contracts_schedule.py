@@ -160,3 +160,48 @@ def test_preview_requires_timezone_and_valid_period():
             last_day=date(2026, 1, 2), now=datetime(2025, 12, 1, tzinfo=UTC),
         )
 
+
+def test_new_approved_appendix_reports_future_schedule_adjustment_and_keeps_old_occurrence():
+    repo, service, _, site_id, user_id, _, contract, _ = setup_service()
+    service.slot_publisher = RecordingPublisher()
+    first_term = service.add_term(
+        contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
+        valid_to=datetime(2026, 7, 1, tzinfo=UTC), maker_id=user_id,
+    )
+    service.approve_term(contract_id=contract.id, term_id=first_term.id, approver_id=user_id)
+    zone_version_id = next(iter(repo.zone_versions))
+    service_id = uuid4()
+    prior = service.create_obligation(
+        site_id=site_id, term_id=first_term.id, zone_version_id=zone_version_id, service_id=service_id,
+        code="SERIES", unit="m2", qty=Decimal("20"),
+        cadence=Cadence("daily", (time(8),), timedelta(minutes=30)), criteria={}, maker_id=user_id,
+    )
+    service.approve_obligation(site_id=site_id, obligation_id=prior.id, reviewer_id=uuid4())
+    service.create_occurrences(
+        site_id=site_id, contract_id=contract.id, first_day=date(2026, 6, 30), last_day=date(2026, 6, 30),
+        now=datetime(2026, 6, 1, tzinfo=UTC),
+    )
+    old_occurrence = repo.list_occurrences(site_id, contract.id)[0]
+    next_term = service.add_term(
+        contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 7, 1, tzinfo=UTC),
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=user_id,
+    )
+    service.approve_term(contract_id=contract.id, term_id=next_term.id, approver_id=user_id)
+    replacement = service.create_obligation(
+        site_id=site_id, term_id=next_term.id, zone_version_id=zone_version_id, service_id=service_id,
+        code="SERIES", unit="m2", qty=Decimal("25"),
+        cadence=Cadence("daily", (time(9),), timedelta(minutes=30)), criteria={}, maker_id=user_id,
+    )
+    service.approve_obligation(site_id=site_id, obligation_id=replacement.id, reviewer_id=uuid4())
+    args = dict(
+        site_id=site_id, contract_id=contract.id, first_day=date(2026, 6, 30), last_day=date(2026, 7, 1),
+        now=datetime(2026, 6, 1, tzinfo=UTC),
+    )
+    preview = service.preview_occurrences(**args)
+    assert preview.created == 1 and preview.needs_change == 1
+    assert preview.obsolete_occurrence_ids == (old_occurrence.id,)
+    service.create_occurrences(**args)
+    rows = repo.list_occurrences(site_id, contract.id)
+    assert len(rows) == 2
+    assert repo.get_occurrence(site_id, old_occurrence.id).state.value == "adjustment_required"
+

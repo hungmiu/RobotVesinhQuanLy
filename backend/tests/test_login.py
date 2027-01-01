@@ -1,0 +1,110 @@
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from app.core.auth import InMemoryAuthRepository, hash_token
+from app.main import create_app
+from app.modules.admin.domain import SITE_WIDE, Grant, Role
+
+NOW = datetime.now(timezone.utc)
+SITE, USER, ORG = uuid4(), uuid4(), uuid4()
+
+
+class FakeVerifier:
+    def __init__(self, known):
+        self.known = known
+
+    def verify(self, credential):
+        return self.known.get(credential)
+
+
+def build(state="active", with_grant=True):
+    store = InMemoryAuthRepository()
+    store.add_user("idp", "alice", USER, state)
+    store._site_orgs[SITE] = ORG  # cơ sở thuộc tổ chức (bản PostgreSQL tra org.sites)
+    if with_grant:
+        store.add_grant(Grant(USER, SITE, Role.QL, NOW - timedelta(days=1), None, "active", 1, frozenset({SITE_WIDE})))
+    app = create_app(store, session_store=store, identity_verifier=FakeVerifier({"good": ("idp", "alice"),
+                                                                                  "ghost": ("idp", "nobody")}))
+    return TestClient(app), store
+
+
+def test_login_without_config_fails_closed():
+    client = TestClient(create_app(InMemoryAuthRepository()))
+    assert client.post("/api/auth/login", json={"credential": "x"}).status_code == 503
+    assert client.post("/api/auth/logout", headers={"Authorization": "Bearer x"}).status_code == 503
+
+
+def test_login_issues_random_token_stored_hashed_and_usable():
+    client, store = build()
+    r = client.post("/api/auth/login", json={"credential": "good"})
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["token"]) >= 43 and body["site_ids"] == [str(SITE)]
+    assert store.get_session(body["token"]) is None  # lưu băm, không lưu token thô
+    assert store.get_session(hash_token(body["token"])) is not None
+    second = client.post("/api/auth/login", json={"credential": "good"}).json()["token"]
+    assert second != body["token"]
+    # token dùng được cho API có xác thực
+    h = {"Authorization": f"Bearer {body['token']}", "X-Site-Id": str(SITE)}
+    assert client.get("/api/cleaning/orders", headers=h).status_code == 503  # qua xác thực, chưa cấu hình service
+
+
+def test_bad_credential_unknown_or_locked_user_all_look_the_same():
+    client, _ = build()
+    for cred in ("bad", "ghost"):
+        r = client.post("/api/auth/login", json={"credential": cred})
+        assert r.status_code == 401 and r.json()["detail"] == "thông tin xác thực không hợp lệ"
+    locked, _ = build(state="locked")
+    r = locked.post("/api/auth/login", json={"credential": "good"})
+    assert r.status_code == 401 and r.json()["detail"] == "thông tin xác thực không hợp lệ"
+
+
+def test_user_without_any_active_grant_gets_no_session():
+    client, store = build(with_grant=False)
+    assert client.post("/api/auth/login", json={"credential": "good"}).status_code == 403
+
+
+def test_logout_revokes_only_that_session():
+    client, _ = build()
+    t1 = client.post("/api/auth/login", json={"credential": "good"}).json()["token"]
+    t2 = client.post("/api/auth/login", json={"credential": "good"}).json()["token"]
+    assert client.post("/api/auth/logout", headers={"Authorization": f"Bearer {t1}"}).status_code == 204
+    h1 = {"Authorization": f"Bearer {t1}", "X-Site-Id": str(SITE)}
+    h2 = {"Authorization": f"Bearer {t2}", "X-Site-Id": str(SITE)}
+    assert client.get("/api/cleaning/orders", headers=h1).status_code == 401
+    assert client.get("/api/cleaning/orders", headers=h2).status_code == 503
+    assert client.post("/api/auth/logout").status_code == 401
+
+
+def test_verifier_crash_is_503_without_details():
+    class Boom:
+        def verify(self, credential):
+            raise RuntimeError("idp secret stack")
+
+    store = InMemoryAuthRepository()
+    client = TestClient(create_app(store, session_store=store, identity_verifier=Boom()))
+    r = client.post("/api/auth/login", json={"credential": "x"})
+    assert r.status_code == 503 and "secret" not in r.text
+
+
+def test_lock_account_revokes_every_session():
+    client, store = build()
+    token = client.post("/api/auth/login", json={"credential": "good"}).json()["token"]
+    assert store.revoke_user_sessions(USER, NOW) == 1
+    h = {"Authorization": f"Bearer {token}", "X-Site-Id": str(SITE)}
+    assert client.get("/api/cleaning/orders", headers=h).status_code == 401
+
+
+def test_oversized_body_rejected_and_logout_backend_failure_is_503():
+    client, store = build()
+    assert client.post("/api/auth/login", content=b"x" * 20000,
+                       headers={"content-type": "application/json"}).status_code == 413
+
+    def boom(token_hash, now):
+        raise ConnectionError("db down with secret")
+
+    store.revoke_session = boom
+    r = client.post("/api/auth/logout", headers={"Authorization": "Bearer abc"})
+    assert r.status_code == 503 and "secret" not in r.text

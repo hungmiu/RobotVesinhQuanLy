@@ -152,3 +152,64 @@ def test_every_one_of_the_ten_roles_maps_from_postgres(conn, repo, role):
     s = seed(conn, role=role)
     (grant,) = repo.grants_for(s["user"])
     assert grant.role == Role(role) and ("site", None) in grant.scopes
+
+
+class _Verifier:
+    def __init__(self, identity):
+        self.identity = identity
+
+    def verify(self, credential):
+        return self.identity if credential == "good" else None
+
+
+def _identity(conn, s):
+    return conn.execute("select issuer, subject from iam.users where id=%s", (s["user"],)).fetchone()
+
+
+def test_login_logout_and_account_lock_on_real_postgres(conn, repo):
+    s = seed(conn)
+    app = create_app(repo, InventoryService(InMemoryInventoryRepository()), session_store=repo,
+                     identity_verifier=_Verifier(tuple(_identity(conn, s))))
+    c = TestClient(app)
+    r = c.post("/api/auth/login", json={"credential": "good"})
+    assert r.status_code == 200 and r.json()["site_ids"] == [str(s["site"])]
+    token = r.json()["token"]
+    row = conn.execute("select token_hash, revoked_at from iam.sessions where token_hash=%s",
+                       (hash_token(token),)).fetchone()
+    assert row and row[1] is None
+    assert conn.execute("select count(*) from iam.sessions where token_hash=%s", (token,)).fetchone()[0] == 0
+    assert get(c, s, token=token).status_code == 200
+    assert c.post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"}).status_code == 204
+    assert get(c, s, token=token).status_code == 401
+    # khóa tài khoản: đăng nhập bị từ chối và mọi phiên còn lại bị hủy
+    t2 = c.post("/api/auth/login", json={"credential": "good"}).json()["token"]
+    assert repo.revoke_user_sessions(s["user"], NOW) >= 1
+    assert get(c, s, token=t2).status_code == 401
+    conn.execute("update iam.users set state='locked' where id=%s", (s["user"],))
+    conn.commit()
+    assert c.post("/api/auth/login", json={"credential": "good"}).status_code == 401
+
+
+def test_unlocking_account_does_not_resurrect_old_sessions(conn, repo):
+    s = seed(conn)
+    c = client_for(repo)
+    assert get(c, s).status_code == 200
+    conn.execute("update iam.users set state='locked' where id=%s", (s["user"],))  # không gọi revoke_* thủ công
+    conn.commit()
+    assert get(c, s).status_code == 401
+    conn.execute("update iam.users set state='active' where id=%s", (s["user"],))
+    conn.commit()
+    assert get(c, s).status_code == 401  # phiên cũ đã bị trigger hủy, không sống lại
+    assert conn.execute("select revoked_at is not null from iam.sessions where token_hash=%s",
+                        (hash_token(s["token"]),)).fetchone()[0]
+
+
+def test_create_session_refuses_a_user_locked_after_lookup(conn, repo):
+    s = seed(conn)
+    conn.execute("update iam.users set state='locked' where id=%s", (s["user"],))
+    conn.commit()
+    from app.core.auth import AuthError
+
+    with pytest.raises(AuthError):
+        repo.create_session(s["user"], hash_token("late"), NOW + timedelta(hours=1))
+    assert conn.execute("select count(*) from iam.sessions where token_hash=%s", (hash_token("late"),)).fetchone()[0] == 0

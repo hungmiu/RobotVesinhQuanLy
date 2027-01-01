@@ -11,7 +11,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
-from app.core.auth import SessionRecord
+from app.core.auth import AuthError, SessionRecord
 from app.modules.admin.domain import Grant, Role, Session
 
 MIN_TIME = datetime.min.replace(tzinfo=timezone.utc)  # valid không có cận dưới
@@ -38,6 +38,36 @@ class PgAuthRepository:
                 (user_id,),
             ).fetchall()
         return SessionRecord(Session(user_id, expires_at, revoked_at, {r[0] for r in sites}))
+
+    def find_active_user(self, issuer: str, subject: str) -> UUID | None:
+        with self._connect() as conn:
+            row = conn.execute("select id from iam.users where issuer = %s and subject = %s and state = 'active'",
+                               (issuer, subject)).fetchone()
+        return row[0] if row else None
+
+    def create_session(self, user_id: UUID, token_hash: str, expires_at: datetime) -> None:
+        with self._connect() as conn:
+            n = conn.execute(
+                "insert into iam.sessions(user_id, expires_at, token_hash) "
+                "select id, %s, %s from iam.users where id = %s and state = 'active' for share",
+                (expires_at, token_hash, user_id)).rowcount
+            conn.commit()
+        if n == 0:  # tài khoản bị khóa giữa bước tra cứu và bước tạo phiên
+            raise AuthError(401, "thông tin xác thực không hợp lệ")
+
+    def revoke_session(self, token_hash: str, now: datetime) -> bool:
+        with self._connect() as conn:
+            n = conn.execute("update iam.sessions set revoked_at = %s where token_hash = %s and revoked_at is null",
+                             (now, token_hash)).rowcount
+            conn.commit()
+        return n > 0
+
+    def revoke_user_sessions(self, user_id: UUID, now: datetime) -> int:
+        with self._connect() as conn:
+            n = conn.execute("update iam.sessions set revoked_at = %s where user_id = %s and revoked_at is null",
+                             (now, user_id)).rowcount
+            conn.commit()
+        return n
 
     def org_for_site(self, site_id: UUID) -> UUID | None:
         with self._connect() as conn:

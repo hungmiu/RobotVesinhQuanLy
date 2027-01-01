@@ -4,7 +4,7 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 
 ## Tích hợp / hạ tầng
 - [ ] Chưa có repository PostgreSQL cho các module nghiệp vụ (chỉ `core/auth_pg.py` dùng Postgres thật). `create_app()` mặc định trả 503 cho mọi route nghiệp vụ.
-- [ ] Chưa có luồng đăng nhập/cấp token (`secrets.token_urlsafe(32)` + lưu SHA-256), API khóa tài khoản/thu hồi phiên, API quản lý grant (07.01, 07.03–07.06).
+- [ ] Đăng nhập: đã có cấp/thu hồi phiên phía máy chủ (`core/sessions.py`, `/api/auth/login|logout`, PG thật) nhưng CHƯA có IdentityVerifier thật (OIDC/SSO; `iam.users` dùng issuer+subject, không lưu mật khẩu) nên `/api/auth/login` trả 503 mặc định. Chưa có API khóa tài khoản/grant (07.01, 07.03–07.06); `revoke_user_sessions` đã sẵn cho khóa tài khoản. Không có rate-limit/chống brute-force trên login (thuộc verifier/reverse proxy). Cần chọn IdP.
 - [ ] `device_id` của Field không được xác minh phía máy chủ; context Field để `None`. HẬU QUẢ: check-in, tải gói offline và đồng bộ offline trả 503 (fail closed) khi chạy qua app thật cho tới khi có bảng thiết bị đã đăng ký + luồng đăng ký thiết bị. Ưu tiên cao để P04 dùng được.
 - [ ] Múi giờ cơ sở (`site_timezone`) chưa nối `org.sites`.
 - [ ] Dev Postgres (`pgserver`) thiếu `btree_gist`: `VCLEAN_SKIP_EXTENSIONS=1` chỉ dùng dev/test; ràng buộc EXCLUDE, RLS, partition telemetry theo tháng chưa làm. Staging/production phải bỏ cờ này.
@@ -26,3 +26,8 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - Quyền mới tự thêm vào ma trận (`admin/domain.py`): `03.export_report` (có điều kiện), `01.submit_complaint` (KH). Cần người dùng xác nhận.
 - `develop` từng bị đẩy lên khi test đỏ một lần (đã sửa ở 9402e7b); luôn nối lệnh bằng `&&`.
 - Merge `develop` vào `main` là quyết định của người dùng; chưa ai merge.
+
+## Đăng nhập (review T2-login)
+- [ ] Không có rate-limit/chống brute-force trên `/api/auth/login` (cần ở reverse proxy hoặc verifier).
+- [ ] Đường dẫn API hiện `/api/<module>`; spec ghi `/api/v1`. Quyết định đổi tiền tố đồng loạt (tất cả router) khi chốt hợp đồng API.
+- [ ] Trigger `trg_users_deactivate_revoke_sessions` (migration 0005) hủy phiên khi user rời `active`; phiên của grant bị thu hồi từng cơ sở được xử lý bằng cách suy cơ sở từ grant còn hiệu lực ở mỗi request.

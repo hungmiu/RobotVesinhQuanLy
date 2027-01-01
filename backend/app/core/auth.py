@@ -54,6 +54,34 @@ class InMemoryAuthRepository:
         self._sessions: dict[str, SessionRecord] = {}
         self._grants: list[Grant] = []
         self._site_orgs: dict[UUID, UUID] = {}
+        self._users: dict[tuple[str, str], tuple[UUID, str]] = {}
+
+    def add_user(self, issuer: str, subject: str, user_id: UUID, state: str = "active") -> None:
+        self._users[(issuer, subject)] = (user_id, state)
+
+    def find_active_user(self, issuer: str, subject: str) -> UUID | None:
+        found = self._users.get((issuer, subject))
+        return found[0] if found and found[1] == "active" else None
+
+    def create_session(self, user_id: UUID, token_hash: str, expires_at: datetime) -> None:
+        # Như bản PostgreSQL: cơ sở của phiên = grant còn hiệu lực tại thời điểm tra cứu (ở đây chụp lúc cấp).
+        sites = {g.site_id for g in self._grants if g.user_id == user_id and g.state == "active"}
+        self._sessions[token_hash] = SessionRecord(Session(user_id, expires_at, None, sites))
+
+    def revoke_session(self, token_hash: str, now: datetime) -> bool:
+        record = self._sessions.get(token_hash)
+        if record is None or record.session.revoked_at is not None:
+            return False
+        record.session.revoked_at = now
+        return True
+
+    def revoke_user_sessions(self, user_id: UUID, now: datetime) -> int:
+        n = 0
+        for record in self._sessions.values():
+            if record.session.user_id == user_id and record.session.revoked_at is None:
+                record.session.revoked_at = now
+                n += 1
+        return n
 
     def add_session(self, token: str, record: SessionRecord) -> None:
         self._sessions[hash_token(token)] = record

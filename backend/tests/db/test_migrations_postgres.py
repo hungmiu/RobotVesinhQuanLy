@@ -11,7 +11,7 @@ def one(conn, sql):
 
 
 def test_head_revision_and_table_count(conn):
-    assert one(conn, "select version_num from alembic_version") == "0004"
+    assert one(conn, "select version_num from alembic_version") == "0005"
     n = one(conn, f"select count(*) from information_schema.tables where table_type='BASE TABLE' "
                   f"and table_schema in {SCHEMAS} and table_name <> 'telemetry_default'")
     assert n == 96

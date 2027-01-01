@@ -1,3 +1,21 @@
+:root {
+  box-sizing: border-box;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: inherit;
+}
+
+body {
+  margin: 0;
+}
+
+#root {
+  min-height: 100vh;
+}
+
 .field-page,
 .field-page * {
   box-sizing: border-box;
@@ -213,6 +231,17 @@
 .field-queue-row small {
   grid-column: 1 / -1;
   overflow-wrap: anywhere;
+}
+
+.field-queue-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: .5rem;
+}
+
+.field-queue-actions .field-button {
+  min-height: 2.25rem;
+  padding: .4rem .7rem;
 }
 
 .field-queue-pending strong { color: #815600; }

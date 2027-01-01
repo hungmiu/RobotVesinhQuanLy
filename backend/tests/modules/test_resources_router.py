@@ -264,7 +264,7 @@ def test_vs_sees_and_returns_only_own_binding_while_ql_can_manage_others():
         )
     assert error.value.status_code == 403
     assert service.repository.get_binding(context.site_id, other_binding.id).state.value == "active"
-    assert service.repository.get_device(other_device.id).state == "ready"
+    assert service.repository.get_device(other_device.id, context.org_id).state == "ready"
 
     ql_context = ResourcesAccessContext(
         context.user_id, context.site_id,
@@ -278,7 +278,7 @@ def test_vs_sees_and_returns_only_own_binding_while_ql_can_manage_others():
         other_binding.id, BindingReturn(returned_at=NOW, lost=True), context=ql_context, service=service,
     )
     assert returned_by_ql.state.value == "lost"
-    assert service.repository.get_device(other_device.id).state == "lost"
+    assert service.repository.get_device(other_device.id, context.org_id).state == "lost"
 
 
 def test_position_ingest_requires_owner_and_matching_bound_device():
@@ -350,7 +350,7 @@ def test_position_context_from_another_site_does_not_delete_owner_position():
     assert provider_context.site_id == other_site
 
     assert get_position(employee.id, context=provider_context, service=service) is None
-    assert service.repository.get_position(employee.id) == position
+    assert service.repository.get_position(employee.id, context.site_id) == position
 
 
 def test_rework_endpoint_keeps_actor_from_access_context():
@@ -444,7 +444,7 @@ def test_placement_router_scopes_sites_and_requires_owner_withdrawal():
             service=service,
         )
     assert withdraw_error.value.status_code == 404
-    assert service.repository.get_placement(placement_b.id).removed_at is None
+    assert service.repository.get_placement(placement_b.id, site_b).removed_at is None
 
     with pytest.raises(HTTPException) as error:
         create_placement(
@@ -453,7 +453,7 @@ def test_placement_router_scopes_sites_and_requires_owner_withdrawal():
             service=service,
         )
     assert error.value.status_code == 409
-    assert service.repository.get_placement(placement_b.id).removed_at is None
+    assert service.repository.get_placement(placement_b.id, site_b).removed_at is None
 
     site_b_context = ResourcesAccessContext(
         context.user_id,
@@ -594,7 +594,10 @@ def test_reassign_endpoint_records_handover_and_keeps_obligation():
     )
     next_employee = Employee(uuid4(), employee.org_id, "EMP-02", "Minh", frozenset({"cleaning"}))
     service.repository.put_employee(next_employee)
-    service.add_roster(Roster(uuid4(), context.site_id, next_employee.id, shift.id, shift.start_at, shift.end_at))
+    service.add_roster(
+        Roster(uuid4(), context.site_id, next_employee.id, shift.id, shift.start_at, shift.end_at),
+        org_id=context.org_id,
+    )
 
     replacement = reassign_assignment(
         old.id,
@@ -659,7 +662,10 @@ def test_gs_keeps_permission_to_verify_another_employees_rework():
         uuid4(), context.org_id, "EMP-WORKER", "Worker", frozenset({"cleaning"}), user_id=worker_user_id,
     )
     service.repository.put_employee(worker)
-    service.add_roster(Roster(uuid4(), context.site_id, worker.id, shift.id, shift.start_at, shift.end_at))
+    service.add_roster(
+        Roster(uuid4(), context.site_id, worker.id, shift.id, shift.start_at, shift.end_at),
+        org_id=context.org_id,
+    )
     assignment = service.create_assignment(
         site_id=context.site_id, item_id=uuid4(), employee_id=worker.id, robot_id=robot.id,
         shift_id=shift.id, start_at=NOW, end_at=NOW + timedelta(minutes=20),

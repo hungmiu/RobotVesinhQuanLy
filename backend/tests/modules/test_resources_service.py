@@ -209,7 +209,7 @@ def test_resource_codes_are_unique_and_relocation_keeps_placement_history(resour
             site_id=new_site, robot_id=robot.id, local_code="RB-NEW", vendor_ref="vendor-new",
             at=NOW + timedelta(days=1),
         )
-    assert repo.get_placement(placement.id).removed_at is None
+    assert repo.get_placement(placement.id, site).removed_at is None
 
     withdrawn = service.withdraw_placement(site, placement.id, at=NOW + timedelta(days=1))
     moved = service.place_robot(
@@ -218,7 +218,7 @@ def test_resource_codes_are_unique_and_relocation_keeps_placement_history(resour
     )
     assert moved.site_id == new_site
     assert withdrawn.removed_at == NOW + timedelta(days=1)
-    assert repo.get_placement(placement.id).removed_at == withdrawn.removed_at
+    assert repo.get_placement(placement.id, site).removed_at == withdrawn.removed_at
     assert service.machine_type_for_robot(new_site, robot.id) == "scrubber"
     with pytest.raises(LookupError):
         service.machine_type_for_robot(site, robot.id)
@@ -252,8 +252,8 @@ def test_place_robot_does_not_close_another_sites_open_placement(resources):
             site_id=site_a, robot_id=robot.id, local_code="RB-A2", vendor_ref="vendor-a2", at=NOW,
         )
 
-    assert repo.get_placement(placement_a.id).removed_at is None
-    assert repo.get_placement(placement_b.id).removed_at is None
+    assert repo.get_placement(placement_a.id, site_a).removed_at is None
+    assert repo.get_placement(placement_b.id, site_b).removed_at is None
 
 
 def test_reconciled_runs_count_the_obligation_only_once(resources):
@@ -372,10 +372,10 @@ def test_position_is_coarse_expires_and_is_removed_on_device_return(resources):
     assert position.map_id is None
     assert position.precision == "floor"
     assert service.get_position(uuid4(), employee.id, now=NOW + timedelta(seconds=30)) is None
-    assert repo.get_position(employee.id) == position
+    assert repo.get_position(employee.id, site) == position
     assert service.get_position(site, employee.id, now=NOW + timedelta(seconds=30)) == position
     assert service.get_position(site, employee.id, now=NOW + timedelta(minutes=1)) is None
-    assert repo.get_position(employee.id) is None
+    assert repo.get_position(employee.id, site) is None
 
     service.ingest_position(
         site_id=site, binding_id=binding.id, source_id=device.id, floor_id=uuid4(),
@@ -402,6 +402,55 @@ def test_position_expiration_is_capped_to_five_minutes_from_receipt(resources):
     )
 
     assert position.expires_at == NOW + timedelta(minutes=5)
+
+
+def test_repository_reads_and_position_delete_require_matching_scope(resources):
+    repo, _, site_id, employee, robot, placement, shift = resources
+    other_org = uuid4()
+    other_site = uuid4()
+    assert repo.get_employee(employee.id, other_org) is None
+    assert repo.get_employee(employee.id, employee.org_id) == employee
+    assert repo.get_robot(robot.id, other_site) is None
+    assert repo.get_robot_by_serial(robot.serial, other_site) is None
+    assert repo.get_robot_by_asset_code(robot.asset_code, other_site) is None
+    assert repo.get_robot_by_serial(robot.serial, site_id) == robot
+    assert repo.get_robot_by_asset_code(robot.asset_code, site_id) == robot
+    assert repo.get_shift(shift.id, other_site) is None
+    assert repo.list_shifts(other_site) == []
+    assert repo.get_placement(placement.id, other_site) is None
+    assert repo.get_model(robot.model_id) is not None
+    assert repo.list_models()
+
+    device = WearableDevice(uuid4(), employee.org_id, "WR-SCOPE-REPO")
+    repo.put_device(device)
+    assert repo.get_device(device.id, other_org) is None
+    assert repo.list_devices(other_org) == []
+
+
+def test_find_run_and_wrong_site_position_delete_are_scoped(resources):
+    repo, service, site_id, employee, _, placement, _ = resources
+    other_site = uuid4()
+    run = service.record_run(
+        site_id, placement.id, uuid4(), "scope-run", NOW, NOW + timedelta(minutes=5),
+        "complete", Decimal("1"), 5, False, actor_id=employee.user_id,
+    )
+    assert repo.find_run(placement.id, run.source_id, run.external_run, other_site) is None
+    assert repo.find_run(placement.id, run.source_id, run.external_run, site_id) == run
+
+    device = service.add_device(WearableDevice(uuid4(), employee.org_id, "WR-POS-SCOPE"))
+    binding = service.bind_device(
+        site_id=site_id, device_id=device.id, employee_id=employee.id, shift_id=repo.list_shifts(site_id)[0].id,
+        start_at=NOW, end_at=NOW + timedelta(minutes=10), issued_by=uuid4(),
+    )
+    position = service.ingest_position(
+        site_id=site_id, binding_id=binding.id, source_id=device.id, floor_id=uuid4(),
+        zone_id=None, map_id=None, calibrated=True, precision="floor", measured_at=NOW,
+        received_at=NOW, expires_at=NOW + timedelta(minutes=1), actor_id=employee.user_id,
+    )
+    assert repo.get_position(employee.id, other_site) is None
+    assert repo.list_positions(other_site) == []
+    repo.delete_position(employee.id, other_site)
+    assert repo.get_position(employee.id, site_id) == position
 
 
 def test_robot_command_requires_verified_capabilities_even_when_constructor_enabled(resources):

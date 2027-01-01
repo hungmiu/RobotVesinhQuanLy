@@ -151,7 +151,7 @@ def list_models(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require_any(context, ("02.catalog", "02.assign", "02.record_run", "02.view_runs", "02.maintain_robot"))
-    return service.list_models(context.site_id)
+    return service.list_models()
 
 
 @router.post("/models", response_model=RobotModelRead, status_code=status.HTTP_201_CREATED)
@@ -180,7 +180,9 @@ def create_robot(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require(context, "02.catalog")
-    return _call(lambda: service.add_robot(Robot(uuid4(), body.model_id, body.serial, body.asset_code, body.state)))
+    return _call(lambda: service.add_robot(
+        Robot(uuid4(), body.model_id, body.serial, body.asset_code, body.state), site_id=context.site_id,
+    ))
 
 
 @router.get("/placements", response_model=list[PlacementRead])

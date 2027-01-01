@@ -146,14 +146,15 @@ def test_pg_resources_site_scoped_reads_and_insert_order(resources_pg):
     assert repo.list_employees(ids["org_a"]) == [employees["a"]]
     assert repo.get_employee_by_code(ids["org_b"], employees["a"].code) is None
     assert repo.get_employee_by_code(ids["org_a"], employees["a"].code) == employees["a"]
-    assert repo.get_employee(employees["a"].id, site_b) is None
-    assert repo.get_employee(employees["a"].id, site_a) == employees["a"]
-    assert repo.get_model(models["a"].id, site_b) is None
-    assert repo.get_model(models["a"].id, site_a) == models["a"]
+    assert repo.get_employee(employees["a"].id, ids["org_b"]) is None
+    assert repo.get_employee(employees["a"].id, ids["org_a"]) == employees["a"]
+    assert repo.get_model(models["a"].id) == models["a"]
     assert repo.get_robot(robots["a"].id, site_b) is None
     assert repo.get_robot(robots["a"].id, site_a) == robots["a"]
-    assert [row.id for row in repo.list_models(site_a)] == [models["a"].id]
+    assert {row.id for row in repo.list_models()} == {models["a"].id, models["b"].id}
     assert [row.id for row in repo.list_robots(site_a)] == [robots["a"].id]
+    assert repo.get_robot_by_serial(robots["a"].serial, site_b) is None
+    assert repo.get_robot_by_asset_code(robots["a"].asset_code, site_b) is None
     assert repo.get_shift(shifts["a"].id, site_b) is None
     assert [row.id for row in repo.list_shifts(site_a)] == [shifts["a"].id]
     assert repo.get_device(ids["device_a"], ids["org_b"]) is None
@@ -205,6 +206,54 @@ def test_pg_resources_site_scoped_reads_and_insert_order(resources_pg):
     assert repo.get_rework(site_a, rework.id) == rework
     assert repo.get_rework(site_b, rework.id) is None
     assert repo.list_reworks(site_b) == []
+
+
+@pytest.mark.parametrize("method_name", [
+    "employee", "robot", "robots", "robot_serial", "robot_asset", "shift", "shifts",
+    "device", "devices", "position", "positions", "placement", "run",
+])
+def test_pg_resources_reads_fail_closed_for_wrong_scope(method_name, resources_pg):
+    repo, ids, now, employees, _, robots, placements, shifts, _ = resources_pg
+    unknown_site = uuid4()
+    unknown_org = uuid4()
+    binding = Binding(uuid4(), ids["site_a"], ids["device_a"], ids["employee_a"], shifts["a"].id,
+                      now - timedelta(minutes=1), now + timedelta(minutes=10), ids["user_a"])
+    repo.put_binding(binding)
+    position = Position(uuid4(), ids["site_a"], binding.id, ids["employee_a"], ids["device_a"], ids["floor_a"],
+                        None, None, True, "floor", now, now, now + timedelta(minutes=1))
+    repo.put_position(position)
+    run = Run(uuid4(), ids["site_a"], placements["a"].id, ids["source_a"], f"scope-{uuid4()}", now,
+              now + timedelta(minutes=1), "complete", Decimal("1"), Decimal("1"), False)
+    repo.put_run(run)
+    calls = {
+        "employee": lambda: repo.get_employee(employees["a"].id, unknown_org),
+        "robot": lambda: repo.get_robot(robots["a"].id, unknown_site),
+        "robots": lambda: repo.list_robots(unknown_site),
+        "robot_serial": lambda: repo.get_robot_by_serial(robots["a"].serial, unknown_site),
+        "robot_asset": lambda: repo.get_robot_by_asset_code(robots["a"].asset_code, unknown_site),
+        "shift": lambda: repo.get_shift(shifts["a"].id, unknown_site),
+        "shifts": lambda: repo.list_shifts(unknown_site),
+        "device": lambda: repo.get_device(ids["device_a"], unknown_org),
+        "devices": lambda: repo.list_devices(unknown_org),
+        "position": lambda: repo.get_position(ids["employee_a"], unknown_site),
+        "positions": lambda: repo.list_positions(unknown_site),
+        "placement": lambda: repo.get_placement(placements["a"].id, unknown_site),
+        "run": lambda: repo.find_run(placements["a"].id, ids["source_a"], run.external_run, ids["site_b"]),
+    }
+    expected = [] if method_name in {"robots", "shifts", "devices", "positions"} else None
+    assert calls[method_name]() == expected
+
+
+def test_pg_resources_scope_arguments_are_required(resources_pg):
+    repo, ids, _, employees, _, robots, _, _, _ = resources_pg
+    with pytest.raises(TypeError):
+        repo.get_employee(employees["a"].id)
+    with pytest.raises(TypeError):
+        repo.get_robot(robots["a"].id)
+    with pytest.raises(TypeError):
+        repo.get_robot_by_serial(robots["a"].serial)
+    with pytest.raises(TypeError):
+        repo.get_device(ids["device_a"])
 
 
 def test_pg_resources_site_scoped_upserts_reject_foreign_site_ids(resources_pg):
@@ -461,5 +510,5 @@ def test_pg_resources_savepoint_failure_rolls_back_outer_transaction(resources_p
         with repo.transaction():
             repo.put_employee(employee)
             repo.put_assignment(invalid)
-    assert repo.get_employee(employee.id) is None
+    assert repo.get_employee(employee.id, ids["org_a"]) is None
 

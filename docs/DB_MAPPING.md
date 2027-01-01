@@ -32,8 +32,8 @@ Repository dùng tham số `%s`, chuyển unique/FK/CHECK, NOT NULL, lỗi dữ 
 | Domain | PostgreSQL | Ghi chú |
 |---|---|---|
 | `Employee` | `fleet.employees` | `org_id + code` là khóa nghiệp vụ; đọc theo cơ sở kiểm tra tổ chức của `org.sites`. |
-| `RobotModel` | `fleet.models` | `vendor_id`, `code`, `machine_type`, `capabilities`; model là danh mục dùng chung, màn hình tại cơ sở lọc qua robot đã bố trí ở cơ sở đó. |
-| `Robot` | `fleet.robots` | Sê-ri, mã tài sản và model là khóa bất biến; màn hình cơ sở lọc qua `fleet.placements`. Robot chưa bố trí nằm trong danh mục dùng chung. |
+| `RobotModel` | `fleet.models` | `vendor_id`, `code`, `machine_type`, `capabilities`; catalog model dùng chung toàn fleet, `get_model`/`list_models` không phụ thuộc robot đã từng được bố trí ở site nào. |
+| `Robot` | `fleet.robots` | Sê-ri, mã tài sản và model là khóa bất biến; truy vấn robot nhận `site_id` bắt buộc và giới hạn tới robot đã bố trí tại site đó. Robot chưa bố trí là catalog toàn fleet; ghi mới vẫn dựa vào khóa unique DB. |
 | `Placement` | `fleet.placements` | `placed_at/removed_at → valid` `[)`; migration 0007 thêm CHECK và unique index chỉ cho một bố trí đang mở trên mỗi robot. Khóa và truy vấn theo `(site_id,id)`. |
 | `Shift` | `fleet.shifts` | `start_at/end_at → window`; do domain chưa có `team_id`, tạm chọn tổ đầu tiên của cơ sở theo `(created_at,id)`. `code` được tạo từ UUID ca. |
 | `Roster` | `fleet.rosters` | `start_at/end_at → window`; `mode` đặt `scheduled` vì domain không có trường này. Khóa site, nhân viên và ca không đổi khi upsert. |

@@ -113,13 +113,13 @@ class ResourcesService:
             self.repository.put_model(model)
         return model
 
-    def add_robot(self, robot: Robot) -> Robot:
+    def add_robot(self, robot: Robot, *, site_id: UUID) -> Robot:
         self._required(robot.serial, "số sê-ri")
         self._required(robot.asset_code, "mã tài sản")
         self._model(robot.model_id)
         with self.repository.transaction():
-            serial_owner = self.repository.get_robot_by_serial(robot.serial)
-            asset_owner = self.repository.get_robot_by_asset_code(robot.asset_code)
+            serial_owner = self.repository.get_robot_by_serial(robot.serial, site_id)
+            asset_owner = self.repository.get_robot_by_asset_code(robot.asset_code, site_id)
             if serial_owner is not None and serial_owner.model_id == robot.model_id:
                 raise ResourcesConflictError("số sê-ri đã tồn tại với model")
             if asset_owner is not None:
@@ -133,7 +133,6 @@ class ResourcesService:
         self._required(local_code, "mã máy tại cơ sở")
         self._required(vendor_ref, "mã máy hãng")
         self._aware(at, "thời điểm bố trí")
-        self._robot(robot_id)
         with self.repository.transaction():
             for old in self.repository.list_placements(site_id):
                 if old.robot_id == robot_id and old.removed_at is None:
@@ -163,8 +162,10 @@ class ResourcesService:
             self.repository.put_shift(shift)
         return shift
 
-    def add_roster(self, roster: Roster) -> Roster:
-        employee = self._employee(roster.employee_id)
+    def add_roster(self, roster: Roster, *, org_id: UUID) -> Roster:
+        employee = self.repository.get_employee(roster.employee_id, org_id)
+        if employee is None:
+            raise ResourcesNotFoundError("không tìm thấy nhân viên trong tổ chức")
         shift = self._shift(roster.shift_id, roster.site_id)
         if shift.site_id != roster.site_id or employee.state != "active":
             raise ResourcesConflictError("nhân viên hoặc ca không hợp lệ tại cơ sở")
@@ -205,11 +206,11 @@ class ResourcesService:
             raise ResourcesConflictError("tài khoản có nhiều hồ sơ nhân viên trong tổ chức")
         return matches[0]
 
-    def list_robots(self, site_id: UUID | None = None) -> list[Robot]:
+    def list_robots(self, site_id: UUID) -> list[Robot]:
         return self.repository.list_robots(site_id)
 
-    def list_models(self, site_id: UUID | None = None) -> list[RobotModel]:
-        return self.repository.list_models(site_id)
+    def list_models(self) -> list[RobotModel]:
+        return self.repository.list_models()
 
     def list_placements(self, site_id: UUID) -> list[Placement]:
         return self.repository.list_placements(site_id)
@@ -226,11 +227,11 @@ class ResourcesService:
         if not placements:
             raise ResourcesNotFoundError("không tìm thấy robot trong cơ sở")
         robot = self._robot(robot_id, site_id)
-        return self._model(robot.model_id, site_id).machine_type
+        return self._model(robot.model_id).machine_type
 
     def robot_capabilities_for_site(self, site_id: UUID, robot_id: UUID) -> frozenset[str]:
         self.machine_type_for_robot(site_id, robot_id)
-        return self._model(self._robot(robot_id, site_id).model_id, site_id).capabilities
+        return self._model(self._robot(robot_id, site_id).model_id).capabilities
 
     # UC 02.02: schedules must fit both the shift and the employee's roster.
     def create_assignment(
@@ -268,7 +269,7 @@ class ResourcesService:
             robot = self._robot(robot_id, site_id)
             if robot.state not in {"ready", "available", "active"}:
                 raise ResourcesConflictError("robot không sẵn sàng nhận việc")
-            model = self._model(robot.model_id, site_id)
+            model = self._model(robot.model_id)
             if required_capability and required_capability not in model.capabilities:
                 raise ResourcesConflictError("robot không có chức năng yêu cầu")
             if not any(
@@ -691,7 +692,7 @@ class ResourcesService:
             raise ResourcesForbiddenError("chỉ nhân viên được giao mới được điều khiển robot cho phân công này")
         if assignment.robot_id is None:
             raise ResourcesConflictError("phân công hiện không đủ điều kiện điều khiển robot")
-        model = self._model(self._robot(assignment.robot_id, site_id).model_id, site_id)
+        model = self._model(self._robot(assignment.robot_id, site_id).model_id)
         capability = assignment.required_capability
         if capability is None or capability not in model.capabilities:
             raise ResourcesConflictError("model không có chức năng đã phân công cho robot")
@@ -752,19 +753,22 @@ class ResourcesService:
     def _stored_run(self, run: Run) -> Run:
         return next((stored for stored in self.repository.list_runs(run.site_id) if stored.id == run.id), run)
 
-    def _employee(self, employee_id: UUID, site_id: UUID | None = None) -> Employee:
-        value = self.repository.get_employee(employee_id, site_id)
+    def _employee(self, employee_id: UUID, site_id: UUID) -> Employee:
+        org_id = self.repository.get_site_org_id(site_id)
+        if org_id is None:
+            raise ResourcesNotFoundError("không tìm thấy tổ chức của cơ sở")
+        value = self.repository.get_employee(employee_id, org_id)
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy nhân viên")
         return value
 
-    def _model(self, model_id: UUID, site_id: UUID | None = None) -> RobotModel:
-        value = self.repository.get_model(model_id, site_id)
+    def _model(self, model_id: UUID) -> RobotModel:
+        value = self.repository.get_model(model_id)
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy model robot")
         return value
 
-    def _robot(self, robot_id: UUID, site_id: UUID | None = None) -> Robot:
+    def _robot(self, robot_id: UUID, site_id: UUID) -> Robot:
         value = self.repository.get_robot(robot_id, site_id)
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy robot")
@@ -776,7 +780,7 @@ class ResourcesService:
             raise ResourcesNotFoundError("không tìm thấy bố trí robot trong cơ sở")
         return value
 
-    def _shift(self, shift_id: UUID, site_id: UUID | None = None) -> Shift:
+    def _shift(self, shift_id: UUID, site_id: UUID) -> Shift:
         value = self.repository.get_shift(shift_id, site_id)
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy ca")

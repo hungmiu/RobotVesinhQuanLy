@@ -199,15 +199,21 @@ class PgResourcesRepository:
                 raise ResourcesRuleError("hồ sơ nhân viên không thuộc tổ chức hiện tại hoặc đổi khóa bất biến")
             self._order(conn, "employees", value.id)
 
-    def get_employee(self, employee_id: UUID, site_id: UUID | None = None) -> Employee | None:
-        sql = "select id,org_id,code,name,skills,state,user_id from fleet.employees where id=%s"
-        params: tuple = (employee_id,)
-        if site_id is not None:
-            sql += " and exists (select 1 from org.sites s join org.site_groups g on g.id=s.group_id where s.id=%s and g.org_id=fleet.employees.org_id)"
-            params += (site_id,)
+    def get_employee(self, employee_id: UUID, org_id: UUID) -> Employee | None:
         with self._connection() as conn:
-            row = conn.execute(sql, params).fetchone()
+            row = conn.execute(
+                "select id,org_id,code,name,skills,state,user_id from fleet.employees where id=%s and org_id=%s",
+                (employee_id, org_id),
+            ).fetchone()
         return Employee(row[0], row[1], row[2], row[3], frozenset(row[4] or ()), row[5], row[6]) if row else None
+
+    def get_site_org_id(self, site_id: UUID) -> UUID | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                "select g.org_id from org.sites s join org.site_groups g on g.id=s.group_id where s.id=%s",
+                (site_id,),
+            ).fetchone()
+        return row[0] if row else None
 
     def list_employees(self, org_id: UUID) -> list[Employee]:
         with self._connection() as conn:
@@ -235,24 +241,18 @@ class PgResourcesRepository:
                 raise ResourcesRuleError("model robot không thể đổi hãng hoặc mã")
             self._order(conn, "models", value.id)
 
-    def get_model(self, model_id: UUID, site_id: UUID | None = None) -> RobotModel | None:
-        sql = "select id,vendor_id,code,machine_type,capabilities from fleet.models where id=%s"
-        params: tuple = (model_id,)
-        if site_id is not None:
-            sql += " and exists (select 1 from fleet.robots r join fleet.placements p on p.robot_id=r.id where r.model_id=fleet.models.id and p.site_id=%s)"
-            params += (site_id,)
+    def get_model(self, model_id: UUID) -> RobotModel | None:
         with self._connection() as conn:
-            row = conn.execute(sql, params).fetchone()
+            row = conn.execute(
+                "select id,vendor_id,code,machine_type,capabilities from fleet.models where id=%s", (model_id,),
+            ).fetchone()
         return RobotModel(row[0], row[1], row[2], row[3] or "", frozenset(row[4] or ())) if row else None
 
-    def list_models(self, site_id: UUID | None = None) -> list[RobotModel]:
+    def list_models(self) -> list[RobotModel]:
         with self._connection() as conn:
-            sql = "select q.id,q.vendor_id,q.code,q.machine_type,q.capabilities,q.created_at from fleet.models q"
-            params: tuple = ()
-            if site_id is not None:
-                sql += " where exists (select 1 from fleet.robots r join fleet.placements p on p.robot_id=r.id where r.model_id=q.id and p.site_id=%s)"
-                params = (site_id,)
-            rows = self._ordered(conn, "models", sql, params)
+            rows = self._ordered(
+                conn, "models", "select q.id,q.vendor_id,q.code,q.machine_type,q.capabilities,q.created_at from fleet.models q",
+            )
             return [RobotModel(r[0], r[1], r[2], r[3] or "", frozenset(r[4] or ())) for r in rows]
 
     def put_robot(self, value: Robot) -> None:
@@ -267,38 +267,40 @@ class PgResourcesRepository:
                 raise ResourcesRuleError("robot không thể đổi model, số sê-ri hoặc mã tài sản")
             self._order(conn, "robots", value.id)
 
-    def get_robot(self, robot_id: UUID, site_id: UUID | None = None) -> Robot | None:
-        sql = "select id,model_id,serial,asset_code,state from fleet.robots where id=%s"
-        params: tuple = (robot_id,)
-        if site_id is not None:
-            sql += " and exists (select 1 from fleet.placements p where p.robot_id=fleet.robots.id and p.site_id=%s)"
-            params += (site_id,)
-        with self._connection() as conn:
-            row = conn.execute(sql, params).fetchone()
-        return Robot(*row) if row else None
-
-    def list_robots(self, site_id: UUID | None = None) -> list[Robot]:
-        with self._connection() as conn:
-            sql = "select q.id,q.model_id,q.serial,q.asset_code,q.state,q.created_at from fleet.robots q"
-            params: tuple = ()
-            if site_id is not None:
-                sql += " where exists (select 1 from fleet.placements p where p.robot_id=q.id and p.site_id=%s)"
-                params = (site_id,)
-            rows = self._ordered(conn, "robots", sql, params)
-            return [Robot(*row[:5]) for row in rows]
-
-    def get_robot_by_serial(self, serial: str) -> Robot | None:
+    def get_robot(self, robot_id: UUID, site_id: UUID) -> Robot | None:
         with self._connection() as conn:
             row = conn.execute(
-                "select id,model_id,serial,asset_code,state from fleet.robots where serial=%s order by created_at,id limit 1",
-                (serial,),
+                "select r.id,r.model_id,r.serial,r.asset_code,r.state from fleet.robots r "
+                "where r.id=%s and exists (select 1 from fleet.placements p where p.robot_id=r.id and p.site_id=%s)",
+                (robot_id, site_id),
             ).fetchone()
         return Robot(*row) if row else None
 
-    def get_robot_by_asset_code(self, asset_code: str) -> Robot | None:
+    def list_robots(self, site_id: UUID) -> list[Robot]:
+        with self._connection() as conn:
+            sql = (
+                "select q.id,q.model_id,q.serial,q.asset_code,q.state,q.created_at from fleet.robots q "
+                "where exists (select 1 from fleet.placements p where p.robot_id=q.id and p.site_id=%s)"
+            )
+            rows = self._ordered(conn, "robots", sql, (site_id,))
+            return [Robot(*row[:5]) for row in rows]
+
+    def get_robot_by_serial(self, serial: str, site_id: UUID) -> Robot | None:
         with self._connection() as conn:
             row = conn.execute(
-                "select id,model_id,serial,asset_code,state from fleet.robots where asset_code=%s", (asset_code,),
+                "select r.id,r.model_id,r.serial,r.asset_code,r.state from fleet.robots r where r.serial=%s "
+                "and exists (select 1 from fleet.placements p where p.robot_id=r.id and p.site_id=%s) "
+                "order by r.created_at,r.id limit 1",
+                (serial, site_id),
+            ).fetchone()
+        return Robot(*row) if row else None
+
+    def get_robot_by_asset_code(self, asset_code: str, site_id: UUID) -> Robot | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                "select r.id,r.model_id,r.serial,r.asset_code,r.state from fleet.robots r where r.asset_code=%s "
+                "and exists (select 1 from fleet.placements p where p.robot_id=r.id and p.site_id=%s)",
+                (asset_code, site_id),
             ).fetchone()
         return Robot(*row) if row else None
 
@@ -333,14 +335,12 @@ class PgResourcesRepository:
                 raise ResourcesRuleError("không thể chuyển bố trí sang cơ sở hoặc robot khác")
             self._order(conn, "placements", value.id)
 
-    def get_placement(self, placement_id: UUID, site_id: UUID | None = None) -> Placement | None:
-        sql = "select id,site_id,robot_id,local_code,vendor_ref,valid from fleet.placements where id=%s"
-        params: tuple = (placement_id,)
-        if site_id is not None:
-            sql += " and site_id=%s"
-            params += (site_id,)
+    def get_placement(self, placement_id: UUID, site_id: UUID) -> Placement | None:
         with self._connection() as conn:
-            row = conn.execute(sql, params).fetchone()
+            row = conn.execute(
+                "select id,site_id,robot_id,local_code,vendor_ref,valid from fleet.placements where id=%s and site_id=%s",
+                (placement_id, site_id),
+            ).fetchone()
         return self._placement(row) if row else None
 
     def list_placements(self, site_id: UUID) -> list[Placement]:
@@ -374,27 +374,22 @@ class PgResourcesRepository:
                 raise ResourcesRuleError("ca không thuộc cơ sở hiện tại")
             self._order(conn, "shifts", value.id)
 
-    def get_shift(self, shift_id: UUID, site_id: UUID | None = None) -> Shift | None:
-        sql = 'select id,site_id,"window" from fleet.shifts where id=%s'
-        params: tuple = (shift_id,)
-        if site_id is not None:
-            sql += " and site_id=%s"
-            params += (site_id,)
+    def get_shift(self, shift_id: UUID, site_id: UUID) -> Shift | None:
         with self._connection() as conn:
-            row = conn.execute(sql, params).fetchone()
+            row = conn.execute(
+                'select id,site_id,"window" from fleet.shifts where id=%s and site_id=%s', (shift_id, site_id),
+            ).fetchone()
         if row is None:
             return None
         window = row[2]
         return Shift(row[0], row[1], window.lower, window.upper)
 
-    def list_shifts(self, site_id: UUID | None = None) -> list[Shift]:
+    def list_shifts(self, site_id: UUID) -> list[Shift]:
         with self._connection() as conn:
-            sql = 'select q.id,q.site_id,q."window",q.created_at from fleet.shifts q'
-            params: tuple = ()
-            if site_id is not None:
-                sql += " where q.site_id=%s"
-                params = (site_id,)
-            rows = self._ordered(conn, "shifts", sql, params)
+            rows = self._ordered(
+                conn, "shifts", 'select q.id,q.site_id,q."window",q.created_at from fleet.shifts q where q.site_id=%s',
+                (site_id,),
+            )
             return [Shift(row[0], row[1], row[2].lower, row[2].upper) for row in rows]
 
     def put_roster(self, value: Roster) -> None:
@@ -673,24 +668,20 @@ class PgResourcesRepository:
                 raise ResourcesRuleError("thiết bị đeo không thuộc tổ chức hiện tại hoặc đổi khóa bất biến")
             self._order(conn, "devices", value.id)
 
-    def get_device(self, device_id: UUID, org_id: UUID | None = None) -> WearableDevice | None:
-        sql = "select id,org_id,serial,state,kind from iot.devices where id=%s"
-        params: tuple = (device_id,)
-        if org_id is not None:
-            sql += " and org_id=%s"
-            params += (org_id,)
+    def get_device(self, device_id: UUID, org_id: UUID) -> WearableDevice | None:
         with self._connection() as conn:
-            row = conn.execute(sql, params).fetchone()
+            row = conn.execute(
+                "select id,org_id,serial,state,kind from iot.devices where id=%s and org_id=%s",
+                (device_id, org_id),
+            ).fetchone()
         return WearableDevice(*row) if row else None
 
-    def list_devices(self, org_id: UUID | None = None) -> list[WearableDevice]:
+    def list_devices(self, org_id: UUID) -> list[WearableDevice]:
         with self._connection() as conn:
-            sql = "select q.id,q.org_id,q.serial,q.state,q.kind,q.created_at from iot.devices q"
-            params: tuple = ()
-            if org_id is not None:
-                sql += " where q.org_id=%s"
-                params = (org_id,)
-            rows = self._ordered(conn, "devices", sql, params)
+            rows = self._ordered(
+                conn, "devices", "select q.id,q.org_id,q.serial,q.state,q.kind,q.created_at from iot.devices q where q.org_id=%s",
+                (org_id,),
+            )
             return [WearableDevice(*row[:5]) for row in rows]
 
     @staticmethod
@@ -781,34 +772,27 @@ class PgResourcesRepository:
     def _position(row) -> Position:
         return Position(row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10], row[11], row[12])
 
-    def get_position(self, employee_id: UUID, site_id: UUID | None = None) -> Position | None:
-        sql = "select id,site_id,binding_id,employee_id,source_id,floor_id,zone_id,map_id,calibrated,precision,measured_at,received_at,expires_at from iot.staff_now where employee_id=%s"
-        params: tuple = (employee_id,)
-        if site_id is not None:
-            sql += " and site_id=%s"
-            params += (site_id,)
+    def get_position(self, employee_id: UUID, site_id: UUID) -> Position | None:
         with self._connection() as conn:
-            row = conn.execute(sql, params).fetchone()
+            row = conn.execute(
+                "select id,site_id,binding_id,employee_id,source_id,floor_id,zone_id,map_id,calibrated,precision,measured_at,received_at,expires_at "
+                "from iot.staff_now where employee_id=%s and site_id=%s",
+                (employee_id, site_id),
+            ).fetchone()
         return self._position(row) if row else None
 
-    def list_positions(self, site_id: UUID | None = None) -> list[Position]:
+    def list_positions(self, site_id: UUID) -> list[Position]:
         with self._connection() as conn:
-            sql = "select q.id,q.site_id,q.binding_id,q.employee_id,q.source_id,q.floor_id,q.zone_id,q.map_id,q.calibrated,q.precision,q.measured_at,q.received_at,q.expires_at,q.created_at from iot.staff_now q"
-            params: tuple = ()
-            if site_id is not None:
-                sql += " where q.site_id=%s"
-                params = (site_id,)
-            rows = self._ordered(conn, "staff_now", sql, params)
+            sql = (
+                "select q.id,q.site_id,q.binding_id,q.employee_id,q.source_id,q.floor_id,q.zone_id,q.map_id,q.calibrated,"
+                "q.precision,q.measured_at,q.received_at,q.expires_at,q.created_at from iot.staff_now q where q.site_id=%s"
+            )
+            rows = self._ordered(conn, "staff_now", sql, (site_id,))
             return [self._position(row) for row in rows]
 
-    def delete_position(self, employee_id: UUID, site_id: UUID | None = None) -> None:
-        sql = "delete from iot.staff_now where employee_id=%s"
-        params: tuple = (employee_id,)
-        if site_id is not None:
-            sql += " and site_id=%s"
-            params += (site_id,)
+    def delete_position(self, employee_id: UUID, site_id: UUID) -> None:
         with self._connection() as conn:
-            conn.execute(sql, params)
+            conn.execute("delete from iot.staff_now where employee_id=%s and site_id=%s", (employee_id, site_id))
 
     # Robot commands. A short lease serializes requests for one physical robot.
     def put_command(self, value: RobotCommand) -> None:

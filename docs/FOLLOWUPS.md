@@ -70,3 +70,13 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - [ ] When Claude connects `main.py`, create `connect = connect_from_dsn(settings.database_url)`, `operations_repository = PgOperationsRepository(connect)`, then `operations_service = OperationsService(operations_repository, work_summary=..., incident_assignees=..., report_data=..., resources=..., maps=..., inventory_summary=..., robot_summary=...)`. Pass `operations_service` and the server-owned `operations_access_context_provider` into `create_app(...)`. Required provider omissions must keep the existing 503 fail-closed behavior.
 - [ ] Decide how the real BC01–BC08 definition/revision and multi-site job contract should extend `ReportJob`; the current `OPS_SNAPSHOT` definition stores one site snapshot supplied by `ReportDataProvider`.
 - [ ] Confirm report/export retention policy. Until the domain carries an expiry field, repository writes use `as_of + 365 days` for jobs and `requested_at + 365 days` for exports.
+
+## T3 operations/resources PG — advisories từ review (kiểm lại sau)
+- operations `list_alerts`: thứ tự đổi từ last_at desc sang thứ tự chèn (cả hai backend); GET /alerts dựa vào thứ tự repo, chưa có test. Cần sort rõ (last_at desc) + test.
+- operations `put_incident` Pg không chặn đổi `kind` (InMemory raise ValueError): thêm `and ops.incidents.kind=excluded.kind` vào WHERE của ON CONFLICT.
+- operations migration 0008 pre-check quá chặt (rule chưa từng bắn, incident đóng thiếu closed_by/closed_at, job nhiều site làm abort nâng cấp DB có dữ liệu); chỉ pre-check alert có test. Cần runbook hoặc bước legacy-mark + test.
+- `iot.sources.name` giữ DEFAULT '' vĩnh viễn (0008): cân nhắc CHECK + bỏ default sau khi các insert cũ được chuyển.
+- core/pg.py chưa đặt `lock_timeout`/`statement_timeout`; ánh xạ 503 chỉ có tác dụng nếu server cấu hình timeout. Thêm `SET LOCAL lock_timeout` trong transaction. Chưa map InterfaceError/InternalError/ProgrammingError/InsufficientPrivilege; thiếu unit test `_raise_business_error` cho operations.
+- operations `list_reports` và `list_alerts_for_user` N+1, chưa phân trang.
+- Test operations: 4 test đồng thời chỉ chạy Pg; chưa test put_receipt đồng thời, put_signal trùng event_key khác payload, race report/export. Fixture dựa vào monkeypatch tên `InMemoryOperationsRepository`: test mới tự dựng repo sẽ chỉ chạy memory.
+- resources: SQL 0007 dùng ADD CONSTRAINT không IF NOT EXISTS; lỗi psycopg khác (QueryCanceled…) vẫn 500; thông báo trùng serial/asset khác site kém cụ thể.

@@ -322,6 +322,7 @@ class ResourcesService:
         minutes: Decimal | int | None,
         warning: bool,
         *,
+        actor_id: UUID,
         assignment_id: UUID | None = None,
     ) -> Run:
         self._required(external_run, "mã lượt")
@@ -337,6 +338,8 @@ class ResourcesService:
         if start_at < placement.placed_at or (placement.removed_at is not None and start_at >= placement.removed_at):
             raise ResourcesConflictError("lượt chạy nằm ngoài thời kỳ bố trí robot")
         assignment = self._assignment(site_id, assignment_id) if assignment_id is not None else None
+        if assignment is not None:
+            self._require_assignment_actor(assignment, actor_id)
         if assignment is not None and (
             assignment.robot_id != placement.robot_id
             or not overlaps(
@@ -356,6 +359,8 @@ class ResourcesService:
                     self.repository.get_assignment(site_id, existing.assignment_id)
                     if existing.assignment_id else None
                 )
+                if linked_assignment is not None:
+                    self._require_assignment_actor(linked_assignment, actor_id)
                 updated = replace(
                     existing, start_at=start_at, end_at=end_at, status=status, area_m2=area_m2,
                     minutes=Decimal(minutes) if minutes is not None else None, warning=warning,
@@ -374,11 +379,14 @@ class ResourcesService:
             self.repository.put_run(run)
             return self._count_run_obligation(run, assignment) if assignment is not None else run
 
-    def reconcile_run(self, site_id: UUID, run_id: UUID, assignment_id: UUID) -> Run:
+    def reconcile_run(self, site_id: UUID, run_id: UUID, assignment_id: UUID, *, actor_id: UUID) -> Run:
         run = next((r for r in self.repository.list_runs(site_id) if r.id == run_id), None)
         if run is None:
             raise ResourcesNotFoundError("không tìm thấy lượt chạy trong cơ sở")
         assignment = self._assignment(site_id, assignment_id)
+        if run.assignment_id is not None and run.assignment_id != assignment.id:
+            raise ResourcesConflictError("lượt chạy đã ghép với một phân công khác")
+        self._require_assignment_actor(assignment, actor_id)
         placement = self._placement(site_id, run.placement_id)
         if assignment.robot_id != placement.robot_id or not overlaps(
             assignment.start_at, assignment.end_at,
@@ -747,6 +755,11 @@ class ResourcesService:
         if value is None:
             raise ResourcesNotFoundError("không tìm thấy phân công trong cơ sở")
         return value
+
+    def _require_assignment_actor(self, assignment: Assignment, actor_id: UUID) -> None:
+        employee = self._employee(assignment.employee_id)
+        if employee.user_id is None or employee.user_id != actor_id:
+            raise ResourcesForbiddenError("chỉ nhân viên được giao mới được ghi hoặc đối chiếu lượt này")
 
     def _rework(self, site_id: UUID, rework_id: UUID) -> Rework:
         value = self.repository.get_rework(site_id, rework_id)

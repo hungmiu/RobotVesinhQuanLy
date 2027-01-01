@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 
 from app.modules.resources.domain import (
+    Assignment,
     Employee,
     Placement,
     ReworkState,
@@ -26,7 +27,7 @@ def resources():
     repo = InMemoryResourcesRepository()
     service = ResourcesService(repo)
     site_id, org_id = uuid4(), uuid4()
-    employee = Employee(uuid4(), org_id, "EMP-01", "Lan", frozenset({"cleaning"}))
+    employee = Employee(uuid4(), org_id, "EMP-01", "Lan", frozenset({"cleaning"}), user_id=uuid4())
     model = RobotModel(uuid4(), uuid4(), "M-01", "scrubber", frozenset({"wet_scrub", "vacuum"}))
     robot = Robot(uuid4(), model.id, "SN-01", "RB-01")
     placement = Placement(uuid4(), site_id, robot.id, "RB-01", "vendor-1", NOW - timedelta(days=5))
@@ -96,16 +97,16 @@ def test_runs_are_idempotent_and_only_one_run_counts_the_obligation(resources):
     )
     first = service.record_run(
         site, placement.id, uuid4(), "vendor-run-1", NOW, NOW + timedelta(minutes=20),
-        "complete", Decimal("120"), 20, False, assignment_id=assignment.id,
+        "complete", Decimal("120"), 20, False, actor_id=employee.user_id, assignment_id=assignment.id,
     )
     second = service.record_run(
         site, placement.id, uuid4(), "vendor-run-2", NOW + timedelta(minutes=25),
         NOW + timedelta(minutes=40), "complete", Decimal("40"), 15, True,
-        assignment_id=assignment.id,
+        actor_id=employee.user_id, assignment_id=assignment.id,
     )
     duplicate = service.record_run(
         site, placement.id, first.source_id, "vendor-run-1", NOW, NOW + timedelta(minutes=20),
-        "complete", Decimal("125"), 20, False, assignment_id=assignment.id,
+        "complete", Decimal("125"), 20, False, actor_id=employee.user_id, assignment_id=assignment.id,
     )
 
     assert first.id == duplicate.id
@@ -124,7 +125,7 @@ def test_record_run_rejects_assignment_outside_its_time_window(resources):
         service.record_run(
             site, placement.id, uuid4(), "outside-window", NOW + timedelta(hours=2),
             NOW + timedelta(hours=2, minutes=10), "complete", Decimal("10"), 10, False,
-            assignment_id=assignment.id,
+            actor_id=employee.user_id, assignment_id=assignment.id,
         )
 
 
@@ -134,13 +135,13 @@ def test_failed_run_releases_its_counted_obligation(resources):
     source_id = uuid4()
     counted = service.record_run(
         site, placement.id, source_id, "run-to-fail", NOW, NOW + timedelta(minutes=20),
-        "complete", Decimal("10"), 20, False, assignment_id=assignment.id,
+        "complete", Decimal("10"), 20, False, actor_id=employee.user_id, assignment_id=assignment.id,
     )
     assert counted.obligation_recorded is True
 
     failed = service.record_run(
         site, placement.id, source_id, "run-to-fail", NOW, NOW + timedelta(minutes=20),
-        "failed", Decimal("10"), 20, False, assignment_id=assignment.id,
+        "failed", Decimal("10"), 20, False, actor_id=employee.user_id, assignment_id=assignment.id,
     )
 
     assert failed.obligation_recorded is False
@@ -152,6 +153,7 @@ def test_unmatched_run_waits_for_reconciliation_and_rework_does_not_add_obligati
     assignment = make_assignment(service, site, employee, robot, shift)
     run = service.record_run(
         site, placement.id, uuid4(), "unknown-run", NOW, None, "running", None, None, False,
+        actor_id=employee.user_id,
     )
     assert run.needs_reconciliation is True
 
@@ -250,15 +252,15 @@ def test_reconciled_runs_count_the_obligation_only_once(resources):
     )
     pending = service.record_run(
         site, placement.id, uuid4(), "pending-1", NOW, NOW + timedelta(minutes=30),
-        "complete", Decimal("15"), 30, False,
+        "complete", Decimal("15"), 30, False, actor_id=employee.user_id,
     )
     assert pending.needs_reconciliation
-    counted = service.reconcile_run(site, pending.id, assignment.id)
+    counted = service.reconcile_run(site, pending.id, assignment.id, actor_id=employee.user_id)
     assert counted.obligation_recorded
     duplicate_obligation_run = service.record_run(
         site, placement.id, uuid4(), "pending-2", NOW + timedelta(minutes=35),
         NOW + timedelta(minutes=50), "complete", Decimal("9"), 15, False,
-        assignment_id=assignment.id,
+        actor_id=employee.user_id, assignment_id=assignment.id,
     )
     assert duplicate_obligation_run.obligation_recorded is False
     assert service.counted_obligations(site) == {obligation}
@@ -293,7 +295,9 @@ def test_run_cannot_be_reassigned_to_a_different_assignment(resources):
     _, service, site, employee, robot, placement, shift = resources
     first = make_assignment(service, site, employee, robot, shift)
     # Keep the same obligation and schedule while making a distinct item assignment after handover.
-    replacement_employee = Employee(uuid4(), employee.org_id, "EMP-02", "Minh", frozenset({"cleaning"}))
+    replacement_employee = Employee(
+        uuid4(), employee.org_id, "EMP-02", "Minh", frozenset({"cleaning"}), user_id=uuid4(),
+    )
     service.repository.put_employee(replacement_employee)
     service.repository.put_roster(Roster(uuid4(), site, replacement_employee.id, shift.id, shift.start_at, shift.end_at))
     replacement = service.reassign(
@@ -301,12 +305,12 @@ def test_run_cannot_be_reassigned_to_a_different_assignment(resources):
     )
     run = service.record_run(
         site, placement.id, uuid4(), "locked-run", NOW, NOW + timedelta(minutes=20),
-        "complete", Decimal("20"), 20, False, assignment_id=replacement.id,
+        "complete", Decimal("20"), 20, False, actor_id=replacement_employee.user_id, assignment_id=replacement.id,
     )
     with pytest.raises(ResourcesConflictError, match="một phân công khác"):
         service.record_run(
             site, placement.id, run.source_id, "locked-run", NOW, NOW + timedelta(minutes=20),
-            "complete", Decimal("20"), 20, False, assignment_id=first.id,
+            "complete", Decimal("20"), 20, False, actor_id=employee.user_id, assignment_id=first.id,
         )
 
 
@@ -421,7 +425,7 @@ def test_robot_command_requires_verified_capabilities_even_when_constructor_enab
     no_verifier = ResourcesService(repo, commands_enabled=True, command_adapter=adapter)
     with pytest.raises(CommandUnavailableError, match="chưa được xác minh"):
         no_verifier.request_robot_command(
-            site_id=site, assignment_id=assignment.id, actor_id=uuid4(), request_id=uuid4(), action="start",
+            site_id=site, assignment_id=assignment.id, actor_id=employee.user_id, request_id=uuid4(), action="start",
         )
 
     unverified = Verifier(False)
@@ -431,7 +435,7 @@ def test_robot_command_requires_verified_capabilities_even_when_constructor_enab
 
     with pytest.raises(CommandUnavailableError, match="chưa được xác minh"):
         service.request_robot_command(
-            site_id=site, assignment_id=assignment.id, actor_id=uuid4(), request_id=uuid4(), action="start",
+            site_id=site, assignment_id=assignment.id, actor_id=employee.user_id, request_id=uuid4(), action="start",
         )
 
     assert unverified.calls == [(site, robot.model_id, "wet_scrub", "start")]
@@ -442,7 +446,7 @@ def test_robot_command_requires_verified_capabilities_even_when_constructor_enab
         repo, commands_enabled=True, command_adapter=adapter, command_capability_verifier=verified,
     )
     command = service.request_robot_command(
-        site_id=site, assignment_id=assignment.id, actor_id=uuid4(), request_id=uuid4(), action="start",
+        site_id=site, assignment_id=assignment.id, actor_id=employee.user_id, request_id=uuid4(), action="start",
     )
     assert command.state == "accepted"
     assert adapter.submitted == ["start"]

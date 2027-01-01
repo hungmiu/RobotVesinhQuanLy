@@ -270,7 +270,7 @@ def create_run(
     return _call(lambda: service.record_run(
         context.site_id, body.placement_id, body.source_id, body.external_run,
         body.start_at, body.end_at, body.status, body.area_m2, body.minutes,
-        body.warning, assignment_id=body.assignment_id,
+        body.warning, actor_id=context.user_id, assignment_id=body.assignment_id,
     ))
 
 
@@ -282,7 +282,9 @@ def reconcile_run(
     service: ResourcesService = Depends(get_resources_service),
 ):
     _require(context, "02.record_run")
-    return _call(lambda: service.reconcile_run(context.site_id, run_id, body.assignment_id))
+    return _call(lambda: service.reconcile_run(
+        context.site_id, run_id, body.assignment_id, actor_id=context.user_id,
+    ))
 
 
 @router.get("/reworks", response_model=list[ReworkRead])

@@ -278,6 +278,34 @@ def test_pg_resources_run_idempotency_numeric_and_obligation_race(resources_pg):
                          None, "running", Decimal("1.00001"), None, False))
 
 
+def test_pg_resources_same_run_key_race_returns_existing_or_conflict(resources_pg):
+    repo, ids, now, employees, _, _, placements, _, assignments = resources_pg
+    service = ResourcesService(repo)
+    external_run = f"same-key-{uuid4()}"
+    barrier = Barrier(2)
+
+    def record(area):
+        barrier.wait(timeout=5)
+        try:
+            return service.record_run(
+                ids["site_a"], placements["a"].id, ids["source_a"], external_run,
+                now, now + timedelta(minutes=2), "complete", Decimal(area), Decimal("2"), False,
+                actor_id=employees["a"].user_id, assignment_id=assignments["a"].id,
+            )
+        except Exception as error:
+            return error
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(record, ("2", "3")))
+    rows = [outcome for outcome in outcomes if isinstance(outcome, Run)]
+    errors = [outcome for outcome in outcomes if isinstance(outcome, Exception)]
+    assert len(rows) + len(errors) == 2
+    assert all(isinstance(error, ResourcesConflictError) for error in errors)
+    assert not rows or all(row.id == rows[0].id for row in rows)
+    stored = [row for row in repo.list_runs(ids["site_a"]) if row.external_run == external_run]
+    assert len(stored) == 1
+
+
 def test_pg_resources_binding_return_race_is_serialized(resources_pg):
     repo, ids, now, _, _, _, _, shifts, _ = resources_pg
     site_id = ids["site_a"]
@@ -383,6 +411,24 @@ def test_pg_resources_robot_command_race_serializes_one_robot(resources_pg):
     assert isinstance(next(outcome for outcome in outcomes if outcome is not None), ResourcesConflictError)
     stored = [repo.get_command(ids["site_a"], request_id) for request_id in request_ids]
     assert sum(command is not None for command in stored) == 1
+
+
+def test_pg_resources_same_command_request_is_idempotent(resources_pg):
+    repo, ids, _, _, _, _, placements, _, assignments = resources_pg
+    request_id = uuid4()
+    barrier = Barrier(2)
+
+    def send():
+        barrier.wait(timeout=5)
+        command = RobotCommand(uuid4(), ids["site_a"], assignments["a"].id, placements["a"].id,
+                               ids["user_a"], request_id, "pause", "queued")
+        return _capture(lambda: repo.put_command(command))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: send(), range(2)))
+    assert outcomes == [None, None]
+    stored = repo.get_command(ids["site_a"], request_id)
+    assert stored is not None and stored.request_id == request_id and stored.action == "pause"
 
 
 def test_pg_resources_savepoint_failure_rolls_back_outer_transaction(resources_pg):

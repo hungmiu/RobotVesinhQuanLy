@@ -214,7 +214,92 @@ def test_refreshing_offline_package_does_not_move_first_download_time_forward():
 
     assert result.state == "accepted", result.reason
     assert repo.get_downloaded_assignment_at(context.site_id, context.user_id, device_id, assignment.id) == NOW
+    assert repo.get_last_downloaded_assignment_at(
+        context.site_id, context.user_id, device_id, assignment.id,
+    ) == NOW + timedelta(hours=10)
     assert repo.list_checkins(context.site_id, assignment.id)[0].at == NOW + timedelta(hours=4)
+
+
+def test_refresh_between_download_and_operation_does_not_expire_older_operation():
+    repo, work, service, context, assignment, device_id = setup_offline()
+    work.assignments[(context.site_id, assignment.id)] = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})
+    repo.put_checkpoint(Checkpoint(
+        uuid4(), context.site_id, assignment.zone_id, "QR-BETWEEN-DOWNLOADS", NOW - timedelta(days=1),
+        NOW + timedelta(days=2), "active",
+    ))
+    service.offline_package(context)
+    refresh_context = replace(
+        context, now=NOW + timedelta(hours=5),
+        grants=[replace(context.grants[0], valid_to=NOW + timedelta(hours=10))],
+    )
+    service.offline_package(refresh_context)
+    sync_context = replace(
+        context, now=NOW + timedelta(hours=6),
+        grants=[replace(context.grants[0], valid_to=NOW + timedelta(hours=10))],
+    )
+
+    result = service.sync_operation(sync_context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW + timedelta(hours=2), payload={"checkpoint_code": "QR-BETWEEN-DOWNLOADS"},
+    ))
+
+    assert result.state == "accepted", result.reason
+    assert repo.get_downloaded_assignment_at(context.site_id, context.user_id, device_id, assignment.id) == NOW
+    assert repo.get_last_downloaded_assignment_at(
+        context.site_id, context.user_id, device_id, assignment.id,
+    ) == NOW + timedelta(hours=5)
+
+
+def test_refresh_after_three_days_allows_operation_since_latest_download():
+    repo, work, service, context, assignment, device_id = setup_offline()
+    work.assignments[(context.site_id, assignment.id)] = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})
+    repo.put_checkpoint(Checkpoint(
+        uuid4(), context.site_id, assignment.zone_id, "QR-RECENT-DOWNLOAD", NOW - timedelta(days=1),
+        NOW + timedelta(days=4), "active",
+    ))
+    service.offline_package(context)
+    refresh_context = replace(
+        context, now=NOW + timedelta(hours=72),
+        grants=[replace(context.grants[0], valid_to=NOW + timedelta(hours=80))],
+    )
+    service.offline_package(refresh_context)
+    sync_context = replace(
+        context, now=NOW + timedelta(hours=74),
+        grants=[replace(context.grants[0], valid_to=NOW + timedelta(hours=80))],
+    )
+
+    result = service.sync_operation(sync_context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW + timedelta(hours=73), payload={"checkpoint_code": "QR-RECENT-DOWNLOAD"},
+    ))
+
+    assert result.state == "accepted", result.reason
+
+
+def test_operation_after_age_limit_without_refresh_is_expired():
+    _, _, service, context, assignment, device_id = setup_offline()
+    service.offline_package(context)
+    sync_context = replace(
+        context, now=NOW + timedelta(hours=25),
+        grants=[replace(context.grants[0], valid_to=NOW + timedelta(hours=30))],
+    )
+
+    result = service.sync_operation(sync_context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW + timedelta(hours=25),
+    ))
+
+    assert result.state == "rejected"
+    assert result.reason == "offline package has expired"
+
+
+def test_operation_before_first_download_is_rejected_as_predating_package():
+    _, _, service, context, assignment, device_id = setup_offline()
+    service.offline_package(context)
+
+    result = service.sync_operation(context, client_id=device_id, operation=operation(
+        assignment.id, happened_at=NOW - timedelta(minutes=1),
+    ))
+
+    assert result.state == "rejected"
+    assert result.reason == "operation time predates the downloaded package"
 
 
 def test_offline_operation_within_age_limit_is_accepted_when_sync_happens_later():

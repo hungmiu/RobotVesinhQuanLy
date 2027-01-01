@@ -373,13 +373,20 @@ class FieldService:
                 )
             if operation.happened_at > context.now + timedelta(minutes=5):
                 raise ValueError("operation time is too far in the future")
-            downloaded_at = self.repository.get_downloaded_assignment_at(
+            first_downloaded_at = self.repository.get_downloaded_assignment_at(
                 context.site_id, context.user_id, client_id, operation.assignment_id,
             )
-            if downloaded_at is not None and operation.happened_at - downloaded_at > self.max_offline_age:
-                raise ValueError("offline package has expired")
-            if downloaded_at is not None and operation.happened_at < downloaded_at:
+            last_downloaded_at = self.repository.get_last_downloaded_assignment_at(
+                context.site_id, context.user_id, client_id, operation.assignment_id,
+            )
+            if first_downloaded_at is not None and operation.happened_at < first_downloaded_at:
                 raise ValueError("operation time predates the downloaded package")
+            if (
+                last_downloaded_at is not None
+                and operation.happened_at >= last_downloaded_at
+                and operation.happened_at - last_downloaded_at > self.max_offline_age
+            ):
+                raise ValueError("offline package has expired")
             last_happened_at = self.repository.last_happened_at(
                 context.site_id, assignment.id, context.user_id, operation.kind,
             )

@@ -143,6 +143,36 @@ def test_offline_sync_rechecks_current_grant_and_rejects_revoked_or_expired_acce
     assert work.responses == []
 
 
+def test_reassigned_assignment_is_rejected_without_blocking_another_batch_assignment():
+    repo, work, service, context, assignment_a, device_id = setup_offline()
+    assignment_b = service.work.list_assignments(context.site_id)[1]
+    service.offline_package(context)
+    reassigned_a = FieldAssignment(**{
+        **assignment_a.__dict__, "owner_user_id": uuid4(), "ver": assignment_a.ver + 1,
+    })
+    work.assignments[(context.site_id, assignment_a.id)] = reassigned_a
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        field_access_context_provider=lambda _request: context,
+    )))
+    body = OfflineSyncCreate(client_id=device_id, operations=[
+        OfflineOperationCreate(
+            op_id=uuid4(), assignment_id=assignment_a.id, base_ver=assignment_a.ver,
+            kind="accept", happened_at=NOW,
+        ),
+        OfflineOperationCreate(
+            op_id=uuid4(), assignment_id=assignment_b.id, base_ver=assignment_b.ver,
+            kind="accept", happened_at=NOW,
+        ),
+    ])
+
+    response = sync_offline_operations(body, request, service)
+
+    assert [result.state for result in response.results] == ["rejected", "accepted"]
+    assert response.results[0].code == "assignment_reassigned"
+    assert response.results[1].code is None
+    assert work.get_assignment(context.site_id, assignment_b.id).state == "accepted"
+
+
 def test_offline_sync_rejects_older_measured_time_and_retains_first_result():
     repo, work, service, context, assignment, device_id = setup_offline()
     accepted_assignment = FieldAssignment(**{**assignment.__dict__, "state": "accepted"})

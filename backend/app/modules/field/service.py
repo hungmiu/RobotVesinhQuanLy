@@ -364,7 +364,7 @@ class FieldService:
             self._require_resource(context, WORKER_PERMISSION, assignment.zone_id)
             if not self._is_worker(assignment, context.user_id):
                 raise FieldForbiddenError(
-                    "assignment was reassigned or is outside the worker's team", code="access_revoked",
+                    "assignment was reassigned or is outside the worker's team", code="assignment_reassigned",
                 )
             if operation.base_ver != downloaded_ver or operation.base_ver != assignment.ver:
                 return self._save_sync_result(

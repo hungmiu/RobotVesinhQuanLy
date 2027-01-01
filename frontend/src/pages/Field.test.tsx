@@ -257,6 +257,50 @@ test("an access_revoked sync result clears retained sensitive payloads", async (
   });
 });
 
+test("an assignment_reassigned sync result rejects only that draft and retains both payloads", async () => {
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage({
+    ...packageBody,
+    assignments: [
+      packageBody.assignments[0],
+      { ...packageBody.assignments[0], id: "assignment-b", title: "Dọn hành lang" },
+    ],
+  });
+  queue.enqueue({
+    op_id: "reassigned-photo", assignment_id: "assignment-a", base_ver: 3, kind: "evidence",
+    payload: { content_base64: "photo-a", content_type: "image/jpeg", evidence_kind: "after" },
+    happened_at: "2026-12-31T09:00:00Z",
+  });
+  queue.enqueue({
+    op_id: "other-task-photo", assignment_id: "assignment-b", base_ver: 3, kind: "evidence",
+    payload: { content_base64: "photo-b", content_type: "image/jpeg", evidence_kind: "after" },
+    happened_at: "2026-12-31T09:01:00Z",
+  });
+  const clearSensitiveData = vi.spyOn(FieldOfflineQueue.prototype, "clearSensitiveData");
+  mockApi({ syncResults: [[
+    {
+      op_id: "reassigned-photo", state: "rejected", reason: "assignment was reassigned", current_ver: 4,
+      replayed: false, code: "assignment_reassigned",
+    },
+    {
+      op_id: "other-task-photo", state: "deferred", reason: "provider unavailable", current_ver: null,
+      replayed: false, code: "dependency_unavailable",
+    },
+  ]] });
+  renderField();
+
+  await screen.findByRole("heading", { name: "Dọn sảnh chính" });
+  await userEvent.click(screen.getByRole("button", { name: "Đồng bộ ngay" }));
+
+  expect(await screen.findByText("assignment was reassigned")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Gửi lại" })).toBeInTheDocument();
+  expect(clearSensitiveData).not.toHaveBeenCalled();
+  expect(new FieldOfflineQueue(mockStorage).getSnapshot().operations).toMatchObject([
+    { op_id: "reassigned-photo", status: "rejected", payload: { content_base64: "photo-a" } },
+    { op_id: "other-task-photo", status: "pending", payload: { content_base64: "photo-b" } },
+  ]);
+});
+
 test("an expired session logs out and clears saved field data", async () => {
   const queue = new FieldOfflineQueue(mockStorage);
   queue.installPackage(packageBody);

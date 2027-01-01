@@ -394,6 +394,26 @@ def test_pg_resources_placement_blocks_overlap_with_closed_history(resources_pg)
         repo.put_placement(overlapping)
 
 
+def test_pg_resources_placement_update_can_extend_without_overlap_and_rejects_overlap(resources_pg):
+    repo, ids, now, _, models, _, _, *_ = resources_pg
+    robot = Robot(uuid4(), models["a"].id, f"extend-serial-{uuid4()}", f"extend-asset-{uuid4()}")
+    repo.put_robot(robot)
+    first = Placement(uuid4(), ids["site_a"], robot.id, "first", "first-vendor", now - timedelta(days=1))
+    repo.put_placement(first)
+
+    repo.put_placement(replace(first, removed_at=now + timedelta(minutes=30)))
+    later = Placement(uuid4(), ids["site_a"], robot.id, "later", "later-vendor",
+                      now + timedelta(hours=2))
+    repo.put_placement(later)
+
+    extended = replace(first, removed_at=now + timedelta(hours=1))
+    repo.put_placement(extended)
+    assert repo.get_placement(first.id, ids["site_a"]) == extended
+
+    with pytest.raises(ResourcesConflictError, match="chồng"):
+        repo.put_placement(replace(first, removed_at=now + timedelta(hours=3)))
+
+
 def test_pg_resources_robot_command_race_serializes_one_robot(resources_pg):
     repo, ids, now, _, _, _, placements, _, assignments = resources_pg
     barrier = Barrier(2)

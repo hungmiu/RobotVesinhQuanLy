@@ -313,14 +313,14 @@ class PgResourcesRepository:
             self._lock(conn, f"placement-robot:{value.robot_id}")
             valid = _window(value.placed_at, value.removed_at) if value.removed_at else Range(value.placed_at, None, "[)")
             old = conn.execute(
-                "select valid from fleet.placements where site_id=%s and id=%s",
-                (value.site_id, value.id),
+                "select valid, valid @> %s from fleet.placements where site_id=%s and id=%s",
+                (valid, value.site_id, value.id),
             ).fetchone()
             conflict = conn.execute(
                 "select id from fleet.placements where robot_id=%s and id<>%s and valid && %s limit 1",
                 (value.robot_id, value.id, valid),
             ).fetchone()
-            if conflict and not (old is not None and old[0].contains(valid)):
+            if conflict and not (old is not None and old[1]):
                 raise ResourcesConflictError("thời kỳ bố trí robot bị chồng với một cơ sở khác")
             row = conn.execute(
                 "insert into fleet.placements(id,site_id,robot_id,local_code,vendor_ref,valid) "

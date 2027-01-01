@@ -46,3 +46,17 @@ def test_site_timezone_comes_from_org_sites(conn, pg_uri):
     assert lookup(s["site"]) == "UTC"
     with pytest.raises(LookupError):
         lookup(uuid.uuid4())
+
+
+def test_database_unavailable_escaping_a_service_is_503_not_500(pg_uri):
+    from app.core.pg import DatabaseUnavailableError
+
+    app = build_app(pg_uri)
+
+    @app.get("/api/_probe_db_down")
+    def probe():
+        raise DatabaseUnavailableError(retryable=True)
+
+    response = TestClient(app, raise_server_exceptions=False).get("/api/_probe_db_down")
+    assert response.status_code == 503 and response.headers["Retry-After"] == "5"
+    assert "Traceback" not in response.text

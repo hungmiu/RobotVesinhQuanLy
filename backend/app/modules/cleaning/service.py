@@ -87,7 +87,10 @@ class CleaningService:
             plan = self._plan(site_id, plan_id, for_update=True)
             if plan.state not in (PlanState.APPROVED, PlanState.PUBLISHED):
                 raise CleaningRuleError("kế hoạch phải được duyệt trước khi công bố")
-            tz = self.site_timezone(site_id)
+            try:
+                tz = self.site_timezone(site_id)
+            except LookupError as exc:  # cơ sở không có múi giờ: không công bố theo múi giờ đoán
+                raise CleaningUnavailableError("không xác định được múi giờ của cơ sở") from exc
             versions = self.repo.list_zone_versions(site_id, plan.zone_id)
             result = PublishResult()
             for slot in expand_cadence(plan.cadence, plan.first_day, plan.last_day, tz, plan.exclusions):

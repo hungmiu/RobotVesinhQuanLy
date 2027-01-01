@@ -14,7 +14,7 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 |---|---|---|---|
 | P07 | Máy chủ nội bộ + IAM/phân quyền (07.01–07.06) | claude | doing (claude): domain phân quyền, auth phiên, kho phiên/grants trên PostgreSQL (đã chạy trên DB thật) xong; còn phát token/đăng nhập, quản lý tài khoản/grant (API), 07.01/03-06, đăng ký router resources/operations trong main.py |
 | P01 | Dịch vụ vệ sinh (01.01–01.05) | claude | doing (claude): domain xong (vùng, lịch theo múi giờ, phiếu, tiến độ, bàn giao); còn service/repository/router/frontend |
-| P05 | Hợp đồng (05.01–05.05) | claude | todo |
+| P05 | Hợp đồng (05.01–05.05) | codex | doing (codex) |
 | P02 | Robot & nhân viên (02.01–02.08) | codex | done trên develop (review chéo + sửa vòng 1); chưa có: đăng ký router main.py, 02.05 ảnh bằng chứng, 02.06 telemetry, 02.08 xóa TTL nền |
 | P03 | Giám sát tập trung (03.01–03.10) | codex | done trên develop (review chéo + sửa vòng 1); chưa có: đăng ký router main.py, provider báo cáo từ P01, tác vụ nền ghi độ mới (worker) |
 | P04 | Ứng dụng di động / offline (04.01–04.05) | codex | review |
@@ -40,3 +40,4 @@ Trạng thái: `todo` | `doing (agent)` | `review` | `done`. Cập nhật cùng 
 - P03: P06 cần cung cấp adapter `InventorySummaryProvider.count_low_stock(site_id)` gọi qua `InventoryService.list_low_stock_alerts`; không đọc inventory repository trực tiếp.
 - P03: Claude/ORG cần cung cấp `FloorMapReadProvider` qua service để trả floor map/zone version theo site, thời điểm và trạng thái hiệu chuẩn. P03 lọc lại scope floor/zone và xóa polygon khi chưa hiệu chuẩn.
 - P03: P07 cần bổ sung quyền có điều kiện `03.export_report` và chốt quyền xem vị trí/robot/nhân viên/liên cơ sở theo vai trò, scope và ca. Export hiện bị từ chối cho mọi vai trò vì ma trận `admin/domain.py` chưa cấp quyền riêng; cần thêm audit adapter ghi cả yêu cầu export bị từ chối và cung cấp quyền tải tệp được kiểm tra lại.
+- P05 (Codex, đang triển khai trên `codex/P05`): Claude/P07 cần đăng ký router và cung cấp `ContractsAccessContext` từ phiên máy chủ, repository PostgreSQL, timezone cơ sở, và adapter phiên bản vùng qua `CleaningService`; P01 cần cung cấp `OrderResultProvider` có khóa occurrence/order/inspection và đích `SlotPublisher` qua `CleaningService` cho UC 01.02. Thiếu provider cần thiết thì thao tác tương ứng trả 503.

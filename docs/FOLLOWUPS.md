@@ -26,6 +26,10 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - Quyền mới tự thêm vào ma trận (`admin/domain.py`): `03.export_report` (có điều kiện), `01.submit_complaint` (KH). Cần người dùng xác nhận.
 - `develop` từng bị đẩy lên khi test đỏ một lần (đã sửa ở 9402e7b); luôn nối lệnh bằng `&&`.
 - Merge `develop` vào `main` là quyết định của người dùng; chưa ai merge.
+- [ ] P05: nối router qua P07 sau khi cung cấp context IAM và repository PostgreSQL; nối timezone cơ sở, phiên bản vùng qua `CleaningService`, phát occurrence hợp lệ sang UC 01.02, và kết quả order/inspection theo occurrence qua service chủ sở hữu. Hiện P05 chỉ có repository in-memory để test; tích hợp provider thiếu phải trả 503.
+- [ ] P05/A3: P01 cần bổ sung unit vào projection `OrderResultProvider`; trước tích hợp, P05 chưa thể xác minh unit của kết quả phiếu khớp đơn vị obligation.
+- [ ] P05/A11: thống nhất cách ánh xạ ngày hiệu lực hợp đồng sang ngày địa phương tại biên múi giờ; kỳ đối soát hiện kiểm ngày theo calendar của hợp đồng và mốc slot theo timezone site.
+- [ ] P05/A13: slot giờ địa phương không tồn tại khi chuyển DST (ví dụ 02:30) hiện bị bỏ theo `cleaning.expand_cadence`; P01 cần xác nhận/quy định chính sách chung.
 
 ## Đăng nhập (review T2-login)
 - [ ] Không có rate-limit/chống brute-force trên `/api/auth/login` (cần ở reverse proxy hoặc verifier).

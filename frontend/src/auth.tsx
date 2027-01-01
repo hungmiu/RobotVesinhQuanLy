@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 import { SESSION_EXPIRED_EVENT } from "./api";
-import { clearSavedFieldQueue } from "./lib/fieldOfflineQueue";
+import { clearSavedFieldQueue, FieldOfflineQueue } from "./lib/fieldOfflineQueue";
 import type { RoleCode } from "./roles";
 
 interface AuthState {
@@ -22,7 +22,8 @@ export function AuthProvider({ children, initialRole = null, initialUserId = nul
   const [role, setRole] = useState<RoleCode | null>(initialRole);
   const [userId, setUserId] = useState<string | null>(initialUserId);
   function login(nextRole: RoleCode, nextUserId: string | null = null) {
-    if (!nextUserId || userId !== nextUserId) clearSavedFieldQueue();
+    const savedUserId = new FieldOfflineQueue(window.localStorage).getSnapshot().package?.user_id;
+    if (!nextUserId || savedUserId !== nextUserId) clearSavedFieldQueue();
     setRole(nextRole);
     setUserId(nextUserId);
   }

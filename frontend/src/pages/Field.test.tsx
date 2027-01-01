@@ -218,6 +218,33 @@ test("a new login clears saved work when the previous tab closed without logout"
   expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
 });
 
+test("logging in again as the saved package user keeps the offline queue after a reload", async () => {
+  const queue = new FieldOfflineQueue(mockStorage);
+  queue.installPackage(packageBody);
+  queue.enqueue({
+    op_id: "same-user-draft", assignment_id: "assignment-a", base_ver: 3, kind: "checkin",
+    payload: { checkpoint_code: "PRIVATE-QR" }, happened_at: "2026-12-31T09:00:00Z",
+  });
+  mockApi({ errors: {
+    "/offline/package": { status: 503, code: "dependency_unavailable", message: "offline" },
+  } });
+  render(
+    <MemoryRouter initialEntries={["/field"]}>
+      <AuthProvider><App /></AuthProvider>
+    </MemoryRouter>,
+  );
+
+  await userEvent.selectOptions(screen.getByLabelText("Vai trò"), "VS");
+  await userEvent.clear(screen.getByLabelText("Mã tài khoản"));
+  await userEvent.type(screen.getByLabelText("Mã tài khoản"), "worker-a");
+  await userEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
+
+  expect(await screen.findByRole("heading", { name: "Dọn sảnh chính" })).toBeInTheDocument();
+  expect(new FieldOfflineQueue(mockStorage).getSnapshot().operations).toMatchObject([{
+    op_id: "same-user-draft", status: "pending", payload: { checkpoint_code: "PRIVATE-QR" },
+  }]);
+});
+
 test("an access_revoked response clears the local offline queue", async () => {
   const queue = new FieldOfflineQueue(mockStorage);
   queue.installPackage(packageBody);

@@ -151,6 +151,7 @@ def test_site_and_org_scope_hides_foreign_rows_for_each_read_method(contracts_re
 
 
 def test_cross_site_writes_cannot_move_or_change_foreign_rows(contracts_repository_backend):
+    backend, _ = contracts_repository_backend
     service, repo, org_a, site_a, maker_id, customer_a, contract_a, term_a, zone_a, obligation_a = build_contracts(
         contracts_repository_backend,
     )
@@ -183,6 +184,12 @@ def test_cross_site_writes_cannot_move_or_change_foreign_rows(contracts_reposito
     )
     settlement = confirmation_view.settlement
     confirmation = confirmation_view.confirmations[0]
+    if backend.is_postgres:
+        marker = backend._run(
+            "select kind,decision from iam.approvals where site_id=%s and target_type='settlement' and target_id=%s",
+            (site_a, settlement.id),
+        )
+        assert marker == ("contract_confirmation_self_asserted", "self_asserted")
     original_lines = repo.get_settlement_lines(site_a, settlement.id)
     approved_term = repo.get_term(site_a, term_a.id)
 

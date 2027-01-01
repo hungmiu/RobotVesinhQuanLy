@@ -636,7 +636,7 @@ class PgContractsRepository:
                 raise ContractsRuleError("không tìm thấy kỳ đối soát tại cơ sở")
             conn.execute(
                 "insert into iam.approvals(id,site_id,kind,target_type,target_id,revision,maker_id,decision) "
-                "values (%s,%s,'contract_confirmation_mandate','settlement',%s,%s,%s,'pending') "
+                "values (%s,%s,'contract_confirmation_self_asserted','settlement',%s,%s,%s,'self_asserted') "
                 "on conflict(id) do nothing",
                 (mandate_id, site_id, confirmation.settlement_id, confirmation.revision * 2 + (confirmation.side == "provider"),
                  confirmation.actor_id),

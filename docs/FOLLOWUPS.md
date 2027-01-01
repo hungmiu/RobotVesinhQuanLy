@@ -102,6 +102,6 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 ## T3 contracts PG — advisories để theo dõi
 - `contract.obligations.state` mặc định `draft`; `maker_id` nullable để tương thích writer P02 tạo obligation trực tiếp. Trước khi mở sửa obligation qua flow contracts, cần chuyển P02 sang owner service contracts hoặc gửi kèm maker đã xác thực; service hiện chặn duyệt obligation thiếu maker.
 - Migration 0010 dừng khi `contract.settlements` có dữ liệu cũ vì schema không lưu `maker_id`; phải đối soát/bổ sung ánh xạ tác nhân trước khi nâng cấp DB đã có settlement.
-- `contract.confirmations.mandate_id` bắt buộc nhưng access context hiện không cung cấp ID mandate/grant. Repository tạo một approval marker `pending` để giữ FK; cần P07 cung cấp mandate đã xác minh và thay marker này trước khi dùng dữ liệu ký thật.
+- `contract.confirmations.mandate_id` bắt buộc nhưng access context hiện không cung cấp ID mandate/grant. Repository tạo marker tổng hợp `kind='contract_confirmation_self_asserted'`, `decision='self_asserted'` để giữ FK; đây không phải mandate đã duyệt. P07 cần cung cấp mandate đã xác minh và repository phải lưu tham chiếu đó trước khi dùng dữ liệu ký thật. Kiểm tra quyền xác nhận vẫn thuộc access context/router, chưa được suy ra từ marker.
 - `ZoneVersionRef` vẫn phải đọc qua provider `CleaningService`; không dùng `PgContractsRepository.put_zone_version` để ghi bảng `org`.
 - Kiểm tra lại CREATE APP wiring ở `docs/DB_MAPPING.md` khi Claude/P07 nối provider, đặc biệt provider timezone và `OrderResultProvider` theo site/occurrence.

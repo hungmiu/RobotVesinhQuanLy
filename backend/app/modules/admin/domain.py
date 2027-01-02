@@ -50,6 +50,10 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
 CONDITIONAL = frozenset({"02.run_robot", "03.view_report", "03.export_report", "06.approve_diff", "07.approve_grant",
                          "05.approve_obligation", "05.confirm_provider", "05.respond_sign"})
 
+# Cặp quyền không được cùng một người giữ tại một cơ sở (tách nhiệm: duyệt nghĩa vụ của bên mình vs xác nhận chốt kỳ
+# thay bên cung cấp). Áp ở ba lớp: lúc lập yêu cầu cấp, lúc duyệt (kiểm lại) và lúc kiểm quyền (is_allowed fail closed).
+MUTUALLY_EXCLUSIVE = (frozenset({"05.approve_obligation", "05.confirm_provider"}),)
+
 SITE_WIDE: tuple[str, UUID | None] = ("site", None)  # phạm vi toàn cơ sở phải ghi rõ (grant_scopes)
 
 
@@ -113,12 +117,8 @@ def revoke(grant: Grant) -> Grant:
     return replace(grant, state="revoked", policy_ver=grant.policy_ver + 1)
 
 
-def is_allowed(grants: list[Grant], user_id: UUID, site_id: UUID, permission: str, now: datetime,
-               resource: tuple[str, UUID] | None = None) -> bool:
-    """Chỉ gộp quyền trong cùng một phân công; khác cơ sở thì không bao giờ khớp.
-
-    resource=(scope_kind, id): tài nguyên cụ thể. Không truyền = thao tác cấp cơ sở, cần phạm vi toàn cơ sở.
-    """
+def _allowed_core(grants: list[Grant], user_id: UUID, site_id: UUID, permission: str, now: datetime,
+                  resource: tuple[str, UUID] | None) -> bool:
     allowed = False
     for g in grants:
         if g.user_id != user_id or g.site_id != site_id or g.state != "active":
@@ -135,6 +135,41 @@ def is_allowed(grants: list[Grant], user_id: UUID, site_id: UUID, permission: st
             continue
         allowed = True
     return allowed
+
+
+def is_allowed(grants: list[Grant], user_id: UUID, site_id: UUID, permission: str, now: datetime,
+               resource: tuple[str, UUID] | None = None) -> bool:
+    """Chỉ gộp quyền trong cùng một phân công; khác cơ sở thì không bao giờ khớp.
+
+    resource=(scope_kind, id): tài nguyên cụ thể. Không truyền = thao tác cấp cơ sở, cần phạm vi toàn cơ sở.
+    Nếu cùng người đang giữ cả hai quyền của một cặp MUTUALLY_EXCLUSIVE (dữ liệu cũ/đường vòng) thì cả hai đều bị từ chối.
+    """
+    if not _allowed_core(grants, user_id, site_id, permission, now, resource):
+        return False
+    for pair in MUTUALLY_EXCLUSIVE:
+        if permission in pair and any(_allowed_core(grants, user_id, site_id, other, now, None)
+                                      or _allowed_core(grants, user_id, site_id, other, now, resource)
+                                      for other in pair - {permission}):
+            return False
+    return True
+
+
+def check_grant_request(role: Role, explicit: frozenset[str], denied: frozenset[str],
+                        held_explicit: frozenset[str] = frozenset()) -> None:
+    """Kiểm tra một yêu cầu cấp quyền. held_explicit = quyền CONDITIONAL người đó đã/đang được cấp tại cùng cơ sở
+    (grant pending hoặc active còn hiệu lực), để chặn lách bằng hai grant riêng."""
+    unknown = explicit - CONDITIONAL
+    if unknown:
+        raise AuthzError(f"chỉ được cấp rõ quyền có điều kiện, không phải: {sorted(unknown)}")
+    outside = explicit - ROLE_PERMISSIONS[role]
+    if outside:
+        raise AuthzError(f"vai trò {role} không có quyền: {sorted(outside)}")
+    if explicit & denied:
+        raise AuthzError("một quyền không thể vừa cấp rõ vừa bị từ chối")
+    combined = explicit | held_explicit
+    for pair in MUTUALLY_EXCLUSIVE:
+        if pair <= combined:
+            raise AuthzError(f"không được cấp đồng thời {' và '.join(sorted(pair))} cho cùng một người tại cơ sở")
 
 
 @dataclass
@@ -167,3 +202,58 @@ def revoke_user_sessions(sessions: list[Session], user_id: UUID, now: datetime, 
             if not s.site_ids:
                 s.revoked_at = now
     return n
+
+
+class AdminError(Exception):
+    """Gốc các lỗi dịch vụ quản lý grant (router ánh xạ sang mã HTTP)."""
+
+
+class AdminNotFoundError(AdminError):
+    pass
+
+
+class AdminInvalidError(AdminError):
+    """Yêu cầu sai quy tắc (422)."""
+
+
+class AdminForbiddenError(AdminError):
+    """Người thực hiện không đủ tư cách (403), vd tự duyệt."""
+
+
+class AdminConflictError(AdminError):
+    """Trạng thái không cho phép thao tác (409)."""
+
+
+class AdminUnavailableError(AdminError):
+    def __init__(self, retryable: bool = False):
+        super().__init__("dịch vụ phân quyền tạm thời không khả dụng")
+        self.retryable = retryable
+
+
+@dataclass(frozen=True)
+class GrantRecord:
+    """Một grant cùng phiếu duyệt của nó (iam.grants + iam.approvals kind=grant, revision = policy_ver lúc lập)."""
+    id: UUID
+    site_id: UUID
+    user_id: UUID
+    role: Role
+    valid_from: datetime
+    valid_to: datetime | None
+    state: str  # pending | active | rejected | revoked
+    policy_ver: int
+    scopes: frozenset[tuple[str, UUID | None]]
+    explicit: frozenset[str]
+    denied: frozenset[str]
+    maker_id: UUID
+    decision: str = "pending"  # pending | approved | rejected
+    reviewer_id: UUID | None = None
+    reason: str | None = None
+    approval_revision: int = 1
+
+    def as_grant(self) -> Grant:
+        return Grant(self.user_id, self.site_id, self.role, self.valid_from, self.valid_to, self.state,
+                     self.policy_ver, self.scopes, self.explicit, self.denied)
+
+    def holds_now(self, now: datetime) -> bool:
+        """Còn tính vào đang giữ quyền: pending hoặc active và chưa hết hạn."""
+        return self.state in ("pending", "active") and (self.valid_to is None or self.valid_to > now)

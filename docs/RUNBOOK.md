@@ -36,6 +36,12 @@ Tài khoản: `dev-vh dev-vs dev-ql dev-gs dev-kh dev-hd dev-kt dev-tk dev-qt de
 (02.run_robot, 03.view_report, 03.export_report, 05.approve_obligation, 05.confirm_provider, 05.respond_sign, 06.approve_diff,
 07.approve_grant) **không** được cấp sẵn.
 
+## 3b. Cấp quyền có điều kiện (API /api/admin/grants)
+`dev-qt` (QT) lập yêu cầu `POST /api/admin/grants` (`user_id`, `role`, `scopes:[{kind:"site"}]`, `explicit_permissions:[...]`);
+`dev-pd` duyệt `POST /api/admin/grants/{id}/decision` `{decision:"approved"}`; thu hồi `POST .../revoke` (có hiệu lực ngay).
+Không cấp đồng thời `05.approve_obligation` và `05.confirm_provider` cho cùng một người tại cùng cơ sở (422). Migration 0012 gieo 10 vai trò.
+Lần đầu trên môi trường thật cần một QT và một người có `07.approve_grant` được tạo ngoài API (chưa có quy trình khởi tạo: xem FOLLOWUPS).
+
 ## 4. Việc còn thiếu (các route liên quan trả 503, có chủ đích)
 - Nhà cung cấp định danh thật (OIDC/SSO): chưa chọn; `/api/auth/login` chỉ chạy với verifier dev.
 - `operations`: chưa nối nguồn tổng hợp (work/inventory/robot/report); `field`: chưa có adapter P01→P04 nên check-in/offline 503.

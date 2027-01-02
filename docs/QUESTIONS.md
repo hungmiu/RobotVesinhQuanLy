@@ -79,3 +79,5 @@
 - [P05/API] Chưa có API tải tệp hoặc danh mục dịch vụ/khu vực. UI nhận `file_id`, `service_id`, `zone_version_id` từ người dùng; e2e cần các biến môi trường `E2E_FILE_ID`, `E2E_SERVICE_ID`, `E2E_ZONE_ID` trỏ tới dữ liệu dev hợp lệ.
 - [P05/approval] `approve_term` yêu cầu người duyệt khác người lập và quyền `05.manage_contract`; seed chỉ tạo một `dev-hd`, còn `dev-ql` không có `05.manage_contract`. Cần tài khoản HD thứ hai hoặc chốt vai trò được phép duyệt phụ lục.
 - [P05/conditional] `05.approve_obligation` và `05.confirm_provider` là quyền CONDITIONAL, `seed_dev.py` không cấp và hiện chưa có API grant quyền tường minh. Cần xác nhận endpoint/quy trình cấp quyền dev; e2e bỏ qua đoạn duyệt nghĩa vụ khi server trả 403.
+
+- [T5] Loại trừ 05.approve_obligation/05.confirm_provider đang áp theo từng cơ sở (mặc định an toàn nhưng cho phép cùng người giữ hai quyền ở hai cơ sở khác nhau). Có cần cấm xuyên toàn tổ chức không?

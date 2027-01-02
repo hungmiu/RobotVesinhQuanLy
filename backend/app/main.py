@@ -10,6 +10,9 @@ from app.core.auth import AuthError, AuthRepository, resolve_access
 from app.core.auth_router import router as auth_router
 from app.core.pg import DatabaseUnavailableError
 from app.core.sessions import IdentityVerifier, SessionStore
+from app.modules.admin.router import AdminAccessContext
+from app.modules.admin.router import router as admin_router
+from app.modules.admin.service import AdminService
 from app.modules.cleaning.router import CleaningAccessContext
 from app.modules.contracts.router import ContractsAccessContext
 from app.modules.contracts.router import router as contracts_router
@@ -80,6 +83,11 @@ def _contracts_context(request: Request) -> ContractsAccessContext:
     return ContractsAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.org_id)
 
 
+def _admin_context(request: Request) -> AdminAccessContext:
+    ctx = _access(request)
+    return AdminAccessContext(ctx.user_id, ctx.site_id, ctx.grants, ctx.now, ctx.org_id)
+
+
 def _device_id(request: Request) -> UUID | None:
     """Mã bản cài đặt ngoại tuyến do client khai (UUID). KHÔNG dùng để cấp quyền: định danh và quyền luôn lấy từ
     phiên máy chủ; mã này chỉ tách hàng đợi/idempotency theo (cơ sở, người dùng, thiết bị)."""
@@ -103,7 +111,8 @@ def create_app(auth_repo: AuthRepository | None = None, inventory_service: Inven
                operations_service: OperationsService | None = None,
                field_service: FieldService | None = None, contracts_service: ContractsService | None = None,
                session_store: SessionStore | None = None,
-               identity_verifier: IdentityVerifier | None = None) -> FastAPI:
+               identity_verifier: IdentityVerifier | None = None,
+               admin_service: AdminService | None = None) -> FastAPI:
     app = FastAPI(title="T10 V-CLEAN")
 
     @app.exception_handler(DatabaseUnavailableError)
@@ -136,6 +145,9 @@ def create_app(auth_repo: AuthRepository | None = None, inventory_service: Inven
     app.state.contracts_service = contracts_service
     app.state.contracts_access_context_provider = _contracts_context
     app.include_router(contracts_router)
+    app.state.admin_service = admin_service
+    app.state.admin_access_context_provider = _admin_context
+    app.include_router(admin_router)
     return app
 
 

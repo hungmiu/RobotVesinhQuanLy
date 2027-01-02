@@ -14,6 +14,8 @@ from app.adapters.contracts_cleaning import (CleaningOrderResultProvider, Cleani
 from app.core.auth_pg import PgAuthRepository
 from app.core.pg import connect_from_dsn
 from app.core.sessions import IdentityVerifier
+from app.modules.admin.repository_pg import PgAdminRepository
+from app.modules.admin.service import AdminService
 from app.modules.cleaning.repository_pg import PgCleaningRepository
 from app.modules.cleaning.service import CleaningService
 from app.modules.contracts.repository_pg import PgContractsRepository
@@ -80,6 +82,7 @@ def build_services(database_url: str, *, identity_verifier: IdentityVerifier | N
         "operations_service": OperationsService(PgOperationsRepository(connect)),  # nguồn tổng hợp: chưa nối -> 503 từng mục
         "field_service": FieldService(PgFieldRepository(connect)),  # work=None: chưa có adapter P01->P04 -> check-in/offline 503
         "contracts_service": contracts,
+        "admin_service": AdminService(PgAdminRepository(connect)),
     }
 
 

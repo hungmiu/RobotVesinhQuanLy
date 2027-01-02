@@ -4,7 +4,8 @@ Dùng: VCLEAN_DATABASE_URL=... python tools/seed_dev.py   (chạy lại an toàn
 Đăng nhập thử: POST /api/auth/login {"credential": "<VCLEAN_DEV_LOGIN_SECRET>:dev-ql"} (cần VCLEAN_ENV=dev).
 Người lập (dev-seed) và người duyệt (dev-approver) là hai tài khoản riêng, không ai tự duyệt grant của mình;
 seed ghi thẳng approval 'approved' (bỏ qua luồng admin.decide) vì chỉ dùng cho dev.
-Lưu ý: quyền CONDITIONAL (vd 05.approve_obligation, 02.run_robot) không được cấp ở đây; cấp riêng qua grant_permissions.
+Lưu ý: quyền CONDITIONAL (vd 05.approve_obligation, 02.run_robot) không được cấp ở đây; cấp qua API /api/admin/grants
+(dev-qt lập yêu cầu, dev-pd duyệt). Ngoại lệ duy nhất: dev-pd có sẵn 07.approve_grant để luồng duyệt chạy được.
 """
 import os
 import sys
@@ -60,6 +61,24 @@ def main() -> int:
                               "values (%s,%s,%s,tstzrange(now() - interval '1 minute', null),%s,'active',1) returning id",
                         (site, user, role, approval))
             conn.execute("insert into iam.grant_scopes(site_id,grant_id,scope_kind) values (%s,%s,'site')", (site, grant))
+        # dev-pd: QT có tư cách phê duyệt grant (07.approve_grant phải cấp rõ); người duyệt là dev-approver, không tự duyệt.
+        pd_user = ensure_user(conn, "dev-pd", "Dev PD (người duyệt grant)")
+        out["dev-pd"] = pd_user
+        qt_role = one(conn, "select id from iam.roles where code='QT'")
+        if not one(conn, "select id from iam.grants where site_id=%s and user_id=%s and role_id=%s and state='active'",
+                   (site, pd_user, qt_role)):
+            approval = one(conn, "insert into iam.approvals(site_id,kind,target_type,target_id,revision,maker_id,"
+                                 "reviewer_id,decision) values (%s,'grant','grant',gen_random_uuid(),1,%s,%s,'approved') "
+                                 "returning id", (site, maker, approver))
+            grant = one(conn, "insert into iam.grants(site_id,user_id,role_id,valid,approval_id,state,policy_ver) "
+                              "values (%s,%s,%s,tstzrange(now() - interval '1 minute', null),%s,'active',1) returning id",
+                        (site, pd_user, qt_role, approval))
+            conn.execute("insert into iam.grant_scopes(site_id,grant_id,scope_kind) values (%s,%s,'site')", (site, grant))
+            perm = one(conn, "select id from iam.permissions where code='07.approve_grant'") or one(
+                conn, "insert into iam.permissions(code,description) values ('07.approve_grant','07.approve_grant') "
+                      "returning id")
+            conn.execute("insert into iam.grant_permissions(site_id,grant_id,permission_id,effect) "
+                         "values (%s,%s,%s,'allow')", (site, grant, perm))
         conn.commit()
     print(f"site_id={site}  (gửi header X-Site-Id này)")
     print(f"VCLEAN_SYSTEM_ACTOR_ID={system}")

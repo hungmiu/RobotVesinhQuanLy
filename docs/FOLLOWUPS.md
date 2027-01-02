@@ -145,3 +145,14 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - Backend chưa có endpoint liệt kê kế hoạch vệ sinh nên trạng thái kế hoạch mất khi tải lại trang / kế hoạch của người khác không duyệt được từ UI.
 - Token nằm ở sessionStorage (rủi ro XSS là đánh đổi thông thường, hiện không có sink); `expires_at` chỉ kiểm tra khi đọc, hết hạn giữa phiên chỉ phát hiện qua 401.
 - e2e `contracts-cleaning.test.ts` gọi API trực tiếp, chưa lái UI; cần E2E_ZONE_ID/SERVICE_ID/FILE_ID, tài khoản HD thứ hai và quyền 05.approve_obligation (chờ API cấp grant, bước 2).
+
+## T5 grant admin (07.02/07.06)
+- Loại trừ `05.approve_obligation` ↔ `05.confirm_provider` áp THEO CƠ SỞ (cùng người, cùng cơ sở, mọi grant pending/active còn hạn) ở 3 lớp: lập yêu cầu, duyệt (kiểm lại), và `is_allowed` (fail closed cả hai quyền nếu dữ liệu cũ vi phạm). Cần xác nhận với người dùng: có muốn áp xuyên cơ sở không? (QUESTIONS.md)
+- Khởi tạo lần đầu: chưa có cách tạo QT đầu tiên + người có `07.approve_grant` ngoài seed dev (cần script/CLI bootstrap quản trị, đi qua quy trình kiểm soát).
+- `iam.permissions` không có danh mục gieo sẵn: repo upsert theo mã khi cấp; không kiểm mã quyền deny có tồn tại thật (deny mã lạ vô hại nhưng chưa bị từ chối).
+- Chưa có: sửa grant (chỉ thu hồi + lập mới), gia hạn, 07.03–07.06 còn lại (mất kết nối, sao lưu, vận hành máy chủ).
+- Thu hồi chỉ đổi trạng thái grant; phiên đang mở mất cơ sở ngay (auth_pg lấy cơ sở từ grant còn hiệu lực), không cần hủy phiên.
+- Phạm vi tài nguyên (zone/robot/contract...): id lạ bị FK từ chối (422, có test, hoàn tác trọn vẹn); CHƯA có test dương cho phạm vi tài nguyên thật (cần fixture hợp đồng/khu vực).
+- Luồng 3 bước theo spec: QT lập -> PD duyệt (state approved, chưa hiệu lực) -> QT áp dụng (`/apply`, người hưởng không tự áp dụng); mọi bước ghi sys.audit_log (actor, action grant.request/decide/apply/revoke).
+- Thẩm quyền PD theo từng loại grant: hiện chỉ cần 07.approve_grant tại cơ sở; spec nói "PD duyệt theo thẩm quyền" nhưng chưa định nghĩa thẩm quyền theo vai trò/quyền/phạm vi (QUESTIONS.md). Rủi ro còn lại: một PD bất kỳ duyệt được cả grant trao 07.approve_grant.
+- Mặc định an toàn tạm thời: API từ chối cấp `07.approve_grant` (422) cho đến khi spec định nghĩa thẩm quyền PD; tư cách PD chỉ tạo qua khởi tạo ngoài API (seed dev-pd / script bootstrap chưa có). Codex round 2 vẫn nêu thẩm quyền duyệt theo loại grant là BLOCKING về mặt spec: chờ quyết định người dùng (QUESTIONS.md).

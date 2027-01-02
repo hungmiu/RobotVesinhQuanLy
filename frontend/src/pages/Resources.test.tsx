@@ -6,7 +6,7 @@ import { afterEach, vi } from "vitest";
 import { AuthProvider } from "../auth";
 import App from "../App";
 
-const employee = { id: "employee-1", code: "EMP-01", name: "Lan", skills: ["cleaning"], state: "active" };
+const employee = { id: "employee-1", user_id: "user-employee-1", code: "EMP-01", name: "Lan", skills: ["cleaning"], state: "active" };
 const nextEmployee = { id: "employee-2", code: "EMP-02", name: "Minh", skills: ["cleaning"], state: "active" };
 const model = { id: "model-1", vendor_id: "vendor-1", code: "MODEL-01", machine_type: "scrubber", capabilities: ["wet_scrub"] };
 const robot = { id: "robot-1", model_id: model.id, serial: "SN-01", asset_code: "RB-01", state: "ready" };
@@ -28,12 +28,39 @@ const run = {
   area_m2: "42", assignment_id: assignment.id, needs_reconciliation: false, obligation_recorded: true,
 };
 const pendingRun = { ...run, id: "run-pending", external_run: "vendor-run-pending", assignment_id: null, needs_reconciliation: true };
+type TestRework = {
+  id: string; site_id: string; assignment_id: string; location: string; reason: string; created_by: string;
+  state: string; handler_id: string | null; completed_by: string | null; reviewer_id: string | null;
+};
+type TestMaintenance = {
+  id: string; site_id: string; placement_id: string; technician_id: string; reason: string; state: string;
+  test_result: string | null; returned_at: string | null; accepted_by: string | null;
+};
+const rework: TestRework = {
+  id: "rework-1", site_id: "site-1", assignment_id: assignment.id, location: "Hành lang A", reason: "Còn vết bẩn",
+  created_by: "user-creator", state: "open", handler_id: null, completed_by: null, reviewer_id: null,
+};
+const assignedRework = { ...rework, state: "assigned", handler_id: nextEmployee.id };
+const waitingReviewRework = { ...assignedRework, state: "waiting_review", completed_by: employee.id };
+const maintenance: TestMaintenance = {
+  id: "maintenance-1", site_id: "site-1", placement_id: placement.id, technician_id: employee.id,
+  reason: "Thay chổi", state: "open", test_result: null, returned_at: null, accepted_by: null,
+};
+const testedMaintenance = { ...maintenance, state: "tested", test_result: "pass" };
+const availability = { robot_id: robot.id, state: "ready", available: true, blocked_reason: null, maintenance_id: null };
 
 type Call = { url: string; init?: RequestInit };
-type MockOptions = { pendingRun?: boolean; failure?: { endpoint: string; method?: string; status: number; detail: string } };
+type MockOptions = {
+  pendingRun?: boolean;
+  reworks?: TestRework[];
+  maintenance?: TestMaintenance[];
+  failure?: { endpoint: string; method?: string; status: number; detail: string };
+};
 
 function mockResources(options: MockOptions = {}) {
   const calls: Call[] = [];
+  let reworkRows: TestRework[] = options.reworks ?? [];
+  let maintenanceRows: TestMaintenance[] = options.maintenance ?? [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const path = url.split("?")[0];
@@ -60,16 +87,31 @@ function mockResources(options: MockOptions = {}) {
     else if (path.endsWith("/resources/assignments")) body = method === "POST" ? assignment : [assignment];
     else if (path.endsWith("/reconcile")) body = { ...pendingRun, assignment_id: assignment.id, needs_reconciliation: false };
     else if (path.endsWith("/resources/runs")) body = method === "POST" ? run : options.pendingRun ? [pendingRun] : [run];
+    else if (path.endsWith("/resources/reworks") && method === "POST") {
+      body = { ...rework, id: "rework-new" };
+      reworkRows = [body as TestRework];
+    } else if (path.endsWith("/resources/reworks")) body = reworkRows;
+    else if (path.endsWith("/resources/maintenance") && method === "POST") {
+      body = { ...maintenance, id: "maintenance-new" };
+      maintenanceRows = [body as TestMaintenance];
+    } else if (path.endsWith("/resources/maintenance")) body = maintenanceRows;
+    else if (path.endsWith("/availability")) body = availability;
+    else if (path.endsWith("/state") && method === "PATCH") body = { ...robot, state: JSON.parse(String(init?.body)).state };
+    else if (path.endsWith("/verify")) body = { ...waitingReviewRework, state: "verified" };
+    else if (path.endsWith("/complete")) body = waitingReviewRework;
+    else if (path.endsWith("/assign")) body = assignedRework;
+    else if (path.endsWith("/test")) body = { ...testedMaintenance, test_result: JSON.parse(String(init?.body)).result };
+    else if (path.endsWith("/accept")) body = { ...testedMaintenance, state: "closed" };
     else if (path.endsWith("/withdraw")) body = { ...placement, removed_at: "2027-01-01T00:00:00Z" };
     return { ok: true, status: 200, json: async () => body, text: async () => "" } as Response;
   }));
   return calls;
 }
 
-function renderResources(permissions: string[]) {
+function renderResources(permissions: string[], userId = "user-checker") {
   return render(
     <MemoryRouter initialEntries={["/resources"]}>
-      <AuthProvider initialRole="QL" initialPermissions={permissions}><App /></AuthProvider>
+      <AuthProvider initialRole="QL" initialUserId={userId} initialPermissions={permissions}><App /></AuthProvider>
     </MemoryRouter>,
   );
 }
@@ -270,5 +312,152 @@ test("409 from the server displays a Vietnamese conflict message", async () => {
   await user.type(screen.getByLabelText("Tên nhân viên"), "Hoa");
   await user.click(screen.getByRole("button", { name: "Thêm nhân viên" }));
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("Dữ liệu đang xung đột hoặc đã thay đổi");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Dữ liệu đã thay đổi hoặc thao tác không phù hợp trạng thái hiện tại");
+});
+
+test("02.view_runs creates a rework with the selected assignment and exact body", async () => {
+  const calls = mockResources();
+  renderResources(["02.view_runs"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  await user.selectOptions(screen.getByLabelText("Phân công cho phiếu làm lại"), assignment.id);
+  await user.type(screen.getByLabelText("Vị trí cần làm lại"), "Hành lang A");
+  await user.type(screen.getByLabelText("Lý do làm lại"), "Còn vết bẩn");
+  await user.click(screen.getByRole("button", { name: "Tạo phiếu làm lại" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã tạo phiếu làm lại rework-new");
+  expect(JSON.parse(String(posted(calls, "/resources/reworks")?.init?.body))).toEqual({
+    assignment_id: assignment.id, location: "Hành lang A", reason: "Còn vết bẩn",
+  });
+});
+
+test("02.assign assigns a rework to the selected employee", async () => {
+  const calls = mockResources({ reworks: [rework] });
+  renderResources(["02.assign"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  await user.selectOptions(screen.getByLabelText("Nhân viên nhận làm lại rework-1"), nextEmployee.id);
+  await user.click(screen.getByRole("button", { name: "Giao làm lại" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã giao phiếu làm lại rework-1");
+  expect(JSON.parse(String(posted(calls, "/resources/reworks/rework-1/assign")?.init?.body))).toEqual({ handler_id: nextEmployee.id });
+});
+
+test("02.accept_part completes an assigned rework without a request body", async () => {
+  const calls = mockResources({ reworks: [assignedRework] });
+  renderResources(["02.accept_part"]);
+  const user = userEvent.setup();
+  expect(await screen.findByText("EMP-01 · Lan · Đang hoạt động")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Báo làm lại hoàn tất" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã báo hoàn tất phiếu làm lại rework-1");
+  const call = posted(calls, "/resources/reworks/rework-1/complete");
+  expect(call?.init?.method).toBe("POST");
+  expect(call?.init?.body).toBeUndefined();
+});
+
+test("02.view_runs verifies rework with passed true and hides the action from its performer", async () => {
+  const calls = mockResources({ reworks: [waitingReviewRework] });
+  const performer = renderResources(["02.view_runs"], employee.user_id);
+  await waitForResources();
+  expect(screen.queryByRole("button", { name: "Xác nhận làm lại đạt" })).not.toBeInTheDocument();
+  expect(screen.getByText("Người thực hiện không thể tự xác nhận.")).toBeInTheDocument();
+
+  performer.unmount();
+  renderResources(["02.view_runs"], "user-checker");
+  const user = userEvent.setup();
+  await waitForResources();
+  await user.click(screen.getByRole("button", { name: "Xác nhận làm lại đạt" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã xác nhận phiếu làm lại rework-1");
+  expect(JSON.parse(String(posted(calls, "/resources/reworks/rework-1/verify")?.init?.body))).toEqual({ passed: true });
+});
+
+test("02.maintain_robot creates maintenance from the selected robot placement", async () => {
+  const calls = mockResources();
+  renderResources(["02.maintain_robot"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  await user.selectOptions(screen.getByLabelText("Robot cần bảo trì"), robot.id);
+  await user.type(screen.getByLabelText("Lý do bảo trì"), "Thay chổi");
+  await user.click(screen.getByRole("button", { name: "Tạo hồ sơ bảo trì" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã tạo hồ sơ bảo trì maintenance-new");
+  expect(JSON.parse(String(posted(calls, "/resources/maintenance")?.init?.body))).toEqual({
+    placement_id: placement.id, reason: "Thay chổi",
+  });
+});
+
+test("02.maintain_robot records the selected maintenance test result", async () => {
+  const calls = mockResources({ maintenance: [maintenance] });
+  renderResources(["02.maintain_robot"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  await user.selectOptions(screen.getByLabelText("Kết quả chạy thử maintenance-1"), "fail");
+  await user.click(screen.getByRole("button", { name: "Ghi chạy thử" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã ghi kết quả chạy thử hồ sơ maintenance-1");
+  expect(JSON.parse(String(posted(calls, "/resources/maintenance/maintenance-1/test")?.init?.body))).toEqual({ result: "fail" });
+});
+
+test("02.assign accepts a passed maintenance record without a request body and blocks its technician", async () => {
+  const calls = mockResources({ maintenance: [testedMaintenance] });
+  const performer = renderResources(["02.assign"], employee.user_id);
+  await waitForResources();
+  expect(screen.queryByRole("button", { name: "Nghiệm thu bảo trì" })).not.toBeInTheDocument();
+  expect(screen.getByText("Người chạy thử không thể tự nghiệm thu.")).toBeInTheDocument();
+
+  performer.unmount();
+  renderResources(["02.assign"], "user-checker");
+  const user = userEvent.setup();
+  await waitForResources();
+  await user.click(screen.getByRole("button", { name: "Nghiệm thu bảo trì" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã nghiệm thu hồ sơ bảo trì maintenance-1");
+  const call = posted(calls, "/resources/maintenance/maintenance-1/accept");
+  expect(call?.init?.method).toBe("POST");
+  expect(call?.init?.body).toBeUndefined();
+});
+
+test("robot availability loads on selection and maintain_robot can patch state", async () => {
+  const calls = mockResources();
+  renderResources(["02.maintain_robot"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  await waitFor(() => expect(calls.some((call) => call.url.endsWith(`/resources/robots/${robot.id}/availability`))).toBe(true));
+  expect(screen.getByText(/Có thể nhận việc · Sẵn sàng/)).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Trạng thái robot"), "offline");
+  await user.click(screen.getByRole("button", { name: "Cập nhật trạng thái robot" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã cập nhật trạng thái robot");
+  const call = calls.find((item) => item.url.endsWith(`/resources/robots/${robot.id}/state`) && item.init?.method === "PATCH");
+  expect(JSON.parse(String(call?.init?.body))).toEqual({ state: "offline" });
+});
+
+test("rework and maintenance actions require their router permissions with positive controls", async () => {
+  mockResources({ reworks: [rework], maintenance: [maintenance] });
+  const denied = renderResources(["02.view_runs"]);
+  await waitForResources();
+  expect(screen.queryByRole("button", { name: "Giao làm lại" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Báo làm lại hoàn tất" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ghi chạy thử" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Tạo hồ sơ bảo trì" })).not.toBeInTheDocument();
+
+  denied.unmount();
+  renderResources(["02.assign", "02.maintain_robot", "02.view_runs"]);
+  await waitForResources();
+  expect(screen.getByRole("button", { name: "Giao làm lại" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Tạo phiếu làm lại" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Ghi chạy thử" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Tạo hồ sơ bảo trì" })).toBeInTheDocument();
+});
+
+test.each([
+  [403, "permission denied", "Bạn không có quyền thực hiện thao tác này"],
+  [409, "self check rejected", "Dữ liệu đã thay đổi hoặc thao tác không phù hợp trạng thái hiện tại"],
+])("rework verify maps %i to a Vietnamese message", async (status, detail, expected) => {
+  mockResources({ reworks: [waitingReviewRework], failure: { endpoint: "/resources/reworks/rework-1/verify", method: "POST", status, detail } });
+  renderResources(["02.view_runs"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  await user.click(screen.getByRole("button", { name: "Xác nhận làm lại đạt" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(expected);
 });

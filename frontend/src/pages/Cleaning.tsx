@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { api, apiErrorMessage } from "../api";
+import { useAuth } from "../auth";
 
 type Order = {
   id: string; zone_id: string; source: string; state: string; start_at: string; due_at: string;
@@ -46,6 +47,8 @@ function displayError(error: unknown, fallback: string): string {
 }
 
 export default function Cleaning() {
+  const { userId, permissions } = useAuth();
+  const canApproveSchedule = permissions.includes("01.approve_schedule");
   const [orders, setOrders] = useState<Order[]>([]);
   const [handoverGroups, setHandoverGroups] = useState<Record<string, Order[]>>({});
   const [loading, setLoading] = useState(true);
@@ -372,8 +375,8 @@ export default function Cleaning() {
         </form>
         {plan && <article className="business-card"><h3>Kế hoạch {plan.id}</h3><p>Trạng thái: {plan.state} · {plan.first_day} – {plan.last_day}</p>
           <p>Người lập: {plan.owner_id} · Người duyệt: {plan.approver_id ?? "Chưa duyệt"}</p>
-          <button type="button" disabled={busy || plan.state !== "draft"} onClick={() => void applyPlanAction("approve")}>Duyệt kế hoạch</button>
-          <button type="button" disabled={busy || plan.state !== "approved"} onClick={() => void applyPlanAction("publish")}>Công bố kế hoạch</button>
+          {canApproveSchedule && Boolean(userId) && plan.owner_id !== userId && <button type="button" disabled={busy || plan.state !== "draft"} onClick={() => void applyPlanAction("approve")}>Duyệt kế hoạch</button>}
+          {canApproveSchedule && Boolean(userId) && plan.owner_id !== userId && <button type="button" disabled={busy || plan.state !== "approved"} onClick={() => void applyPlanAction("publish")}>Công bố kế hoạch</button>}
           {publishResult && <p>Đã tạo {publishResult.created}, bỏ qua {publishResult.skipped}; xung đột: {publishResult.conflicts.join("; ") || "không có"}</p>}
         </article>}
       </section>
@@ -463,7 +466,7 @@ export default function Cleaning() {
             <h4>Bàn giao ca</h4><label>Mã người nhận (để trống nếu báo quản lý)<input value={receiverId} onChange={(event) => setReceiverId(event.target.value)} /></label>
             <button disabled={busy}>Đề xuất bàn giao</button>
           </form>
-          {selectedOrder.pending_receiver && <button type="button" disabled={busy} onClick={() => void acceptHandover()}>Xác nhận nhận bàn giao</button>}
+          {selectedOrder.pending_receiver && selectedOrder.pending_receiver === userId && <button type="button" disabled={busy} onClick={() => void acceptHandover()}>Xác nhận nhận bàn giao</button>}
         </article>}
       </section>
 

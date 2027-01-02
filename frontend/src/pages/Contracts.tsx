@@ -45,7 +45,8 @@ function dateTime(value: string | null): string {
 }
 
 export default function Contracts() {
-  const { session } = useAuth();
+  const { session, userId, permissions } = useAuth();
+  const can = (permission: string) => permissions.includes(permission);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [obligations, setObligations] = useState<Obligation[]>([]);
@@ -300,7 +301,7 @@ export default function Contracts() {
       if (kind === "confirm") {
         if (confirmationDecision === "return" && !confirmationReason.trim()) throw new Error("Khi trả lại, cần ghi lý do.");
         path = `/contracts/settlements/${settlement.id}/confirmations`;
-        init = { method: "POST", body: JSON.stringify({ side: confirmationSide, decision: confirmationDecision,
+        init = { method: "POST", body: JSON.stringify({ side: effectiveConfirmationSide, decision: confirmationDecision,
           reason: confirmationReason.trim() || null }) };
         fallback = "Không xác nhận được kỳ đối soát.";
       } else if (kind === "reopen") {
@@ -316,6 +317,14 @@ export default function Contracts() {
 
   const visibleObligations = selectedContractId ? contractObligations : obligations;
   const visibleSettlements = selectedContractId ? contractSettlements : settlements;
+  const canConfirmCustomer = can("05.respond_sign");
+  const canConfirmProvider = can("05.confirm_provider");
+  const availableConfirmationSides = [
+    ...(canConfirmCustomer ? ["customer" as const] : []),
+    ...(canConfirmProvider ? ["provider" as const] : []),
+  ];
+  const effectiveConfirmationSide = availableConfirmationSides.includes(confirmationSide)
+    ? confirmationSide : availableConfirmationSides[0] ?? confirmationSide;
 
   return (
     <main className="business-page contracts-page" aria-labelledby="contracts-title">
@@ -359,7 +368,7 @@ export default function Contracts() {
           {terms.length === 0 ? <p>Chưa có phụ lục được trả về.</p> : <table><thead><tr><th>Phiên bản</th><th>Hiệu lực</th><th>Trạng thái</th><th>Người lập / duyệt</th><th></th></tr></thead><tbody>
             {terms.map((term) => <tr key={term.id}><td>{term.revision} · {term.id}</td><td>{dateTime(term.valid_from)} – {dateTime(term.valid_to)}</td>
               <td>{term.state}</td><td>{term.maker_id ?? "—"} / {term.approved_by_id ?? "—"}</td>
-              <td><button type="button" disabled={busy || term.state === "approved"} onClick={() => void approveTerm(term)}>Duyệt phụ lục</button></td></tr>)}
+              <td>{can("05.manage_contract") && Boolean(userId) && term.maker_id !== userId && <button type="button" disabled={busy || term.state === "approved"} onClick={() => void approveTerm(term)}>Duyệt phụ lục</button>}</td></tr>)}
           </tbody></table>}
           <form className="business-form" onSubmit={createTerm}><h4>Tạo phụ lục</h4>
             <label>Mã tệp văn bản đã tải<input value={termFileId} onChange={(event) => setTermFileId(event.target.value)} required /></label>
@@ -375,7 +384,7 @@ export default function Contracts() {
           <thead><tr><th>Nghĩa vụ</th><th>Kỳ hạn</th><th>Khối lượng</th><th>Trạng thái</th><th></th></tr></thead><tbody>{visibleObligations.map((obligation) => <tr key={obligation.id}>
             <td>{obligation.code} · {obligation.id}<br />Vùng phiên bản {obligation.zone_version_id}</td><td>{obligation.term_id}</td>
             <td>{obligation.qty} {obligation.unit}</td><td>{obligation.state} · người lập {obligation.maker_id ?? "—"} · người duyệt {obligation.approved_by_id ?? "—"}</td>
-            <td><button type="button" disabled={busy || obligation.state === "approved"} onClick={() => void approveObligation(obligation)}>Duyệt nghĩa vụ</button></td>
+            <td>{can("05.approve_obligation") && Boolean(userId) && obligation.maker_id !== userId && <button type="button" disabled={busy || obligation.state === "approved"} onClick={() => void approveObligation(obligation)}>Duyệt nghĩa vụ</button>}</td>
           </tr>)}</tbody></table>}
         <form className="business-form" onSubmit={createObligation}><h3>Khai báo nghĩa vụ</h3>
           <label>Phụ lục<select value={obligationTermId} onChange={(event) => setObligationTermId(event.target.value)} required>
@@ -440,20 +449,20 @@ export default function Contracts() {
             <button disabled={busy}>Lưu đối chiếu khối lượng</button>
           </form>}
           <div className="business-actions">
-            <button type="button" disabled={busy} onClick={() => void settlementAction("submit")}>Nộp kỳ đối soát</button>
-            <label>Bên xác nhận<select value={confirmationSide} onChange={(event) => setConfirmationSide(event.target.value as "customer" | "provider")}>
-              <option value="customer">Khách hàng</option><option value="provider">Nhà cung cấp</option></select></label>
+            {can("05.make_settlement") && <button type="button" disabled={busy} onClick={() => void settlementAction("submit")}>Nộp kỳ đối soát</button>}
+            {availableConfirmationSides.length > 0 && <label>Bên xác nhận<select value={effectiveConfirmationSide} onChange={(event) => setConfirmationSide(event.target.value as "customer" | "provider")}>
+              {canConfirmCustomer && <option value="customer">Khách hàng</option>}{canConfirmProvider && <option value="provider">Nhà cung cấp</option>}</select></label>}
             <label>Quyết định<select value={confirmationDecision} onChange={(event) => setConfirmationDecision(event.target.value as "confirm" | "return")}>
               <option value="confirm">Xác nhận</option><option value="return">Trả lại</option></select></label>
             <label>Lý do (bắt buộc khi trả lại)<input value={confirmationReason} onChange={(event) => setConfirmationReason(event.target.value)} /></label>
-            <button type="button" disabled={busy} onClick={() => void settlementAction("confirm")}>Ghi xác nhận</button>
+            {availableConfirmationSides.length > 0 && <button type="button" disabled={busy} onClick={() => void settlementAction("confirm")}>Ghi xác nhận</button>}
           </div>
           {settlement.confirmations.length === 0 ? <p>Chưa có xác nhận.</p> : <ul>{settlement.confirmations.map((confirmation) =>
             <li key={confirmation.id}>{confirmation.side} · {confirmation.decision} · revision {confirmation.revision} · {dateTime(confirmation.at)} · {confirmation.actor_id ?? "—"}{confirmation.reason ? ` · ${confirmation.reason}` : ""}</li>)}</ul>}
-          <form className="business-form" onSubmit={(event) => { event.preventDefault(); void settlementAction("reopen"); }}>
+          {can("05.approve_obligation") && <form className="business-form" onSubmit={(event) => { event.preventDefault(); void settlementAction("reopen"); }}>
             <label>Lý do mở lại kỳ<input value={reopenReason} onChange={(event) => setReopenReason(event.target.value)} maxLength={1000} required /></label>
             <button disabled={busy}>Mở lại kỳ đối soát</button>
-          </form>
+          </form>}
         </article>}
       </section>
     </main>

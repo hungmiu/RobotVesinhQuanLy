@@ -2,6 +2,7 @@ import { clearAuthSession, readAuthSession } from "./session";
 import { clearSavedFieldQueue } from "./lib/fieldOfflineQueue";
 
 export const SESSION_EXPIRED_EVENT = "vclean:session-expired";
+export const PERMISSIONS_STALE_EVENT = "vclean:permissions-stale";
 
 export class ApiError extends Error {
   constructor(
@@ -58,6 +59,10 @@ export function apiErrorFromResponse(
     clearAuthSession();
     try { clearSavedFieldQueue(); } catch { /* localStorage can be blocked */ }
     window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  }
+  if (status === 403 && !authAction && normalizedPath !== "/auth/me" && method !== "GET" && method !== "HEAD"
+      && typeof window !== "undefined") {
+    window.dispatchEvent(new Event(PERMISSIONS_STALE_EVENT));
   }
   return new ApiError(status, message, code, Boolean(authAction));
 }

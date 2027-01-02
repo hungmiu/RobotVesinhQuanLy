@@ -13,10 +13,13 @@ import Cleaning from "./pages/Cleaning";
 import Contracts from "./pages/Contracts";
 
 export default function App() {
-  const { role, userId, session, setSiteId, logout } = useAuth();
+  const { role, roles, permissions, userId, session, setSiteId, logout } = useAuth();
   if (!session && !role) return <Login />;
 
-  const visible = role ? MODULES.filter((module) => ROLE_MODULES[role].includes(module.code)) : MODULES;
+  const visible = role || roles.length || permissions.length
+    ? MODULES.filter((module) => roles.some((value) => ROLE_MODULES[value as keyof typeof ROLE_MODULES]?.includes(module.code))
+      || permissions.some((permission) => permission.startsWith(`${module.code}.`)))
+    : [];
   if (session && session.site_ids.length > 1 && !session.site_id) {
     return (
       <main className="site-picker">
@@ -42,7 +45,9 @@ export default function App() {
             {session.site_ids.map((siteId) => <option key={siteId} value={siteId}>{siteId}</option>)}
           </select>
         </label>}
-        {role && <p>Vai trò giả lập: {role}</p>}
+        {userId && (session
+          ? <p>Người dùng: {userId} · Vai trò: {roles.join(", ") || role}</p>
+          : <p>Vai trò giả lập: {role}</p>)}
         <ul>
           {visible.map((module) => (
             <li key={module.code}>
@@ -64,7 +69,7 @@ export default function App() {
                       : <ModulePage module={module} />;
             return <Route key={`${module.code}:${userId ?? session?.site_id ?? "anonymous"}`} path={module.path} element={page} />;
           })}
-          <Route path="*" element={<Navigate to={visible[0].path} replace />} />
+          <Route path="*" element={visible[0] ? <Navigate to={visible[0].path} replace /> : <p>Không có phân hệ phù hợp với quyền hiện tại.</p>} />
         </Routes>
       </div>
     </div>

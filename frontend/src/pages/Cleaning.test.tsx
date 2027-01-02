@@ -32,8 +32,9 @@ function saveSession() {
   }));
 }
 
-function renderPage() {
-  return render(<MemoryRouter initialEntries={["/cleaning"]}><AuthProvider><App /></AuthProvider></MemoryRouter>);
+function renderPage(userId = "cleaning-reviewer", permissions = ["01.approve_schedule"]) {
+  return render(<MemoryRouter initialEntries={["/cleaning"]}><AuthProvider initialRole="QL" initialUserId={userId}
+    initialPermissions={permissions}><App /></AuthProvider></MemoryRouter>);
 }
 
 function cleanApiFetch(options: { status?: number; detail?: string } = {}) {
@@ -215,6 +216,37 @@ test("creates, approves, and publishes a cleaning plan through the backend endpo
   expect(calls.some((call) => call.url.endsWith(`/cleaning/plans/${plan.id}/publish`))).toBe(true);
 });
 
+test("hides plan approval and publish for its maker and without 01.approve_schedule", async () => {
+  const plan = {
+    id: "32d96a6b-2d85-4879-a4e6-53caa61f7a19", zone_id: order.zone_id,
+    owner_id: "plan-maker", state: "draft", approver_id: null, first_day: "2027-01-02", last_day: "2027-01-09",
+  };
+  const renderCreatedPlan = async (userId: string, permissions: string[]) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/cleaning/orders")) return jsonResponse([]);
+      if (url.endsWith("/cleaning/handover")) return jsonResponse({});
+      if (url.endsWith("/cleaning/plans")) return jsonResponse(plan, 201);
+      return jsonResponse({});
+    }));
+    const page = renderPage(userId, permissions);
+    await screen.findByText("Không có phiếu phù hợp.");
+    const section = screen.getByRole("region", { name: "Kế hoạch vệ sinh" });
+    await userEvent.type(within(section).getByLabelText("Mã khu vực"), order.zone_id);
+    await userEvent.click(within(section).getByRole("button", { name: "Tạo kế hoạch" }));
+    await screen.findByRole("heading", { name: `Kế hoạch ${plan.id}` });
+    return { section, unmount: page.unmount };
+  };
+
+  const makerPage = await renderCreatedPlan("plan-maker", ["01.approve_schedule"]);
+  expect(within(makerPage.section).queryByRole("button", { name: "Duyệt kế hoạch" })).not.toBeInTheDocument();
+  expect(within(makerPage.section).queryByRole("button", { name: "Công bố kế hoạch" })).not.toBeInTheDocument();
+  makerPage.unmount();
+  const missingPermissionPage = await renderCreatedPlan("different-user", []);
+  expect(within(missingPermissionPage.section).queryByRole("button", { name: "Duyệt kế hoạch" })).not.toBeInTheDocument();
+  expect(within(missingPermissionPage.section).queryByRole("button", { name: "Công bố kế hoạch" })).not.toBeInTheDocument();
+});
+
 test("proposes a two-step handover for the selected order", async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -237,4 +269,25 @@ test("proposes a two-step handover for the selected order", async () => {
   expect(handoverCall?.init?.method).toBe("POST");
   expect(JSON.parse(String(handoverCall?.init?.body))).toEqual({ receiver_id: "9a02c1e4-3fc2-4f67-bf1e-1892159a5a11" });
   expect(new Headers(handoverCall?.init?.headers).get("X-Site-Id")).toBe("site-a");
+});
+
+test.each([
+  ["another-user", false],
+  ["cleaning-reviewer", true],
+])("only the pending receiver can accept a handover (%s)", async (pendingReceiver, canAccept) => {
+  const detail = { ...order, pending_receiver: pendingReceiver };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/cleaning/orders")) return jsonResponse([detail]);
+    if (url.endsWith("/cleaning/handover")) return jsonResponse({ pending: [detail], notify_manager: [] });
+    if (url.endsWith(`/cleaning/orders/${order.id}/items`)) return jsonResponse([item]);
+    if (url.endsWith(`/cleaning/orders/${order.id}/progress`)) return jsonResponse({ order_id: order.id, progress: 0.5 });
+    return jsonResponse(detail);
+  }));
+  renderPage("cleaning-reviewer", []);
+  await screen.findByText(order.id);
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Chọn phiếu" }), order.id);
+  if (canAccept) expect(await screen.findByRole("button", { name: "Xác nhận nhận bàn giao" })).toBeInTheDocument();
+  else expect(await screen.findByRole("heading", { name: `Phiếu ${order.id}` })).toBeInTheDocument();
+  if (!canAccept) expect(screen.queryByRole("button", { name: "Xác nhận nhận bàn giao" })).not.toBeInTheDocument();
 });

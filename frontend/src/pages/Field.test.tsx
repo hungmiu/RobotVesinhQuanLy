@@ -47,6 +47,10 @@ function mockApi(options: {
         token: "test-token", expires_at: "2099-01-01T00:00:00Z", site_ids: ["site-a"],
       }) } as Response;
     }
+    if (url.endsWith("/auth/me")) {
+      return { ok: true, status: 200, json: async () => ({ user_id: "worker-a", site_id: "site-a", roles: ["VS"],
+        permissions: ["01.update_task", "04.upload_photo"], site_ids: ["site-a"] }) } as Response;
+    }
     const failure = Object.entries(options.errors ?? {}).find(([suffix]) => url.endsWith(suffix))?.[1];
     if (failure) {
       const body = JSON.stringify({ code: failure.code, message: failure.message });
@@ -222,7 +226,7 @@ test("a new server login clears saved work from the previous session", async () 
   expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
 });
 
-test("server login clears offline data because /auth/login has no identity claim", async () => {
+test("server login reads identity from /auth/me and clears offline data", async () => {
   const queue = new FieldOfflineQueue(mockStorage);
   queue.installPackage(packageBody);
   queue.enqueue({

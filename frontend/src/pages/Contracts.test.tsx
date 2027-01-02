@@ -49,8 +49,11 @@ function authenticate() {
     expires_at: "2099-01-01T00:00:00Z", site_ids: ["site-a"], site_id: "site-a" }));
 }
 
-function renderPage() {
-  return render(<MemoryRouter initialEntries={["/contracts"]}><AuthProvider><App /></AuthProvider></MemoryRouter>);
+function renderPage(userId = "reviewer-from-server", permissions = [
+  "05.manage_contract", "05.approve_obligation", "05.make_settlement", "05.confirm_provider", "05.respond_sign",
+]) {
+  return render(<MemoryRouter initialEntries={["/contracts"]}><AuthProvider initialRole="HD" initialUserId={userId}
+    initialPermissions={permissions}><App /></AuthProvider></MemoryRouter>);
 }
 
 function mockContracts(status?: number, detail = "Lỗi thử nghiệm.") {
@@ -169,6 +172,40 @@ test("adds and approves terms, declares obligations, then previews and publishes
   expect(calls.some((call) => call.url.endsWith(`/contracts/obligations/${obligation.id}/approve`))).toBe(true);
   expect(calls.some((call) => call.url.endsWith(`/contracts/contracts/${contract.id}/occurrences/preview`))).toBe(true);
   expect(calls.some((call) => call.url.endsWith(`/contracts/contracts/${contract.id}/occurrences`))).toBe(true);
+});
+
+test("hides approval when the caller is the maker and when the permission is missing", async () => {
+  mockContracts();
+  const ownPage = renderPage("maker-from-server");
+  await screen.findByRole("option", { name: /CTR-2027-01/ });
+  await userEvent.selectOptions(screen.getByLabelText("Hợp đồng đang thao tác"), contract.id);
+  expect(screen.queryByRole("button", { name: "Duyệt phụ lục" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Duyệt nghĩa vụ" })).not.toBeInTheDocument();
+  ownPage.unmount();
+
+  mockContracts();
+  renderPage("reviewer-from-server", ["05.manage_contract"]);
+  await screen.findByRole("option", { name: /CTR-2027-01/ });
+  await userEvent.selectOptions(screen.getByLabelText("Hợp đồng đang thao tác"), contract.id);
+  expect(await screen.findByRole("button", { name: "Duyệt phụ lục" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Duyệt nghĩa vụ" })).not.toBeInTheDocument();
+});
+
+test("settlement confirmation offers and submits only the side granted to the caller", async () => {
+  const calls = mockContracts();
+  renderPage("provider-reviewer", ["05.confirm_provider"]);
+  await screen.findByRole("option", { name: /CTR-2027-01/ });
+  await userEvent.selectOptions(screen.getByLabelText("Hợp đồng đang thao tác"), contract.id);
+  const section = screen.getByRole("region", { name: "Đối soát khối lượng" });
+  await userEvent.click(within(section).getByRole("button", { name: "Tạo kỳ đối soát" }));
+  expect(await within(section).findByRole("heading", { name: `Kỳ ${settlement.id}` })).toBeInTheDocument();
+  expect(within(section).getByLabelText("Bên xác nhận")).toHaveValue("provider");
+  expect(within(section).getByRole("option", { name: "Nhà cung cấp" })).toBeInTheDocument();
+  expect(within(section).queryByRole("option", { name: "Khách hàng" })).not.toBeInTheDocument();
+  expect(within(section).getByRole("button", { name: "Ghi xác nhận" })).toBeInTheDocument();
+  await userEvent.click(within(section).getByRole("button", { name: "Ghi xác nhận" }));
+  const confirmCall = calls.find((call) => call.url.endsWith(`/contracts/settlements/${settlement.id}/confirmations`));
+  expect(JSON.parse(String(confirmCall?.init?.body))).toMatchObject({ side: "provider" });
 });
 
 test("rejects an empty obligation quantity with a field error before sending", async () => {

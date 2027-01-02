@@ -132,3 +132,10 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - A5 ánh xạ lỗi: ProgrammingError/InternalError/InsufficientPrivilege → 503 không retry che lỗi lập trình; Integrity/DataError → 409 che bug ràng buộc; cần log SQLSTATE.
 - A6 `clean.order_people.user_id` chỉ FK iam.users (không kiểm tổ chức ở DB); phụ thuộc service/router.
 - A7 `put_plan` upsert không ép đơn điệu chuyển trạng thái trong SQL (published→draft nếu service lỗi).
+
+## Frontend T4 — việc tiếp nối
+- [ ] Thêm `GET /api/auth/me` để UI hiển thị người dùng, vai trò và quyền do server xác thực; giữ nguyên kiểm tra quyền tại API.
+- [ ] Bổ sung API danh sách khu vực, kế hoạch và phân trang/lọc phiếu P01; hiện UI phải nhập UUID, chỉ giữ kế hoạch vừa lập trong phiên trang và phân trang dữ liệu đã nhận.
+- [ ] Bổ sung luồng tải tệp và danh mục dịch vụ cho P05; hiện người dùng phải có sẵn file ID, service ID và zone version ID.
+- [ ] Bổ sung tài khoản HD thứ hai trong dữ liệu dev hoặc chốt vai trò được phép duyệt phụ lục để kiểm thử maker khác checker end-to-end.
+- [ ] Thêm endpoint cấp quyền CONDITIONAL có kiểm soát cho `05.approve_obligation` và `05.confirm_provider`; trước đó, e2e bỏ qua bước duyệt nghĩa vụ khi server trả 403.

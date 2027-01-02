@@ -45,3 +45,27 @@ Tài khoản: `dev-vh dev-vs dev-ql dev-gs dev-kh dev-hd dev-kt dev-tk dev-qt de
 ## Bảo mật
 - Đăng nhập dev chỉ bật khi đồng thời `VCLEAN_ENV=dev` và có `VCLEAN_DEV_LOGIN_SECRET`; thiếu một trong hai thì login trả 503.
 - Không đặt secret dev ở môi trường chung/thật. Mọi phân quyền, phiên máy chủ và cách ly cơ sở vẫn áp dụng cho tài khoản dev.
+
+## Frontend
+```powershell
+cd frontend
+npm install
+npm test
+npx tsc --noEmit
+npm run build
+npm run dev
+```
+Mặc định trang dùng `/api/auth/login` với credential chung; trình duyệt lưu token, hạn phiên và danh sách cơ sở trong `sessionStorage`. Nếu có nhiều cơ sở, chọn một cơ sở trước khi thao tác. API tự gửi `Authorization: Bearer ...` và `X-Site-Id`; không gửi vai trò do trình duyệt khai báo. `VITE_MOCK_LOGIN=1` chỉ bật màn hình giả lập cũ để kiểm thử giao diện cục bộ; không dùng cho kiểm thử backend.
+
+### E2E backend P01/P05
+```powershell
+$env:E2E_BASE_URL = "http://localhost:8000"
+$env:E2E_CREDENTIAL_PREFIX = $env:VCLEAN_DEV_LOGIN_SECRET
+$env:E2E_ZONE_ID = "<UUID khu vực dev>"
+$env:E2E_SERVICE_ID = "<UUID dịch vụ dev>"
+$env:E2E_FILE_ID = "<UUID tệp đã đăng ký tại site>"
+$env:E2E_TERM_APPROVER_CREDENTIAL = "<credential của tài khoản HD thứ hai>"
+cd frontend
+npm run test:e2e
+```
+Test tự bỏ qua khi thiếu `E2E_BASE_URL` hoặc `E2E_CREDENTIAL_PREFIX`. Các ID còn lại phải là dữ liệu dev hợp lệ vì backend hiện chưa có API danh mục khu vực/dịch vụ hoặc tải tệp. `E2E_TERM_APPROVER_CREDENTIAL` phải thuộc một HD khác `dev-hd` để duyệt phụ lục. `dev-ql` cần được cấp rõ `05.approve_obligation`; `05.confirm_provider` cần cấp rõ nếu kiểm thử xác nhận phía nhà cung cấp. `seed_dev.py` không cấp hai quyền CONDITIONAL này và backend hiện chưa có endpoint cấp grant, nên e2e bỏ qua đoạn duyệt nghĩa vụ khi server trả 403; xem câu hỏi Frontend T4 trong `docs/QUESTIONS.md`.

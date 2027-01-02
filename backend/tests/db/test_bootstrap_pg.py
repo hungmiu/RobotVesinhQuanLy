@@ -74,6 +74,7 @@ def test_dev_login_seed_and_real_session_end_to_end(pg_uri, monkeypatch, capsys)
     seed_dev = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(seed_dev)
     monkeypatch.setenv("VCLEAN_DATABASE_URL", pg_uri)
+    monkeypatch.setenv("VCLEAN_ENV", "dev")
     assert seed_dev.main() == 0 and seed_dev.main() == 0  # chạy lại an toàn
     site = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("site_id=")).split()[0][8:]
     client = TestClient(build_app(pg_uri, identity_verifier=DevIdentityVerifier("dev-secret-123")))
@@ -109,6 +110,7 @@ def test_seed_grants_are_never_self_approved(pg_uri, monkeypatch, conn):
     seed_dev = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(seed_dev)
     monkeypatch.setenv("VCLEAN_DATABASE_URL", pg_uri)
+    monkeypatch.setenv("VCLEAN_ENV", "dev")
     assert seed_dev.main() == 0
     bad = conn.execute("select count(*) from iam.approvals a join iam.grants g on g.approval_id=a.id "
                        "join iam.users u on u.id = g.user_id where u.issuer = 'dev' "
@@ -130,3 +132,19 @@ def test_dev_login_gate_requires_env_dev_and_secret(pg_uri, monkeypatch):
     assert create_app_from_env().state.identity_verifier is not None
     monkeypatch.delenv("VCLEAN_DEV_LOGIN_SECRET")
     assert create_app_from_env().state.identity_verifier is None
+
+
+def test_seed_refuses_to_run_outside_dev_environment(pg_uri, monkeypatch, conn):
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).resolve().parents[3] / "tools" / "seed_dev.py"
+    spec = importlib.util.spec_from_file_location("seed_dev3", path)
+    seed_dev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seed_dev)
+    monkeypatch.setenv("VCLEAN_DATABASE_URL", pg_uri)
+    before = conn.execute("select count(*) from iam.users where issuer='dev'").fetchone()[0]
+    for env in (None, "prod", "Dev"):
+        monkeypatch.delenv("VCLEAN_ENV", raising=False) if env is None else monkeypatch.setenv("VCLEAN_ENV", env)
+        assert seed_dev.main() == 2
+    assert conn.execute("select count(*) from iam.users where issuer='dev'").fetchone()[0] == before

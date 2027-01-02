@@ -14,6 +14,12 @@ type ZoneVersion = { id: string; zone_id: string; name: string; area_m2: number;
 type HandoverResult = { order: Order; pending: boolean; notify_manager: boolean };
 
 const orderStates = ["pending_verification", "new", "assigned", "in_progress", "awaiting_inspection", "rework", "closed", "cancelled"];
+const stateLabels: Record<string, string> = {
+  pending_verification: "Chờ xác minh", new: "Mới", assigned: "Đã phân công", in_progress: "Đang thực hiện",
+  awaiting_inspection: "Chờ nghiệm thu", rework: "Làm lại", closed: "Đã đóng", cancelled: "Đã hủy",
+  draft: "Bản nháp", approved: "Đã duyệt", published: "Đã công bố",
+};
+const stateLabel = (state: string) => stateLabels[state] ?? state;
 const weekdays = ["Thứ hai", "Thứ ba", "Thứ tư", "Thứ năm", "Thứ sáu", "Thứ bảy", "Chủ nhật"];
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -328,14 +334,14 @@ export default function Cleaning() {
         <h2 id="orders-title">Phiếu công việc</h2>
         <label>Trạng thái
           <select value={stateFilter} onChange={(event) => { setStateFilter(event.target.value); setPage(0); }}>
-            <option value="all">Tất cả</option>{orderStates.map((state) => <option key={state} value={state}>{state}</option>)}
+            <option value="all">Tất cả</option>{orderStates.map((state) => <option key={state} value={state}>{stateLabel(state)}</option>)}
           </select>
         </label>
         {loading ? <p role="status">Đang tải phiếu…</p> : filteredOrders.length === 0 ? <p>Không có phiếu phù hợp.</p> : <>
           <table><thead><tr><th>Phiếu</th><th>Khu vực</th><th>Trạng thái</th><th>Thời hạn</th><th>Người thực hiện</th></tr></thead>
             <tbody>{visibleOrders.map((order) => <tr key={order.id}>
               <td><button type="button" className="business-link" onClick={() => void loadOrder(order.id)}>{order.id}</button></td>
-              <td>{order.zone_id}</td><td>{order.state}</td><td>{new Date(order.due_at).toLocaleString()}</td>
+              <td>{order.zone_id}</td><td>{stateLabel(order.state)}</td><td>{new Date(order.due_at).toLocaleString()}</td>
               <td>{order.assignees.length ? order.assignees.join(", ") : "Chưa phân công"}</td>
             </tr>)}</tbody></table>
           <div className="business-pager"><span>Trang {page + 1}/{pageCount} · {filteredOrders.length} phiếu</span>
@@ -372,7 +378,7 @@ export default function Cleaning() {
           <label>Đến ngày<input type="date" value={lastDay} onChange={(event) => setLastDay(event.target.value)} required /></label>
           <button disabled={busy}>Tạo kế hoạch</button>
         </form>
-        {plan && <article className="business-card"><h3>Kế hoạch {plan.id}</h3><p>Trạng thái: {plan.state} · {plan.first_day} – {plan.last_day}</p>
+        {plan && <article className="business-card"><h3>Kế hoạch {plan.id}</h3><p>Trạng thái: {stateLabel(plan.state)} · {plan.first_day} – {plan.last_day}</p>
           <p>Người lập: {plan.owner_id} · Người duyệt: {plan.approver_id ?? "Chưa duyệt"}</p>
           {can("01.approve_schedule", { kind: "zone", id: plan.zone_id }) && Boolean(userId) && plan.owner_id !== userId && <button type="button" disabled={busy || plan.state !== "draft"} onClick={() => void applyPlanAction("approve")}>Duyệt kế hoạch</button>}
           {can("01.approve_schedule", { kind: "zone", id: plan.zone_id }) && Boolean(userId) && plan.owner_id !== userId && <button type="button" disabled={busy || plan.state !== "approved"} onClick={() => void applyPlanAction("publish")}>Công bố kế hoạch</button>}
@@ -419,7 +425,7 @@ export default function Cleaning() {
           </select>
         </label>
         {detailLoading ? <p role="status">Đang tải chi tiết…</p> : selectedOrder && <article className="business-card">
-          <h3>Phiếu {selectedOrder.id}</h3><p>Khu vực: {selectedOrder.zone_id} · Trạng thái: {selectedOrder.state}</p>
+          <h3>Phiếu {selectedOrder.id}</h3><p>Khu vực: {selectedOrder.zone_id} · Trạng thái: {stateLabel(selectedOrder.state)}</p>
           <p>Tiến độ tổng: {progress ? `${Math.round(progress.progress * 100)}%` : "Chưa có dữ liệu"}</p>
           <p>Người thực hiện: {selectedOrder.assignees.join(", ") || "Chưa phân công"}</p>
           <h4>Hạng mục</h4>

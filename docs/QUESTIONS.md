@@ -81,5 +81,9 @@
 - [P05/approval] `approve_term` yêu cầu người duyệt khác người lập và quyền `05.manage_contract`; seed chỉ tạo một `dev-hd`, còn `dev-ql` không có `05.manage_contract`. Cần tài khoản HD thứ hai hoặc chốt vai trò được phép duyệt phụ lục.
 - [P05/conditional] `05.approve_obligation` và `05.confirm_provider` là quyền CONDITIONAL, `seed_dev.py` không cấp và hiện chưa có API grant quyền tường minh. Cần xác nhận endpoint/quy trình cấp quyền dev; e2e bỏ qua đoạn duyệt nghĩa vụ khi server trả 403.
 
+## T11 frontend — lựa chọn an toàn đang áp dụng
+- `/auth/me` chỉ liệt kê quyền hiệu lực toàn cơ sở. UI gate theo quyền đó và danh tính maker/receiver/beneficiary; quyền gắn với scope tài nguyên cụ thể tiếp tục được xác minh ở API, và 403 làm mới `/auth/me`. Cần chốt sau này nếu UI cần endpoint tra quyền cho từng tài nguyên để hiển thị hành động theo scope chính xác hơn.
+- P07 grant UI không cho cấp `07.approve_grant`; bước duyệt vẫn cần PD được bootstrap ngoài API. Reviewer không được là maker hoặc beneficiary, và beneficiary không thể áp dụng grant. Server giữ quyền quyết định cuối cùng cho các lỗi 403/409/422.
+
 - [T5] Loại trừ 05.approve_obligation/05.confirm_provider đang áp theo từng cơ sở (mặc định an toàn nhưng cho phép cùng người giữ hai quyền ở hai cơ sở khác nhau). Có cần cấm xuyên toàn tổ chức không?
 - [T5] "PD duyệt theo thẩm quyền" (UC 07.02): thẩm quyền của từng PD gắn với vai trò/quyền/phạm vi nào? Hiện mọi người có 07.approve_grant tại cơ sở duyệt được mọi grant (trừ của chính mình/người lập). Đề xuất: chỉ PD cấp cao mới duyệt grant trao 07.approve_grant hoặc vai trò QT.

@@ -189,11 +189,13 @@ test("hides approval when the caller is the maker and when the permission is mis
   await userEvent.selectOptions(screen.getByLabelText("Hợp đồng đang thao tác"), contract.id);
   expect(await screen.findByRole("button", { name: "Duyệt phụ lục" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Duyệt nghĩa vụ" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Tạo kỳ đối soát" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ghi xác nhận" })).not.toBeInTheDocument();
 });
 
 test("settlement confirmation offers and submits only the side granted to the caller", async () => {
   const calls = mockContracts();
-  renderPage("provider-reviewer", ["05.confirm_provider"]);
+  renderPage("provider-reviewer", ["05.make_settlement", "05.confirm_provider"]);
   await screen.findByRole("option", { name: /CTR-2027-01/ });
   await userEvent.selectOptions(screen.getByLabelText("Hợp đồng đang thao tác"), contract.id);
   const section = screen.getByRole("region", { name: "Đối soát khối lượng" });

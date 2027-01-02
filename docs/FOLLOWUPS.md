@@ -153,6 +153,8 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - Backend chưa có endpoint liệt kê kế hoạch vệ sinh nên trạng thái kế hoạch mất khi tải lại trang / kế hoạch của người khác không duyệt được từ UI.
 - Token nằm ở sessionStorage (rủi ro XSS là đánh đổi thông thường, hiện không có sink); `expires_at` chỉ kiểm tra khi đọc, hết hạn giữa phiên chỉ phát hiện qua 401.
 - e2e `contracts-cleaning.test.ts` gọi API trực tiếp, chưa lái UI; cần E2E_ZONE_ID/SERVICE_ID/FILE_ID, tài khoản HD thứ hai và quyền 05.approve_obligation (chờ API cấp grant, bước 2).
+- [x] T11: auth context gọi `/api/auth/me` sau login/chuyển cơ sở, làm mới quyền sau 403 của request ghi; UI ẩn thao tác tự duyệt và giới hạn xác nhận theo side/người nhận. Quyền tài nguyên vẫn do server xác minh.
+- [x] T11: `/admin` có danh sách/lọc, lập yêu cầu, chi tiết, quyết định, áp dụng và thu hồi grant; explicit picker chỉ liệt kê các quyền conditional được phép cấp.
 
 ## T5 grant admin (07.02/07.06)
 - Loại trừ `05.approve_obligation` ↔ `05.confirm_provider` áp THEO CƠ SỞ (cùng người, cùng cơ sở, mọi grant pending/active còn hạn) ở 3 lớp: lập yêu cầu, duyệt (kiểm lại), và `is_allowed` (fail closed cả hai quyền nếu dữ liệu cũ vi phạm). Cần xác nhận với người dùng: có muốn áp xuyên cơ sở không? (QUESTIONS.md)

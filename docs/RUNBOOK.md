@@ -64,6 +64,8 @@ npm run dev
 ```
 Mặc định trang dùng `/api/auth/login` với credential chung; trình duyệt lưu token, hạn phiên và danh sách cơ sở trong `sessionStorage`. Nếu có nhiều cơ sở, chọn một cơ sở trước khi thao tác. API tự gửi `Authorization: Bearer ...` và `X-Site-Id`; không gửi vai trò do trình duyệt khai báo. `VITE_MOCK_LOGIN=1` chỉ bật màn hình giả lập cũ để kiểm thử giao diện cục bộ; không dùng cho kiểm thử backend.
 
+Sau đăng nhập và mỗi lần đổi cơ sở, giao diện tải `/api/auth/me` để hiển thị user/role và gate module/action bằng quyền hiệu lực toàn cơ sở. Request ghi nhận 403 sẽ làm mới quyền; 401 xóa phiên. API vẫn kiểm tra mọi thao tác. `/admin` dùng `/api/admin/grants` cho luồng yêu cầu → duyệt → áp dụng; chỉ người có `07.manage_grants` lập/áp dụng/thu hồi và người có `07.approve_grant` duyệt. Picker không cho cấp `07.approve_grant`; các thông báo lỗi nghiệp vụ hiển thị theo phản hồi server.
+
 ### E2E backend P01/P05
 ```powershell
 $env:E2E_BASE_URL = "http://localhost:8000"

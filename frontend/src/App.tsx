@@ -11,6 +11,7 @@ import Operations from "./pages/Operations";
 import Field from "./pages/Field";
 import Cleaning from "./pages/Cleaning";
 import Contracts from "./pages/Contracts";
+import GrantAdmin from "./pages/GrantAdmin";
 
 export default function App() {
   const { role, roles, permissions, userId, session, setSiteId, logout } = useAuth();
@@ -66,6 +67,7 @@ export default function App() {
                     : module.code === "06" ? <Inventory />
                       : module.code === "01" ? <Cleaning />
                         : module.code === "05" ? <Contracts />
+                        : module.code === "07" ? <GrantAdmin />
                       : <ModulePage module={module} />;
             return <Route key={`${module.code}:${userId ?? session?.site_id ?? "anonymous"}`} path={module.path} element={page} />;
           })}

@@ -9,6 +9,7 @@ import Inventory from "./pages/Inventory";
 import Resources from "./pages/Resources";
 import Operations from "./pages/Operations";
 import Field from "./pages/Field";
+import Cleaning from "./pages/Cleaning";
 
 export default function App() {
   const { role, userId, session, setSiteId, logout } = useAuth();
@@ -57,6 +58,7 @@ export default function App() {
                 : module.code === "03" ? <Operations />
                   : module.code === "04" ? <Field />
                     : module.code === "06" ? <Inventory />
+                      : module.code === "01" ? <Cleaning />
                       : <ModulePage module={module} />;
             return <Route key={`${module.code}:${userId ?? session?.site_id ?? "anonymous"}`} path={module.path} element={page} />;
           })}

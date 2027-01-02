@@ -60,6 +60,8 @@ def build_services(database_url: str, *, identity_verifier: IdentityVerifier | N
         obligation = box["svc"].get_obligation(site_id, occurrence.obligation_id)
         if obligation is None:
             raise LookupError("obligation not found")
+        if cleaning.zone_version(site_id, obligation.zone_version_id) is None:
+            raise LookupError("zone version not found at site")
         return obligation.zone_version_id
 
     def qty_of(site_id: UUID, occurrence_id: UUID) -> Decimal:

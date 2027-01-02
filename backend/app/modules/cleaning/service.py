@@ -182,7 +182,7 @@ class CleaningService:
         """Phiếu sinh từ lịch hợp đồng (UC 05.03 -> 01.02). Idempotent theo occurrence; trả (phiếu, vừa tạo mới)."""
         if slot.due_at <= slot.start_at:
             raise CleaningRuleError("thời gian phiếu không hợp lệ")
-        version = self.repo.find_zone_version(site_id, zone_version_id)
+        version = self.zone_version(site_id, zone_version_id)
         if version is None:
             raise CleaningNotFoundError("không tìm thấy phiên bản vùng")
         order = Order(uuid4(), site_id, version.zone_id, "scheduled", OrderState.NEW, slot.start_at, slot.due_at,
@@ -207,8 +207,8 @@ class CleaningService:
                 return False
             return self.repo.delete_order(site_id, order_id)
 
-    def zone_version_by_id(self, version_id: UUID) -> ZoneVersion | None:
-        return self.repo.find_zone_version_any_site(version_id)
+    def zone_version(self, site_id: UUID, zone_version_id: UUID) -> ZoneVersion | None:
+        return self.repo.find_zone_version(site_id, zone_version_id)
 
     def orders_for_occurrences(self, site_id: UUID, occurrence_ids: list[UUID]) -> list[Order]:
         return self.repo.list_orders_for_occurrences(site_id, occurrence_ids)

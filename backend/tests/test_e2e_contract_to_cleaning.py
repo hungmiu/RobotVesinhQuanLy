@@ -10,7 +10,7 @@ from app.adapters.contracts_cleaning import CleaningOrderResultProvider, Cleanin
 from app.modules.cleaning.domain import Cadence, CleaningRuleError, OrderState, ZoneVersion
 from app.modules.cleaning.repository import InMemoryCleaningRepository
 from app.modules.cleaning.service import CleaningService
-from app.modules.contracts.domain import ContractsRuleError, SettlementState
+from app.modules.contracts.domain import ContractsNotFoundError, ContractsRuleError, SettlementState
 from app.modules.contracts.repository import InMemoryContractsRepository
 from app.modules.contracts.service import ContractsService
 
@@ -95,6 +95,21 @@ def test_full_flow_contract_schedule_orders_settlement_and_confirmation(cleaning
     done = contracts.confirm_settlement(site_id=SITE, settlement_id=view.settlement.id, side="provider",
                                         actor_id=CC, decision="confirm", now=NOW)
     assert done.settlement.state == SettlementState.CONFIRMED
+
+
+def test_contract_obligation_rejects_foreign_site_zone_version(cleaning_repository_backend):
+    cleaning, contracts, contract, _version = build(cleaning_repository_backend[1])
+    other_site = uuid4()
+    foreign_version = ZoneVersion(uuid4(), other_site, uuid4(), "Khác", D("10"), "tile", T0)
+    cleaning.add_zone_version(foreign_version)
+    term = contracts.list_terms(SITE, contract.id)[0]
+
+    with pytest.raises(ContractsNotFoundError, match="phiên bản vùng tại cơ sở"):
+        contracts.create_obligation(
+            site_id=SITE, term_id=term.id, zone_version_id=foreign_version.id, service_id=uuid4(), code="FOREIGN",
+            unit="m2", qty=D("1"), cadence=Cadence("daily", (time(8, 0),), timedelta(hours=1)),
+            criteria={}, maker_id=HD,
+        )
 
 
 def test_worker_cannot_inspect_contract_order_and_unclosed_orders_count_nothing(cleaning_repository_backend):

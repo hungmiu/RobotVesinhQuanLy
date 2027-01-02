@@ -20,8 +20,8 @@ class CleaningZoneVersionProvider:
     def __init__(self, cleaning: CleaningService) -> None:
         self._cleaning = cleaning
 
-    def get_zone_version(self, zone_version_id: UUID) -> ZoneVersionRef | None:
-        version = self._cleaning.zone_version_by_id(zone_version_id)
+    def get_zone_version(self, site_id: UUID, zone_version_id: UUID) -> ZoneVersionRef | None:
+        version = self._cleaning.zone_version(site_id, zone_version_id)
         if version is None:
             return None
         return ZoneVersionRef(version.id, version.site_id, version.valid_from, version.valid_to)
@@ -40,8 +40,11 @@ class CleaningSlotPublisher:
         created: list[UUID] = []
         try:
             for occurrence in occurrences:
+                zone_version_id = self._zone_version_of(site_id, occurrence)
+                if self._cleaning.zone_version(site_id, zone_version_id) is None:
+                    raise LookupError("zone version not found at site")
                 order, is_new = self._cleaning.ensure_order_for_occurrence(
-                    site_id, self._zone_version_of(site_id, occurrence), occurrence.id,
+                    site_id, zone_version_id, occurrence.id,
                     SlotSpec(occurrence.slot_at, occurrence.due_at), self._actor)
                 if is_new:
                     created.append(order.id)

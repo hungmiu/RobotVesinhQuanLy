@@ -201,15 +201,6 @@ class PgCleaningRepository:
             ).fetchone()
         return self._zone_version(row) if row else None
 
-    def find_zone_version_any_site(self, version_id: UUID) -> ZoneVersion | None:
-        """Exact UUID lookup retained for the P05 provider contract, which currently has no site argument."""
-        with self._connection() as conn:
-            row = conn.execute(
-                "select id,site_id,zone_id,name,area_m2,surface,lower(valid),upper(valid),hours,polygon "
-                "from org.zone_versions where id=%s", (version_id,),
-            ).fetchone()
-        return self._zone_version(row) if row else None
-
     @staticmethod
     def _plan(row) -> Plan:
         exclusions = frozenset(date.fromisoformat(value) if isinstance(value, str) else value for value in (row[7] or ()))

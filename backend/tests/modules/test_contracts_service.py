@@ -17,17 +17,17 @@ pytestmark = pytest.mark.usefixtures("contracts_repository_backend")
 
 
 class SiteZoneProvider:
-    def __init__(self, repository, site_id):
-        self.repository, self.site_id = repository, site_id
+    def __init__(self, repository):
+        self.repository = repository
 
-    def get_zone_version(self, zone_version_id):
-        return self.repository.get_zone_version(self.site_id, zone_version_id)
+    def get_zone_version(self, site_id, zone_version_id):
+        return self.repository.get_zone_version(site_id, zone_version_id)
 
 
 def setup_service():
     repo = InMemoryContractsRepository()
     org_id, site_id, user_id = uuid4(), uuid4(), uuid4()
-    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo, site_id))
+    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo))
     customer = service.create_customer(org_id=org_id, code="ACME", name="Acme")
     contract = service.create_contract(org_id=org_id, customer_id=customer.id, code="C-01", start=date(2026, 1, 1), end=date(2026, 12, 31),
         site_ids=frozenset({site_id}),
@@ -121,6 +121,43 @@ def test_obligation_requires_approved_term_matching_zone_site_and_validity():
             code="FLOOR", unit="m2", qty=Decimal("10"),
             cadence=Cadence("daily", (datetime(2026, 1, 1, 8, tzinfo=UTC).time(),), timedelta(minutes=30)),
             criteria={"clean": True}, maker_id=user_id,
+        )
+
+
+def test_shared_term_zone_version_lookup_is_scoped_to_each_obligation_site():
+    repo, _original_service, org_id, site_a, user_id, customer, _old_contract, _old_term = setup_service()
+    site_b = uuid4()
+    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo))
+    contract = service.create_contract(
+        org_id=org_id, customer_id=customer.id, code="C-MULTI", start=date(2026, 1, 1), end=date(2026, 12, 31),
+        site_ids=frozenset({site_a, site_b}),
+    )
+    term = service.add_term(
+        site_id=site_a, contract_id=contract.id, file_id=uuid4(), valid_from=datetime(2026, 1, 1, tzinfo=UTC),
+        valid_to=datetime(2027, 1, 1, tzinfo=UTC), maker_id=user_id,
+    )
+    service.approve_term(site_id=site_a, contract_id=contract.id, term_id=term.id, approver_id=uuid4())
+    zone_version_a = next(version for version in repo.zone_versions.values() if version.site_id == site_a)
+    cadence = Cadence("daily", (datetime(2026, 1, 1, 8, tzinfo=UTC).time(),), timedelta(minutes=30))
+
+    same_site = service.create_obligation(
+        site_id=site_a, term_id=term.id, zone_version_id=zone_version_a.id, service_id=uuid4(), code="A",
+        unit="m2", qty=Decimal("10"), cadence=cadence, criteria={}, maker_id=user_id,
+    )
+    assert same_site.site_id == site_a
+
+    with pytest.raises(ContractsNotFoundError, match="phiên bản vùng tại cơ sở"):
+        service.create_obligation(
+            site_id=site_b, term_id=term.id, zone_version_id=zone_version_a.id, service_id=uuid4(), code="B",
+            unit="m2", qty=Decimal("10"), cadence=cadence, criteria={}, maker_id=user_id,
+        )
+
+    zone_version_b = ZoneVersionRef(uuid4(), site_b, datetime(2026, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))
+    repo.put_zone_version(site_b, zone_version_b)
+    with pytest.raises(ContractsNotFoundError, match="phiên bản vùng tại cơ sở"):
+        service.create_obligation(
+            site_id=site_a, term_id=term.id, zone_version_id=zone_version_b.id, service_id=uuid4(), code="A2",
+            unit="m2", qty=Decimal("10"), cadence=cadence, criteria={}, maker_id=user_id,
         )
 
 

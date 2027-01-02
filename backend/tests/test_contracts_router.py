@@ -20,17 +20,17 @@ pytestmark = pytest.mark.usefixtures("contracts_repository_backend")
 
 
 class SiteZoneProvider:
-    def __init__(self, repository, site_id):
-        self.repository, self.site_id = repository, site_id
+    def __init__(self, repository):
+        self.repository = repository
 
-    def get_zone_version(self, zone_version_id):
-        return self.repository.get_zone_version(self.site_id, zone_version_id)
+    def get_zone_version(self, site_id, zone_version_id):
+        return self.repository.get_zone_version(site_id, zone_version_id)
 
 
 def setup_service():
     repo = InMemoryContractsRepository()
     org_id, site_id, user_id = uuid4(), uuid4(), uuid4()
-    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo, site_id))
+    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo))
     customer = service.create_customer(org_id=org_id, code="ACME", name="Acme")
     contract = service.create_contract(org_id=org_id, customer_id=customer.id, code="C-01", start=date(2026, 1, 1), end=date(2026, 12, 31),
         site_ids=frozenset({site_id}),
@@ -512,3 +512,24 @@ def test_confirmation_route_hides_contracts_from_other_site_or_org():
         })
         assert response.status_code == 404
 
+
+
+def test_foreign_site_zone_version_is_indistinguishable_from_an_unknown_one():
+    repo, service, org_id, site_id, maker_id, _, contract, term = setup_service()
+    service.approve_term(site_id=site_id, contract_id=contract.id, term_id=term.id, approver_id=uuid4())
+    other_site = uuid4()
+    foreign = ZoneVersionRef(uuid4(), other_site, datetime(2026, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))
+    repo.put_zone_version(other_site, foreign)
+    contexts = {"hd": ContractsAccessContext(maker_id, site_id, [make_grant(maker_id, site_id, Role.HD)], NOW, org_id)}
+    client = build_client(service, contexts)
+
+    def post(zone_version_id):
+        return bearer(client, "hd", "POST", "/obligations", json={
+            "term_id": str(term.id), "zone_version_id": str(zone_version_id), "service_id": str(uuid4()), "code": "X",
+            "unit": "m2", "qty": "1", "cadence": {"freq": "daily", "times": ["08:00"], "duration_minutes": 30},
+            "criteria": {}})
+
+    foreign_res, unknown_res = post(foreign.id), post(uuid4())
+    assert foreign_res.status_code == unknown_res.status_code == 404
+    assert foreign_res.json() == unknown_res.json()
+    assert str(foreign.id) not in foreign_res.text

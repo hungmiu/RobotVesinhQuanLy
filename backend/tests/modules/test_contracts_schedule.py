@@ -17,17 +17,17 @@ pytestmark = pytest.mark.usefixtures("contracts_repository_backend")
 
 
 class SiteZoneProvider:
-    def __init__(self, repository, site_id):
-        self.repository, self.site_id = repository, site_id
+    def __init__(self, repository):
+        self.repository = repository
 
-    def get_zone_version(self, zone_version_id):
-        return self.repository.get_zone_version(self.site_id, zone_version_id)
+    def get_zone_version(self, site_id, zone_version_id):
+        return self.repository.get_zone_version(site_id, zone_version_id)
 
 
 def setup_service():
     repo = InMemoryContractsRepository()
     org_id, site_id, user_id = uuid4(), uuid4(), uuid4()
-    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo, site_id))
+    service = ContractsService(repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo))
     customer = service.create_customer(org_id=org_id, code="ACME", name="Acme")
     contract = service.create_contract(org_id=org_id, customer_id=customer.id, code="C-01", start=date(2026, 1, 1), end=date(2026, 12, 31),
         site_ids=frozenset({site_id}),

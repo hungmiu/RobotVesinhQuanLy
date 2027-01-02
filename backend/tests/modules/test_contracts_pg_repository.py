@@ -27,18 +27,18 @@ class EmptyResults:
 
 
 class SiteZoneProvider:
-    def __init__(self, repository, site_id):
-        self.repository, self.site_id = repository, site_id
+    def __init__(self, repository):
+        self.repository = repository
 
-    def get_zone_version(self, zone_version_id):
-        return self.repository.get_zone_version(self.site_id, zone_version_id)
+    def get_zone_version(self, site_id, zone_version_id):
+        return self.repository.get_zone_version(site_id, zone_version_id)
 
 
 def build_contracts(contracts_repository_backend):
     _, repo = contracts_repository_backend
     org_id, site_id, maker_id = uuid4(), uuid4(), uuid4()
     service = ContractsService(
-        repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo, site_id),
+        repo, site_timezone=lambda _site: "UTC", zone_version_provider=SiteZoneProvider(repo),
         slot_publisher=NoopPublisher(), order_result_provider=EmptyResults(),
     )
     customer = service.create_customer(org_id=org_id, code="PG-ACME", name="PG ACME")

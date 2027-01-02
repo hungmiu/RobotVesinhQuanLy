@@ -74,9 +74,8 @@ def test_every_site_scoped_cleaning_method_hides_foreign_rows(pg_cleaning_contex
     with pytest.raises(CleaningRuleError, match="cơ sở"):
         raw_repo.insert_order_unplanned(site_b, order)
 
-    # This compatibility lookup is used by the existing P05 provider, whose
-    # interface has no site argument. The provider validates the returned site.
-    assert repo.find_zone_version_any_site(version.id) == version
+    assert service.zone_version(site_a, version.id) == version
+    assert service.zone_version(site_b, version.id) is None
 
 
 def test_postgres_unique_and_foreign_key_errors_are_business_errors(pg_cleaning_context):

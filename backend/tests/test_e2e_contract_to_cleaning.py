@@ -10,7 +10,8 @@ from app.adapters.contracts_cleaning import CleaningOrderResultProvider, Cleanin
 from app.modules.cleaning.domain import Cadence, CleaningRuleError, OrderState, ZoneVersion
 from app.modules.cleaning.repository import InMemoryCleaningRepository
 from app.modules.cleaning.service import CleaningService
-from app.modules.contracts.domain import ContractsRuleError, SettlementState
+from app.modules.contracts.domain import (ContractsDependencyUnavailable, ContractsNotFoundError, ContractsRuleError,
+                                          SettlementState)
 from app.modules.contracts.repository import InMemoryContractsRepository
 from app.modules.contracts.service import ContractsService
 
@@ -97,6 +98,21 @@ def test_full_flow_contract_schedule_orders_settlement_and_confirmation(cleaning
     assert done.settlement.state == SettlementState.CONFIRMED
 
 
+def test_contract_obligation_rejects_foreign_site_zone_version(cleaning_repository_backend):
+    cleaning, contracts, contract, _version = build(cleaning_repository_backend[1])
+    other_site = uuid4()
+    foreign_version = ZoneVersion(uuid4(), other_site, uuid4(), "Khác", D("10"), "tile", T0)
+    cleaning.add_zone_version(foreign_version)
+    term = contracts.list_terms(SITE, contract.id)[0]
+
+    with pytest.raises(ContractsNotFoundError, match="phiên bản vùng tại cơ sở"):
+        contracts.create_obligation(
+            site_id=SITE, term_id=term.id, zone_version_id=foreign_version.id, service_id=uuid4(), code="FOREIGN",
+            unit="m2", qty=D("1"), cadence=Cadence("daily", (time(8, 0),), timedelta(hours=1)),
+            criteria={}, maker_id=HD,
+        )
+
+
 def test_worker_cannot_inspect_contract_order_and_unclosed_orders_count_nothing(cleaning_repository_backend):
     cleaning, contracts, contract, _version = build(cleaning_repository_backend[1])
     contracts.create_occurrences(site_id=SITE, contract_id=contract.id, first_day=date(2026, 3, 1),
@@ -176,3 +192,16 @@ def test_concurrent_publish_of_same_occurrence_creates_exactly_one_order(cleanin
         results = list(pool.map(lambda _: cleaning.ensure_order_for_occurrence(SITE, version.id, occurrence, slot, SYSTEM),
                                 range(16)))
     assert len(cleaning.list_orders(SITE)) == 1 and sum(1 for _o, new in results if new) == 1
+
+
+def test_publisher_refuses_zone_version_not_at_site_and_rolls_back(cleaning_repository_backend):
+    from app.modules.contracts.service import ContractsDependencyUnavailable as Unavailable
+
+    cleaning, contracts, contract, _version = build(cleaning_repository_backend[1])
+    # nghĩa vụ trỏ tới phiên bản không thuộc cơ sở (dữ liệu lệch): phải từ chối, không tạo phiếu, không giữ lịch
+    contracts.slot_publisher = CleaningSlotPublisher(cleaning, lambda site, occurrence: uuid4(), SYSTEM)
+    with pytest.raises(Unavailable):
+        contracts.create_occurrences(site_id=SITE, contract_id=contract.id, first_day=date(2026, 3, 1),
+                                     last_day=date(2026, 3, 2), now=NOW)
+    assert cleaning.list_orders(SITE) == []
+    assert contracts.repository.list_occurrences(SITE, contract.id) == []

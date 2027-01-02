@@ -22,7 +22,7 @@ from .repository import ContractsRepository
 
 
 class ZoneVersionProvider(Protocol):
-    def get_zone_version(self, zone_version_id: UUID) -> ZoneVersionRef | None: ...
+    def get_zone_version(self, site_id: UUID, zone_version_id: UUID) -> ZoneVersionRef | None: ...
 
 
 class SlotPublisher(Protocol):
@@ -166,7 +166,9 @@ class ContractsService:
         contract = self.get_contract(site_id, term.contract_id)
         if self.zone_version_provider is None:
             raise ContractsDependencyUnavailable("zone version provider is not configured")
-        zone_version = self.zone_version_provider.get_zone_version(zone_version_id)
+        # A term may be available at several sites, but each site's obligation
+        # must resolve its zone version through that site's owner-service scope.
+        zone_version = self.zone_version_provider.get_zone_version(site_id, zone_version_id)
         if zone_version is None or zone_version.site_id != site_id:
             raise ContractsNotFoundError("không tìm thấy phiên bản vùng tại cơ sở")
         if site_id not in contract.site_ids:

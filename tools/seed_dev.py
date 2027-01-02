@@ -28,6 +28,12 @@ def ensure_user(conn, subject, name):
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):  # console Windows mặc định cp1252 không in được tiếng Việt
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    if os.environ.get("VCLEAN_ENV") != "dev":  # chặn seed nhầm vào môi trường thật (tạo tài khoản dev có quyền)
+        print("Từ chối: chỉ chạy seed khi VCLEAN_ENV=dev", file=sys.stderr)
+        return 2
     dsn = os.environ.get("VCLEAN_DATABASE_URL")
     if not dsn:
         print("Thiếu VCLEAN_DATABASE_URL", file=sys.stderr)

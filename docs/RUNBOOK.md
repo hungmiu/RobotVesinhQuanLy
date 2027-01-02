@@ -14,6 +14,7 @@ cd ..\frontend; npm install; npm test; npx tsc --noEmit
 docker compose up -d db                                   # Postgres 16 (vclean/vclean@localhost:5432)
 $env:VCLEAN_DATABASE_URL = "postgresql+psycopg://vclean:vclean@localhost:5432/vclean"
 alembic upgrade head                                       # migration 0001 → head (cần extension btree_gist trên Postgres thật)
+$env:VCLEAN_ENV = "dev"                                     # seed từ chối chạy nếu không phải dev
 python tools/seed_dev.py                                   # tạo 1 cơ sở + 10 tài khoản dev-vh, dev-ql, ... (chạy lại an toàn)
 ```
 `seed_dev.py` in ra `site_id` và `VCLEAN_SYSTEM_ACTOR_ID`. Rồi chạy:

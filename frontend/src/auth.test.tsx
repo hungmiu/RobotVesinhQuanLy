@@ -80,6 +80,38 @@ test("a delayed older /auth/me response cannot overwrite the latest refresh", as
   expect(screen.queryByText("old.permission")).not.toBeInTheDocument();
 });
 
+test("A to B to A site switching ignores the first delayed A response", async () => {
+  const oldA = deferred<Response>();
+  let meCalls = 0;
+  vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    meCalls += 1;
+    const siteId = new Headers(init?.headers).get("X-Site-Id");
+    if (meCalls === 1) return oldA.promise;
+    const permission = meCalls === 2 ? "site-b.permission" : "latest-a.permission";
+    return response({ user_id: "user-a", site_id: siteId, roles: ["QL"], permissions: [permission],
+      scoped_permissions: [], site_ids: ["site-a", "site-b"] });
+  }));
+
+  function Probe() {
+    const { permissions, setSiteId } = useAuth();
+    return <div><p>{permissions.join(",") || "no-permissions"}</p>
+      <button type="button" onClick={() => setSiteId("site-b")}>Select B</button>
+      <button type="button" onClick={() => setSiteId("site-a")}>Select A</button>
+    </div>;
+  }
+
+  render(<AuthProvider><Probe /></AuthProvider>);
+  await waitFor(() => expect(meCalls).toBe(1));
+  fireEvent.click(screen.getByRole("button", { name: "Select B" }));
+  expect(await screen.findByText("site-b.permission")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Select A" }));
+  expect(await screen.findByText("latest-a.permission")).toBeInTheDocument();
+  oldA.resolve(response({ user_id: "user-a", site_id: "site-a", roles: ["KH"], permissions: ["old-a.permission"],
+    scoped_permissions: [], site_ids: ["site-a", "site-b"] }));
+  await waitFor(() => expect(screen.getByText("latest-a.permission")).toBeInTheDocument());
+  expect(screen.queryByText("old-a.permission")).not.toBeInTheDocument();
+});
+
 test("failed /auth/me clears permissions and gives the user a working retry", async () => {
   let meCalls = 0;
   vi.stubGlobal("fetch", vi.fn(async () => {
@@ -97,6 +129,21 @@ test("failed /auth/me clears permissions and gives the user a working retry", as
   expect(await screen.findByRole("link", { name: /01 Dịch vụ vệ sinh/ })).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Không thể tải quyền" })).not.toBeInTheDocument();
   expect(meCalls).toBe(2);
+});
+
+test("a site mismatch in /auth/me clears previously cached permissions", async () => {
+  saveSession(["site-a"]);
+  vi.stubGlobal("fetch", vi.fn(async () => response({ user_id: "user-a", site_id: "site-b", roles: ["QL"],
+    permissions: ["stale.permission"], scoped_permissions: [], site_ids: ["site-a"] })));
+
+  function Probe() {
+    const { can, authError } = useAuth();
+    return <div><p>stale permission: {String(can("stale.permission"))}</p><p role="alert">{authError}</p></div>;
+  }
+
+  render(<AuthProvider initialPermissions={["stale.permission"]}><Probe /></AuthProvider>);
+  expect(await screen.findByText("stale permission: false")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("danh tính hoặc quyền không hợp lệ");
 });
 
 test("GET 403 and /auth/me 403 do not start a permission refresh loop", async () => {

@@ -17,7 +17,7 @@ export default function App() {
   const { role, roles, permissions, scopedPermissions, userId, session, setSiteId, logout, authError, refreshMe } = useAuth();
   if (!session && !role) return <Login />;
 
-  const visible = role || roles.length || permissions.length
+  const visible = role || roles.length || permissions.length || scopedPermissions.length
     ? MODULES.filter((module) => roles.some((value) => ROLE_MODULES[value as keyof typeof ROLE_MODULES]?.includes(module.code))
       || permissions.some((permission) => permission.startsWith(`${module.code}.`))
       || scopedPermissions.some(({ permission }) => permission.startsWith(`${module.code}.`)))

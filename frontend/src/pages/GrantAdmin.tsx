@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { api, apiErrorMessage } from "../api";
+import { api, ApiError, apiErrorMessage } from "../api";
 import { useAuth } from "../auth";
+import { ROLE_PERMISSIONS } from "../roles";
 
 type GrantState = "pending" | "approved" | "active" | "rejected" | "revoked";
 type ScopeKind = "site" | "floor" | "zone" | "robot" | "warehouse" | "contract";
@@ -36,7 +37,7 @@ const conditionalPermissions = [
   "05.respond_sign",
 ] as const;
 const states: GrantState[] = ["pending", "approved", "active", "rejected", "revoked"];
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function dateTime(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "Không giới hạn";
@@ -67,6 +68,12 @@ export default function GrantAdmin() {
   const [validFrom, setValidFrom] = useState("");
   const [validTo, setValidTo] = useState("");
   const [decisionReason, setDecisionReason] = useState("");
+  const detailRequestId = useRef(0);
+  const detailSelectionId = useRef<string | null>(null);
+  const rolePermissions = ROLE_PERMISSIONS[role];
+  const availableConditionalPermissions = conditionalPermissions.filter((permission) => rolePermissions.includes(permission));
+  const exclusivePairSelected = explicitPermissions.includes("05.approve_obligation")
+    && explicitPermissions.includes("05.confirm_provider");
 
   async function loadGrants() {
     setLoading(true);
@@ -75,7 +82,8 @@ export default function GrantAdmin() {
       const query = new URLSearchParams();
       if (filterUserId.trim()) query.set("user_id", filterUserId.trim());
       if (filterState) query.set("state", filterState);
-      const suffix = query.size ? `?${query.toString()}` : "";
+      const queryText = query.toString();
+      const suffix = queryText ? `?${queryText}` : "";
       const rows = await api<GrantRead[]>(`/admin/grants${suffix}`);
       setGrants(rows);
     } catch (err) {
@@ -89,13 +97,19 @@ export default function GrantAdmin() {
     if (canView && userId && session?.site_id) void loadGrants();
   }, [canView, userId, session?.site_id]);
 
-  async function loadDetail(id: string) {
-    setError("");
+  async function loadDetail(id: string, preserveError = false) {
+    const requestId = ++detailRequestId.current;
+    if (detailSelectionId.current !== id) {
+      detailSelectionId.current = id;
+      setDecisionReason("");
+      setSelected(null);
+    }
+    if (!preserveError) setError("");
     try {
       const row = await api<GrantRead>(`/admin/grants/${id}`);
-      setSelected(row);
+      if (requestId === detailRequestId.current) setSelected(row);
     } catch (err) {
-      setError(messageFor(err, "Không tải được chi tiết grant."));
+      if (requestId === detailRequestId.current) setError(messageFor(err, "Không tải được chi tiết grant."));
     }
   }
 
@@ -107,7 +121,8 @@ export default function GrantAdmin() {
     try {
       const target = beneficiaryId.trim();
       if (!uuidPattern.test(target)) throw new Error("Mã người hưởng phải là UUID hợp lệ.");
-      if (target === userId) throw new Error("Không thể lập yêu cầu grant cho chính mình.");
+      if (target.toLowerCase() === userId?.toLowerCase()) throw new Error("Không thể lập yêu cầu grant cho chính mình.");
+      if (exclusivePairSelected) throw new Error("Không thể gửi đồng thời 05.approve_obligation và 05.confirm_provider tại cùng cơ sở.");
       const requestScopes = scopes.map((scope, index) => {
         if (scope.kind === "site") return { kind: scope.kind };
         if (!uuidPattern.test(scope.id.trim())) throw new Error(`Phạm vi ${index + 1} cần mã UUID hợp lệ.`);
@@ -124,6 +139,9 @@ export default function GrantAdmin() {
         valid_to: validTo ? new Date(validTo).toISOString() : null,
       };
       const created = await api<GrantRead>("/admin/grants", { method: "POST", body: JSON.stringify(body) });
+      detailRequestId.current += 1;
+      detailSelectionId.current = created.id;
+      setDecisionReason("");
       setSelected(created);
       setMessage(`Đã gửi yêu cầu grant ${created.id}; grant chưa có hiệu lực.`);
       await loadGrants();
@@ -136,6 +154,7 @@ export default function GrantAdmin() {
 
   async function runAction(action: "decision" | "apply" | "revoke", decision?: "approved" | "rejected") {
     if (!selected) return;
+    const selectedId = selected.id;
     setBusy(true);
     setError("");
     setMessage("");
@@ -156,6 +175,7 @@ export default function GrantAdmin() {
       await loadGrants();
     } catch (err) {
       setError(messageFor(err, "Không thực hiện được thao tác với grant."));
+      if (err instanceof ApiError && err.status === 409) await loadDetail(selectedId, true);
     } finally {
       setBusy(false);
     }
@@ -200,7 +220,11 @@ export default function GrantAdmin() {
         <p>Yêu cầu ở trạng thái pending chưa cấp quyền. Người lập không thể là người hưởng.</p>
         <form className="business-form" onSubmit={createGrant}>
           <label>Mã người hưởng<input value={beneficiaryId} onChange={(event) => setBeneficiaryId(event.target.value)} required /></label>
-          <label>Vai trò<select value={role} onChange={(event) => setRole(event.target.value as typeof role)}>
+          <label>Vai trò<select value={role} onChange={(event) => {
+            const nextRole = event.target.value as typeof role;
+            setRole(nextRole);
+            setExplicitPermissions((current) => current.filter((permission) => ROLE_PERMISSIONS[nextRole].includes(permission)));
+          }}>
             {roleCodes.map((code) => <option key={code} value={code}>{code}</option>)}
           </select></label>
           <fieldset><legend>Phạm vi</legend>
@@ -217,10 +241,13 @@ export default function GrantAdmin() {
           </fieldset>
           <fieldset><legend>Quyền conditional cấp tường minh</legend>
             <p>Quyền 07.approve_grant không thể cấp qua API và không xuất hiện trong danh sách này.</p>
-            {conditionalPermissions.map((permission) => <label key={permission}>
+            {availableConditionalPermissions.map((permission) => <label key={permission}>
               <input type="checkbox" checked={explicitPermissions.includes(permission)} onChange={() => togglePermission(permission)} />
               {permission}
             </label>)}
+            {exclusivePairSelected && <p className="business-alert" role="alert">
+              05.approve_obligation và 05.confirm_provider loại trừ lẫn nhau tại cùng cơ sở; bỏ chọn một quyền trước khi gửi.
+            </p>}
           </fieldset>
           <label>Quyền từ chối (mã quyền, phân cách bằng dấu phẩy hoặc xuống dòng)<textarea value={deniedText}
             onChange={(event) => setDeniedText(event.target.value)} /></label>

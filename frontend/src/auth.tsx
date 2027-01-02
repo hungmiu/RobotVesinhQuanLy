@@ -150,6 +150,7 @@ export function AuthProvider({ children, initialRole = null, initialUserId = nul
       throw new Error("Máy chủ trả về phiên đăng nhập không hợp lệ.");
     }
     if (!result.site_ids.length) throw new Error("Tài khoản chưa được cấp quyền tại cơ sở nào.");
+    meRequestId.current += 1;
     const next: AuthSession = {
       token: result.token,
       expires_at: result.expires_at,
@@ -168,6 +169,7 @@ export function AuthProvider({ children, initialRole = null, initialUserId = nul
   }
 
   function mockLogin(nextRole: RoleCode, nextUserId: string) {
+    meRequestId.current += 1;
     const savedUserId = getSavedFieldQueueUserId();
     if (savedUserId !== nextUserId) clearFieldQueue();
     clearAuthSession();
@@ -182,6 +184,7 @@ export function AuthProvider({ children, initialRole = null, initialUserId = nul
 
   function setSiteId(siteId: string) {
     if (!session || !session.site_ids.includes(siteId)) return;
+    meRequestId.current += 1;
     const next = { ...session, site_id: siteId };
     saveAuthSession(next);
     setSession(next);
@@ -194,6 +197,7 @@ export function AuthProvider({ children, initialRole = null, initialUserId = nul
   }
 
   async function logout() {
+    meRequestId.current += 1;
     try {
       if (session) await api<void>("/auth/logout", { method: "POST" });
     } finally {
@@ -224,6 +228,7 @@ export function AuthProvider({ children, initialRole = null, initialUserId = nul
 
   useEffect(() => {
     const handleSessionExpired = () => {
+      meRequestId.current += 1;
       clearAuthSession();
       clearFieldQueue();
       setSession(null);

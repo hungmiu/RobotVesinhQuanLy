@@ -48,12 +48,27 @@ class CleaningWorkSummaryProvider:
 
 
 class InventorySummaryAdapter:
-    def __init__(self, inventory: InventoryService) -> None:
+    def __init__(self, inventory: InventoryService, site_timezone: Callable[[UUID], str]) -> None:
         self.inventory = inventory
+        self.site_timezone = site_timezone
 
     def count_low_stock(self, site_id: UUID) -> int:
-        alerts = self.inventory.list_low_stock_alerts(site_id)
+        try:
+            zone = ZoneInfo(self.site_timezone(site_id))
+        except (LookupError, ZoneInfoNotFoundError) as exc:
+            raise OperationsDependencyUnavailable("site timezone is unavailable for stock summary") from exc
+        today = datetime.now(zone).date()
+        alerts = self.inventory.list_low_stock_alerts(site_id, today=today)
         return sum(row.site_id == site_id for row in alerts)
+
+
+def _robots_with_active_placements(resources: ResourcesService, site_id: UUID) -> list[object]:
+    # The owner returns placement history, so a site match alone includes robots already moved away.
+    active_robot_ids = {
+        row.robot_id for row in resources.list_placements(site_id)
+        if row.site_id == site_id and row.removed_at is None
+    }
+    return [row for row in resources.list_robots(site_id) if row.id in active_robot_ids]
 
 
 class ResourcesReadAdapter:
@@ -83,14 +98,14 @@ class ResourcesReadAdapter:
         return [row for row in self.resources.list_employees(org_id) if row.org_id == org_id]
 
     def list_robots(self, site_id: UUID) -> list[object]:
-        # ResourcesService scopes this owner read by site; Robot has no site field.
-        return self.resources.list_robots(site_id)
+        # Robot has no site field; only an active placement establishes current site membership.
+        return _robots_with_active_placements(self.resources, site_id)
 
     def list_placements(self, site_id: UUID) -> list[object]:
         return [row for row in self.resources.list_placements(site_id) if row.site_id == site_id]
 
     def robot_availability(self, site_id: UUID, robot_id: UUID) -> object:
-        if not any(row.id == robot_id for row in self.resources.list_robots(site_id)):
+        if not any(row.id == robot_id for row in _robots_with_active_placements(self.resources, site_id)):
             raise OperationsNotFoundError("robot not found at site")
         try:
             return self.resources.robot_availability(site_id, robot_id)
@@ -111,11 +126,13 @@ class ResourcesRobotSummaryAdapter:
             )
         faulty_states = {"offline", "damaged"}
         count = 0
-        for robot in self.resources.list_robots(site_id):
+        for robot in _robots_with_active_placements(self.resources, site_id):
             try:
                 availability = self.resources.robot_availability(site_id, robot.id)
             except ResourcesNotFoundError:
                 # The site-scoped robot disappeared between the list and availability reads.
+                continue
+            if availability.state == "retired":
                 continue
             if availability.state in faulty_states or availability.maintenance_id is not None:
                 count += 1

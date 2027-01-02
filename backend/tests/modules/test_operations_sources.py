@@ -18,6 +18,7 @@ from app.modules.resources.domain import (
 )
 from app.modules.resources.repository import InMemoryResourcesRepository
 from app.modules.resources.service import ResourcesService
+from app.modules.operations.service import OperationsDependencyUnavailable, OperationsNotFoundError
 
 
 NOW = datetime(2027, 1, 2, 12, tzinfo=timezone.utc)
@@ -36,6 +37,8 @@ def test_cleaning_summary_filters_site_and_maps_only_order_facts():
         order(site_id, OrderState.NEW),
         order(site_id, OrderState.ASSIGNED, due_at=NOW + timedelta(hours=1), assignees=frozenset({uuid4()})),
         order(site_id, OrderState.CLOSED),
+        order(site_id, OrderState.PENDING_VERIFICATION),
+        order(site_id, OrderState.CANCELLED),
         order(other_site, OrderState.NEW),
     ]
     repo.orders.update({row.id: row for row in rows})
@@ -46,12 +49,36 @@ def test_cleaning_summary_filters_site_and_maps_only_order_facts():
     assert result == {"due": 3, "unassigned": 1, "overdue": 1, "closed": 1}
 
 
-def test_cleaning_summary_rejects_filters_without_owner_relationships():
+@pytest.mark.parametrize("filter_name", ["floor_id", "shift_id"])
+def test_cleaning_summary_rejects_filters_without_owner_relationships(filter_name):
     provider = CleaningWorkSummaryProvider(CleaningService(InMemoryCleaningRepository(), lambda _site: "UTC"), lambda _site: "UTC")
-    from app.modules.operations.service import OperationsDependencyUnavailable
+    filters = {"floor_id": None, "shift_id": None}
+    filters[filter_name] = uuid4()
 
     with pytest.raises(OperationsDependencyUnavailable, match="floor or shift"):
-        provider.summarize(uuid4(), floor_id=uuid4(), day=None, shift_id=None, now=NOW)
+        provider.summarize(uuid4(), day=None, now=NOW, **filters)
+
+
+def test_cleaning_summary_day_filter_uses_site_local_start_date():
+    site_id = uuid4()
+    repo = InMemoryCleaningRepository()
+    rows = [
+        order(site_id, OrderState.NEW, start_at=datetime(2027, 1, 2, 7, 30, tzinfo=timezone.utc)),
+        order(site_id, OrderState.NEW, start_at=datetime(2027, 1, 2, 8, 30, tzinfo=timezone.utc)),
+        order(site_id, OrderState.PENDING_VERIFICATION, start_at=datetime(2027, 1, 2, 7, 0, tzinfo=timezone.utc)),
+        order(site_id, OrderState.CANCELLED, start_at=datetime(2027, 1, 2, 7, 15, tzinfo=timezone.utc)),
+        order(site_id, OrderState.CLOSED, start_at=datetime(2027, 1, 2, 7, 45, tzinfo=timezone.utc)),
+    ]
+    repo.orders.update({row.id: row for row in rows})
+    provider = CleaningWorkSummaryProvider(
+        CleaningService(repo, lambda _site: "America/Los_Angeles"),
+        lambda _site: "America/Los_Angeles",
+    )
+
+    result = provider.summarize(site_id, floor_id=None, day=date(2027, 1, 1), shift_id=None, now=NOW)
+
+    # 07:30Z is Jan 1 23:30 PST; 08:30Z is Jan 2 00:30 PST. Pending/cancelled do not count.
+    assert result == {"due": 2, "unassigned": 1, "overdue": 1, "closed": 1}
 
 
 def test_inventory_summary_counts_only_alerts_for_requested_site():
@@ -70,7 +97,30 @@ def test_inventory_summary_counts_only_alerts_for_requested_site():
         repo.put_balance(Balance(site, warehouse.id, lot.id, on_hand=Decimal("1")))
         repo.put_minimum(site, warehouse.id, material.id, Decimal("2"))
 
-    assert InventorySummaryAdapter(InventoryService(repo)).count_low_stock(site_id) == 1
+    assert InventorySummaryAdapter(InventoryService(repo), lambda _site: "UTC").count_low_stock(site_id) == 1
+
+
+def test_inventory_summary_passes_site_local_today(monkeypatch):
+    import app.adapters.operations_sources as sources
+
+    class FrozenDateTime:
+        @staticmethod
+        def now(zone):
+            return datetime(2027, 1, 2, 12, tzinfo=timezone.utc).astimezone(zone)
+
+    class InventorySpy:
+        today = None
+
+        def list_low_stock_alerts(self, site_id, *, today):
+            self.today = today
+            return []
+
+    monkeypatch.setattr(sources, "datetime", FrozenDateTime)
+    inventory = InventorySpy()
+    adapter = InventorySummaryAdapter(inventory, lambda _site: "Pacific/Kiritimati")
+
+    assert adapter.count_low_stock(uuid4()) == 0
+    assert inventory.today == date(2027, 1, 3)
 
 
 def make_resources():
@@ -130,16 +180,20 @@ def test_resources_read_adapter_filters_site_for_every_site_scoped_read():
     service, site_id, _other_site, org_id, other_org, employee, other_employee, robot, _other_robot = make_resources()
     adapter = ResourcesReadAdapter(service)
 
+    assert len(adapter.list_bindings(site_id)) == 1
     assert all(row.site_id == site_id for row in adapter.list_bindings(site_id))
+    assert len(adapter.list_assignments(site_id)) == 1
     assert all(row.site_id == site_id for row in adapter.list_assignments(site_id))
+    assert len(adapter.list_shifts(site_id)) == 1
     assert all(row.site_id == site_id for row in adapter.list_shifts(site_id))
+    assert len(adapter.list_placements(site_id)) == 1
     assert all(row.site_id == site_id for row in adapter.list_placements(site_id))
     assert [row.id for row in adapter.list_robots(site_id)] == [robot.id]
     assert adapter.get_position(site_id, employee.id, now=NOW).site_id == site_id
     assert adapter.get_position(site_id, other_employee.id, now=NOW) is None
     assert adapter.robot_availability(site_id, robot.id).robot_id == robot.id
     assert [row.id for row in adapter.list_employees(org_id)] == [employee.id]
-    assert [row.id for row in adapter.list_employees(other_org)] != [employee.id]
+    assert [row.id for row in adapter.list_employees(other_org)] == [other_employee.id]
 
 
 def test_robot_summary_reads_only_requested_site_and_counts_owner_fault_state():
@@ -148,6 +202,35 @@ def test_robot_summary_reads_only_requested_site_and_counts_owner_fault_state():
     assert ResourcesRobotSummaryAdapter(service).count_faulty_robots(site_id, floor_id=None) == 1
     assert robot.id in {row.id for row in service.list_robots(site_id)}
     assert other_robot.id not in {row.id for row in service.list_robots(site_id)}
+
+
+def test_robot_moved_from_site_is_excluded_from_all_site_reads_and_fault_counts():
+    service, site_a, site_b, *_rest, robot, other_robot = make_resources()
+    service.withdraw_placement(site_a, service.list_placements(site_a)[0].id, at=NOW)
+    service.place_robot(site_id=site_b, robot_id=robot.id, local_code="P3", vendor_ref="V3", at=NOW + timedelta(seconds=1))
+    service.update_robot_state(site_b, other_robot.id, state="retired")
+    adapter = ResourcesReadAdapter(service)
+    summary = ResourcesRobotSummaryAdapter(service)
+
+    assert [row.id for row in adapter.list_robots(site_a)] == []
+    assert summary.count_faulty_robots(site_a, floor_id=None) == 0
+    with pytest.raises(OperationsNotFoundError, match="robot not found at site"):
+        adapter.robot_availability(site_a, robot.id)
+    assert {row.id for row in adapter.list_robots(site_b)} == {other_robot.id, robot.id}
+    assert summary.count_faulty_robots(site_b, floor_id=None) == 1
+
+
+def test_open_maintenance_fault_counts_on_its_active_site_and_retired_is_excluded():
+    service, site_id, _other_site, _org_id, _other_org, employee, _other_employee, robot, _other_robot = make_resources()
+    service.update_robot_state(site_id, robot.id, state="ready")
+    placement = service.list_placements(site_id)[0]
+    service.open_maintenance(site_id, placement.id, employee.id, "brush repair")
+    summary = ResourcesRobotSummaryAdapter(service)
+
+    assert summary.count_faulty_robots(site_id, floor_id=None) == 1
+
+    service.update_robot_state(site_id, robot.id, state="retired")
+    assert summary.count_faulty_robots(site_id, floor_id=None) == 0
 
 
 def test_bootstrap_dashboard_is_available_with_real_session_and_missing_sources_stay_closed(pg_uri):

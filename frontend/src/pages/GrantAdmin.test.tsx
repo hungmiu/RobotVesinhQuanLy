@@ -182,6 +182,8 @@ test("keeps Vietnamese 403 and 409 server messages visible for decisions and app
   let current = { ...grant };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.endsWith("/auth/me")) return response({ user_id: "reviewer-id", site_id: "site-a", roles: ["QT"],
+      permissions: ["07.manage_grants", "07.approve_grant"], scoped_permissions: [], site_ids: ["site-a"] });
     if (url.endsWith("/decision")) return response({ detail: "PD không có thẩm quyền cho yêu cầu này" }, 403);
     if (url.endsWith("/apply")) return response({ detail: "grant đã đổi trạng thái; tải lại trước khi áp dụng" }, 409);
     if (url.endsWith(`/admin/grants/${grantId}`)) return response(current);

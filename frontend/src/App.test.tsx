@@ -45,7 +45,7 @@ test("đăng nhập thật lưu phiên rồi hiện menu phân hệ", async () =
       token: "opaque-test-token", expires_at: "2099-01-01T00:00:00Z", site_ids: ["site-a"],
     }) } as Response) : String(input).endsWith("/auth/me")
       ? ({ ok: true, status: 200, json: async () => ({ user_id: "ql-user", site_id: "site-a", roles: ["QL"],
-        permissions: ["01.approve_schedule", "05.approve_obligation"], site_ids: ["site-a"] }) } as Response)
+        permissions: ["01.approve_schedule", "05.approve_obligation"], scoped_permissions: [], site_ids: ["site-a"] }) } as Response)
     : ({ ok: true, status: 200, json: async () => [], text: async () => "" } as Response)));
   renderAs(null);
   await userEvent.type(screen.getByLabelText("Thông tin xác thực"), "dev-ql-secret");
@@ -68,7 +68,7 @@ test("tài khoản có nhiều cơ sở phải chọn cơ sở trước khi mở
         meSites.push(siteId);
         const role = siteId === "site-a" ? "QL" : "TK";
         return { ok: true, status: 200, json: async () => ({ user_id: "multi-user", site_id: siteId, roles: [role],
-          permissions: [role === "QL" ? "01.approve_schedule" : "06.post_ledger"], site_ids: ["site-a", "site-b"] }) } as Response;
+          permissions: [role === "QL" ? "01.approve_schedule" : "06.post_ledger"], scoped_permissions: [], site_ids: ["site-a", "site-b"] }) } as Response;
       })()
     : ({ ok: true, status: 200, json: async () => [], text: async () => "" } as Response)));
   renderAs(null);

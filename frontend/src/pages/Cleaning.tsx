@@ -47,8 +47,7 @@ function displayError(error: unknown, fallback: string): string {
 }
 
 export default function Cleaning() {
-  const { userId, permissions } = useAuth();
-  const canApproveSchedule = permissions.includes("01.approve_schedule");
+  const { userId, can } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
   const [handoverGroups, setHandoverGroups] = useState<Record<string, Order[]>>({});
   const [loading, setLoading] = useState(true);
@@ -375,8 +374,8 @@ export default function Cleaning() {
         </form>
         {plan && <article className="business-card"><h3>Kế hoạch {plan.id}</h3><p>Trạng thái: {plan.state} · {plan.first_day} – {plan.last_day}</p>
           <p>Người lập: {plan.owner_id} · Người duyệt: {plan.approver_id ?? "Chưa duyệt"}</p>
-          {canApproveSchedule && Boolean(userId) && plan.owner_id !== userId && <button type="button" disabled={busy || plan.state !== "draft"} onClick={() => void applyPlanAction("approve")}>Duyệt kế hoạch</button>}
-          {canApproveSchedule && Boolean(userId) && plan.owner_id !== userId && <button type="button" disabled={busy || plan.state !== "approved"} onClick={() => void applyPlanAction("publish")}>Công bố kế hoạch</button>}
+          {can("01.approve_schedule", { kind: "zone", id: plan.zone_id }) && Boolean(userId) && plan.owner_id !== userId && <button type="button" disabled={busy || plan.state !== "draft"} onClick={() => void applyPlanAction("approve")}>Duyệt kế hoạch</button>}
+          {can("01.approve_schedule", { kind: "zone", id: plan.zone_id }) && Boolean(userId) && plan.owner_id !== userId && <button type="button" disabled={busy || plan.state !== "approved"} onClick={() => void applyPlanAction("publish")}>Công bố kế hoạch</button>}
           {publishResult && <p>Đã tạo {publishResult.created}, bỏ qua {publishResult.skipped}; xung đột: {publishResult.conflicts.join("; ") || "không có"}</p>}
         </article>}
       </section>

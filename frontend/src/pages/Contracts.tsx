@@ -45,8 +45,9 @@ function dateTime(value: string | null): string {
 }
 
 export default function Contracts() {
-  const { session, userId, permissions } = useAuth();
-  const can = (permission: string) => permissions.includes(permission);
+  const { session, userId, can: authCan } = useAuth();
+  const can = (permission: string, contractId = selectedContractId) => authCan(permission,
+    contractId ? { kind: "contract", id: contractId } : undefined);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [obligations, setObligations] = useState<Obligation[]>([]);
@@ -317,8 +318,9 @@ export default function Contracts() {
 
   const visibleObligations = selectedContractId ? contractObligations : obligations;
   const visibleSettlements = selectedContractId ? contractSettlements : settlements;
-  const canConfirmCustomer = can("05.respond_sign");
-  const canConfirmProvider = can("05.confirm_provider");
+  const confirmContractId = settlement?.contract_id ?? selectedContractId;
+  const canConfirmCustomer = can("05.respond_sign", confirmContractId);
+  const canConfirmProvider = can("05.confirm_provider", confirmContractId);
   const availableConfirmationSides = [
     ...(canConfirmCustomer ? ["customer" as const] : []),
     ...(canConfirmProvider ? ["provider" as const] : []),
@@ -368,7 +370,7 @@ export default function Contracts() {
           {terms.length === 0 ? <p>Chưa có phụ lục được trả về.</p> : <table><thead><tr><th>Phiên bản</th><th>Hiệu lực</th><th>Trạng thái</th><th>Người lập / duyệt</th><th></th></tr></thead><tbody>
             {terms.map((term) => <tr key={term.id}><td>{term.revision} · {term.id}</td><td>{dateTime(term.valid_from)} – {dateTime(term.valid_to)}</td>
               <td>{term.state}</td><td>{term.maker_id ?? "—"} / {term.approved_by_id ?? "—"}</td>
-              <td>{can("05.manage_contract") && Boolean(userId) && term.maker_id !== userId && <button type="button" disabled={busy || term.state === "approved"} onClick={() => void approveTerm(term)}>Duyệt phụ lục</button>}</td></tr>)}
+              <td>{can("05.manage_contract", term.contract_id) && Boolean(userId) && term.maker_id !== userId && <button type="button" disabled={busy || term.state === "approved"} onClick={() => void approveTerm(term)}>Duyệt phụ lục</button>}</td></tr>)}
           </tbody></table>}
           {can("05.manage_contract") && <form className="business-form" onSubmit={createTerm}><h4>Tạo phụ lục</h4>
             <label>Mã tệp văn bản đã tải<input value={termFileId} onChange={(event) => setTermFileId(event.target.value)} required /></label>

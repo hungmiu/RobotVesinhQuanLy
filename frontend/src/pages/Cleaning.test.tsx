@@ -32,9 +32,9 @@ function saveSession() {
   }));
 }
 
-function renderPage(userId = "cleaning-reviewer", permissions = ["01.approve_schedule"]) {
+function renderPage(userId = "cleaning-reviewer", permissions = ["01.approve_schedule"], scopedPermissions: { permission: string; scope_kind: "zone"; scope_id: string }[] = []) {
   return render(<MemoryRouter initialEntries={["/cleaning"]}><AuthProvider initialRole="QL" initialUserId={userId}
-    initialPermissions={permissions}><App /></AuthProvider></MemoryRouter>);
+    initialPermissions={permissions} initialScopedPermissions={scopedPermissions}><App /></AuthProvider></MemoryRouter>);
 }
 
 function cleanApiFetch(options: { status?: number; detail?: string } = {}) {
@@ -198,7 +198,7 @@ test("creates, approves, and publishes a cleaning plan through the backend endpo
     if (url.endsWith("/cleaning/plans")) return jsonResponse(plan, 201);
     return jsonResponse({});
   }));
-  renderPage();
+  renderPage("cleaning-reviewer", [], [{ permission: "01.approve_schedule", scope_kind: "zone", scope_id: order.zone_id }]);
   await screen.findByText("Không có phiếu phù hợp.");
   const planSection = screen.getByRole("region", { name: "Kế hoạch vệ sinh" });
   await userEvent.type(within(planSection).getByLabelText("Mã khu vực"), order.zone_id);

@@ -14,12 +14,13 @@ import Contracts from "./pages/Contracts";
 import GrantAdmin from "./pages/GrantAdmin";
 
 export default function App() {
-  const { role, roles, permissions, userId, session, setSiteId, logout } = useAuth();
+  const { role, roles, permissions, scopedPermissions, userId, session, setSiteId, logout, authError, refreshMe } = useAuth();
   if (!session && !role) return <Login />;
 
   const visible = role || roles.length || permissions.length
     ? MODULES.filter((module) => roles.some((value) => ROLE_MODULES[value as keyof typeof ROLE_MODULES]?.includes(module.code))
-      || permissions.some((permission) => permission.startsWith(`${module.code}.`)))
+      || permissions.some((permission) => permission.startsWith(`${module.code}.`))
+      || scopedPermissions.some(({ permission }) => permission.startsWith(`${module.code}.`)))
     : [];
   if (session && session.site_ids.length > 1 && !session.site_id) {
     return (
@@ -35,6 +36,13 @@ export default function App() {
         <button onClick={() => void logout().catch(() => undefined)}>Đăng xuất</button>
       </main>
     );
+  }
+  if (authError) {
+    return <main className="business-page" aria-labelledby="auth-refresh-title">
+      <h1 id="auth-refresh-title">Không thể tải quyền</h1>
+      <p role="alert">{authError}</p>
+      <button type="button" onClick={() => void refreshMe()}>Thử lại</button>
+    </main>;
   }
 
   return (

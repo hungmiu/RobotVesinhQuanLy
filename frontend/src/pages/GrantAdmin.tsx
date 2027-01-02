@@ -47,9 +47,9 @@ function messageFor(error: unknown, fallback: string): string {
 }
 
 export default function GrantAdmin() {
-  const { userId, permissions, session } = useAuth();
-  const canManage = permissions.includes("07.manage_grants");
-  const canDecide = permissions.includes("07.approve_grant");
+  const { userId, can, session } = useAuth();
+  const canManage = can("07.manage_grants");
+  const canDecide = can("07.approve_grant");
   const canView = canManage || canDecide;
   const [grants, setGrants] = useState<GrantRead[]>([]);
   const [selected, setSelected] = useState<GrantRead | null>(null);

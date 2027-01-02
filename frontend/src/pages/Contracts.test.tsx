@@ -51,9 +51,9 @@ function authenticate() {
 
 function renderPage(userId = "reviewer-from-server", permissions = [
   "05.manage_contract", "05.approve_obligation", "05.make_settlement", "05.confirm_provider", "05.respond_sign",
-]) {
+], scopedPermissions: { permission: string; scope_kind: "contract"; scope_id: string }[] = []) {
   return render(<MemoryRouter initialEntries={["/contracts"]}><AuthProvider initialRole="HD" initialUserId={userId}
-    initialPermissions={permissions}><App /></AuthProvider></MemoryRouter>);
+    initialPermissions={permissions} initialScopedPermissions={scopedPermissions}><App /></AuthProvider></MemoryRouter>);
 }
 
 function mockContracts(status?: number, detail = "Lỗi thử nghiệm.") {
@@ -208,6 +208,43 @@ test("settlement confirmation offers and submits only the side granted to the ca
   await userEvent.click(within(section).getByRole("button", { name: "Ghi xác nhận" }));
   const confirmCall = calls.find((call) => call.url.endsWith(`/contracts/settlements/${settlement.id}/confirmations`));
   expect(JSON.parse(String(confirmCall?.init?.body))).toMatchObject({ side: "provider" });
+});
+
+test("a contract-scoped customer permission only exposes confirmation for its contract", async () => {
+  const otherContract = { ...contract, id: "fce4865a-ce52-43b3-bb98-2743b419deed", code: "CTR-OTHER" };
+  const otherSettlement = { ...settlement, id: "1fe4865a-ce52-43b3-bb98-2743b419deed", contract_id: otherContract.id };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/contracts/customers")) return response([customer]);
+    if (url.endsWith("/contracts/contracts")) return response([contract, otherContract]);
+    if (url.includes("/contracts/settlements?contract_id=")) {
+      return response(url.includes(otherContract.id) ? [otherSettlement] : [settlement]);
+    }
+    if (url.endsWith("/contracts/settlements")) return response([settlement, otherSettlement]);
+    if (url.endsWith(`/contracts/settlements/${settlement.id}`)) return response(settlement);
+    if (url.endsWith(`/contracts/settlements/${otherSettlement.id}`)) return response(otherSettlement);
+    return response([]);
+  }));
+  renderPage("customer-user", [], [{ permission: "05.respond_sign", scope_kind: "contract", scope_id: contract.id }]);
+  const contractPicker = await screen.findByLabelText("Hợp đồng đang thao tác");
+  await userEvent.selectOptions(contractPicker, contract.id);
+  await userEvent.click(await screen.findByRole("button", { name: settlement.id }));
+  await screen.findByRole("heading", { name: `Kỳ ${settlement.id}` });
+  expect(screen.getByRole("button", { name: "Ghi xác nhận" })).toBeInTheDocument();
+
+  await userEvent.selectOptions(contractPicker, otherContract.id);
+  await userEvent.click(await screen.findByRole("button", { name: otherSettlement.id }));
+  await screen.findByRole("heading", { name: `Kỳ ${otherSettlement.id}` });
+  expect(screen.queryByRole("button", { name: "Ghi xác nhận" })).not.toBeInTheDocument();
+});
+
+test("a user with neither site-wide nor scoped customer permission cannot confirm", async () => {
+  mockContracts();
+  renderPage("customer-user", []);
+  await userEvent.selectOptions(await screen.findByLabelText("Hợp đồng đang thao tác"), contract.id);
+  await userEvent.click(await screen.findByRole("button", { name: settlement.id }));
+  await screen.findByRole("heading", { name: `Kỳ ${settlement.id}` });
+  expect(screen.queryByRole("button", { name: "Ghi xác nhận" })).not.toBeInTheDocument();
 });
 
 test("rejects an empty obligation quantity with a field error before sending", async () => {

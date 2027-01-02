@@ -116,7 +116,7 @@ test("a write 403 refreshes the effective permissions from /auth/me", async () =
     if (String(input).endsWith("/auth/me")) {
       meCalls += 1;
       return { ok: true, status: 200, json: async () => ({ user_id: "user-a", site_id: "site-a", roles: ["QL"],
-        permissions: ["05.approve_obligation"], site_ids: ["site-a"] }) } as Response;
+        permissions: ["05.approve_obligation"], scoped_permissions: [], site_ids: ["site-a"] }) } as Response;
     }
     return { ok: false, status: 403, text: async () => JSON.stringify({ detail: "policy changed" }) } as Response;
   }));

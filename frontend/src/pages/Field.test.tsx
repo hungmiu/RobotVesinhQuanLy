@@ -49,7 +49,7 @@ function mockApi(options: {
     }
     if (url.endsWith("/auth/me")) {
       return { ok: true, status: 200, json: async () => ({ user_id: "worker-a", site_id: "site-a", roles: ["VS"],
-        permissions: ["01.update_task", "04.upload_photo"], site_ids: ["site-a"] }) } as Response;
+        permissions: ["01.update_task", "04.upload_photo"], scoped_permissions: [], site_ids: ["site-a"] }) } as Response;
     }
     const failure = Object.entries(options.errors ?? {}).find(([suffix]) => url.endsWith(suffix))?.[1];
     if (failure) {

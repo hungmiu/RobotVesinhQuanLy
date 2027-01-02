@@ -1,5 +1,7 @@
 # Chạy thử V-CLEAN trên máy phát triển
 
+Cách **dùng** phần mềm (đăng nhập, vai trò, từng phân hệ): xem `docs/HUONG_DAN_SU_DUNG.md`.
+
 Tài liệu này chỉ cho **môi trường dev**. Đăng nhập dev KHÔNG được bật ở môi trường thật (xem mục Bảo mật).
 
 ## 1. Chạy bộ test

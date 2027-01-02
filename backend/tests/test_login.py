@@ -169,3 +169,30 @@ def test_me_lists_resource_scoped_permissions_separately_from_site_wide():
     ql = client.get("/api/auth/me", headers={"Authorization": f"Bearer {ql_token}", "X-Site-Id": str(SITE)}).json()
     assert {"permission": "03.inspect", "scope_kind": "zone", "scope_id": str(contract)} in ql["scoped_permissions"]
     assert all(p["permission"] not in ql["permissions"] for p in ql["scoped_permissions"])  # không lặp quyền toàn cơ sở
+
+
+def test_me_scoped_permissions_are_deduplicated_and_ignore_pending_denied_expired_grants():
+    client, store = build()
+    res = uuid4()
+    person = uuid4()
+    store.add_user("idp", "scoped", person)
+    scope = frozenset({("contract", res)})
+    past = NOW - timedelta(days=2)
+    store.add_grant(Grant(person, SITE, Role.KH, NOW - timedelta(days=1), None, "active", 1, scope,
+                          frozenset({"05.respond_sign"})))
+    store.add_grant(Grant(person, SITE, Role.KH, NOW - timedelta(days=1), None, "active", 1, scope,
+                          frozenset({"05.respond_sign"})))  # trùng hệt: chỉ một mục
+    store.add_grant(Grant(person, SITE, Role.KH, NOW - timedelta(days=1), None, "pending", 1,
+                          frozenset({("contract", uuid4())}), frozenset({"05.respond_sign"})))
+    store.add_grant(Grant(person, SITE, Role.KH, past, NOW - timedelta(days=1), "active", 1,
+                          frozenset({("contract", uuid4())}), frozenset({"05.respond_sign"})))
+    store.add_grant(Grant(person, SITE, Role.KH, NOW - timedelta(days=1), None, "active", 1, scope,
+                          denied=frozenset({"01.view_result"})))
+    client.app.state.identity_verifier.known["scoped"] = ("idp", "scoped")
+    token = client.post("/api/auth/login", json={"credential": "scoped"}).json()["token"]
+    body = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}", "X-Site-Id": str(SITE)}).json()
+    entries = body["scoped_permissions"]
+    assert entries.count({"permission": "05.respond_sign", "scope_kind": "contract", "scope_id": str(res)}) == 1
+    assert all(e["scope_id"] == str(res) for e in entries)  # pending/hết hạn không lộ tài nguyên khác
+    assert all(e["permission"] != "01.view_result" for e in entries)  # deny thắng
+    assert entries == sorted(entries, key=lambda e: (e["permission"], e["scope_kind"], e["scope_id"]))

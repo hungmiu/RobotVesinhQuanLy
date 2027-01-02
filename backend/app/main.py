@@ -71,14 +71,12 @@ def me(request: Request) -> dict:
                     and g.state == "active" and (g.valid_to is None or g.valid_to > ctx.now) and g.valid_from <= ctx.now})
     candidates = {p for g in ctx.grants if g.site_id == ctx.site_id for p in ROLE_PERMISSIONS[g.role]}
     permissions = sorted(p for p in candidates if is_allowed(ctx.grants, ctx.user_id, ctx.site_id, p, ctx.now))
-    scoped = sorted(
-        ({"permission": p, "scope_kind": kind, "scope_id": str(target)}
-         for g in ctx.grants if g.site_id == ctx.site_id and g.user_id == ctx.user_id
-         for kind, target in g.scopes if kind != "site" and target is not None
-         for p in ROLE_PERMISSIONS[g.role]
-         if is_allowed(ctx.grants, ctx.user_id, ctx.site_id, p, ctx.now, (kind, target))
-         and p not in permissions),
-        key=lambda x: (x["permission"], x["scope_kind"], x["scope_id"]))
+    candidates_scoped = {(p, kind, str(target))  # tập hợp: grant trùng phạm vi không tạo mục lặp
+                         for g in ctx.grants if g.site_id == ctx.site_id and g.user_id == ctx.user_id
+                         and g.state == "active" for kind, target in g.scopes if kind != "site" and target is not None
+                         for p in ROLE_PERMISSIONS[g.role] if p not in permissions}
+    scoped = [{"permission": p, "scope_kind": kind, "scope_id": target} for p, kind, target in sorted(candidates_scoped)
+              if is_allowed(ctx.grants, ctx.user_id, ctx.site_id, p, ctx.now, (kind, UUID(target)))]
     return {"user_id": str(ctx.user_id), "site_id": str(ctx.site_id), "roles": roles, "permissions": permissions,
             "scoped_permissions": scoped, "site_ids": sorted(str(s) for s in ctx.session_site_ids)}
 

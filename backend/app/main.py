@@ -10,6 +10,7 @@ from app.core.auth import AuthError, AuthRepository, resolve_access
 from app.core.auth_router import router as auth_router
 from app.core.pg import DatabaseUnavailableError
 from app.core.sessions import IdentityVerifier, SessionStore
+from app.modules.admin.domain import ROLE_PERMISSIONS, is_allowed
 from app.modules.admin.router import AdminAccessContext
 from app.modules.admin.router import router as admin_router
 from app.modules.admin.service import AdminService
@@ -56,6 +57,21 @@ def _access(request: Request):
     except Exception as exc:  # lỗi hạ tầng (DB/kết nối) phải fail closed bằng 503, không lộ chi tiết
         logger.exception("auth backend unavailable")
         raise HTTPException(status_code=503, detail="auth backend unavailable") from exc
+
+
+@api.get("/auth/me")
+def me(request: Request) -> dict:
+    """Danh tính + quyền hiệu lực của phiên tại cơ sở X-Site-Id (để UI ẩn/hiện thao tác; máy chủ vẫn kiểm tra từng lệnh).
+
+    permissions = quyền ở cấp toàn cơ sở (đã áp quyền có điều kiện, deny và loại trừ); quyền chỉ hiệu lực trên tài nguyên cụ thể không liệt kê.
+    """
+    ctx = _access(request)
+    roles = sorted({g.role.value for g in ctx.grants if g.site_id == ctx.site_id and g.user_id == ctx.user_id
+                    and g.state == "active" and (g.valid_to is None or g.valid_to > ctx.now) and g.valid_from <= ctx.now})
+    candidates = {p for g in ctx.grants if g.site_id == ctx.site_id for p in ROLE_PERMISSIONS[g.role]}
+    permissions = sorted(p for p in candidates if is_allowed(ctx.grants, ctx.user_id, ctx.site_id, p, ctx.now))
+    return {"user_id": str(ctx.user_id), "site_id": str(ctx.site_id), "roles": roles, "permissions": permissions,
+            "site_ids": sorted(str(s) for s in ctx.session_site_ids)}
 
 
 def _inventory_context(request: Request) -> InventoryAccessContext:

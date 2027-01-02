@@ -108,3 +108,22 @@ def test_oversized_body_rejected_and_logout_backend_failure_is_503():
     store.revoke_session = boom
     r = client.post("/api/auth/logout", headers={"Authorization": "Bearer abc"})
     assert r.status_code == 503 and "secret" not in r.text
+
+
+def test_me_reports_identity_roles_and_effective_permissions_only_for_the_session_site():
+    client, store = build()
+    token = client.post("/api/auth/login", json={"credential": "good"}).json()["token"]
+    h = {"Authorization": f"Bearer {token}", "X-Site-Id": str(SITE)}
+    me = client.get("/api/auth/me", headers=h)
+    assert me.status_code == 200, me.text
+    body = me.json()
+    assert body["user_id"] == str(USER) and body["site_id"] == str(SITE) and body["roles"] == ["QL"]
+    assert "01.approve_schedule" in body["permissions"]
+    assert "05.approve_obligation" not in body["permissions"]  # có điều kiện, chưa cấp rõ
+    assert "07.approve_grant" not in body["permissions"]
+    assert client.get("/api/auth/me").status_code == 401
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}", "X-Site-Id": str(uuid4())}).status_code == 403
+    store.add_grant(Grant(USER, SITE, Role.QL, NOW - timedelta(days=1), None, "active", 1, frozenset({SITE_WIDE}),
+                          frozenset({"05.approve_obligation", "05.confirm_provider"})))
+    after = client.get("/api/auth/me", headers=h).json()["permissions"]
+    assert "05.approve_obligation" not in after and "05.confirm_provider" not in after  # loại trừ fail closed

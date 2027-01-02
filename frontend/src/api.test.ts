@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { api, apiErrorFromResponse } from "./api";
+import { api, apiErrorFromResponse, apiErrorMessage, SESSION_EXPIRED_EVENT } from "./api";
 import { AuthProvider, useAuth } from "./auth";
 import { FieldOfflineQueue } from "./lib/fieldOfflineQueue";
 
@@ -34,6 +34,16 @@ test("parses structured error codes and Vietnamese messages from FastAPI detail 
   expect(error.status).toBe(403);
   expect(error.code).toBe("scope_denied");
   expect(error.message).toBe("Không có quyền tại cơ sở này.");
+});
+
+test("flattens FastAPI validation arrays with their field locations", () => {
+  const error = apiErrorFromResponse(422, JSON.stringify({ detail: [
+    { loc: ["body", "qty"], msg: "Input should be a valid number", type: "float_parsing" },
+    { loc: ["body", "cadence", "duration_minutes"], msg: "Field required", type: "missing" },
+  ] }));
+
+  expect(error.message).toBe("qty: Input should be a valid number; cadence.duration_minutes: Field required");
+  expect(error.message).not.toContain("\"loc\"");
 });
 
 test("api attaches the server token and selected site without role headers", async () => {
@@ -97,4 +107,37 @@ test("any API 401 clears saved field data and the auth session", async () => {
   expect(await screen.findByText("logged-out")).toBeInTheDocument();
   expect(window.sessionStorage.getItem("vclean.auth-session")).toBeNull();
   expect(new FieldOfflineQueue(storage).getSnapshot()).toEqual({ package: null, operations: [] });
+});
+
+test.each(["/auth/login", "/auth/logout"])("a 401 from POST %s preserves session and offline queue", async (path) => {
+  Object.defineProperty(window, "localStorage", { configurable: true, value: storage });
+  saveSession();
+  const queue = new FieldOfflineQueue(storage);
+  queue.installPackage({
+    site_id: "site-a", user_id: "worker-a", client_id: "device-a", generated_at: "2026-12-31T09:00:00Z",
+    assignments: [{ id: "assignment-a", order_id: "order-a", zone_id: "zone-a", ver: 1,
+      state: "assigned", response_note: null, due_at: null, title: "Sảnh" }],
+  });
+  queue.enqueue({ op_id: "private-draft", assignment_id: "assignment-a", base_ver: 1, kind: "checkin",
+    payload: { checkpoint_code: "PRIVATE-QR" }, happened_at: "2026-12-31T09:00:00Z" });
+  const before = queue.getSnapshot();
+  vi.stubGlobal("fetch", vi.fn(async () => ({
+    ok: false, status: 401, text: async () => JSON.stringify({ detail: "Invalid credentials" }),
+  } as Response)));
+  const expired = vi.fn();
+  window.addEventListener(SESSION_EXPIRED_EVENT, expired);
+  try {
+    let thrown: unknown;
+    try { await api(path, { method: "POST", body: JSON.stringify({ credential: "wrong" }) }); }
+    catch (error) { thrown = error; }
+    expect(thrown).toMatchObject({ status: 401 });
+    if (path === "/auth/login") {
+      expect(apiErrorMessage(thrown, "fallback")).toContain("Sai thông tin đăng nhập");
+    }
+    expect(window.sessionStorage.getItem("vclean.auth-session")).not.toBeNull();
+    expect(new FieldOfflineQueue(storage).getSnapshot()).toEqual(before);
+    expect(expired).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener(SESSION_EXPIRED_EVENT, expired);
+  }
 });

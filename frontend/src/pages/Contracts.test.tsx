@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, vi } from "vitest";
@@ -36,6 +36,12 @@ const settlement = {
 
 function response(body: unknown, status = 200): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) } as Response;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
 }
 
 function authenticate() {
@@ -163,6 +169,89 @@ test("adds and approves terms, declares obligations, then previews and publishes
   expect(calls.some((call) => call.url.endsWith(`/contracts/obligations/${obligation.id}/approve`))).toBe(true);
   expect(calls.some((call) => call.url.endsWith(`/contracts/contracts/${contract.id}/occurrences/preview`))).toBe(true);
   expect(calls.some((call) => call.url.endsWith(`/contracts/contracts/${contract.id}/occurrences`))).toBe(true);
+});
+
+test("rejects an empty obligation quantity with a field error before sending", async () => {
+  const calls = mockContracts();
+  renderPage();
+  await screen.findByRole("option", { name: /CTR-2027-01/ });
+  const contractsSection = screen.getByRole("region", { name: "Hợp đồng và phụ lục" });
+  await userEvent.selectOptions(within(contractsSection).getByLabelText("Hợp đồng đang thao tác"), contract.id);
+
+  const obligationSection = screen.getByRole("region", { name: "Nghĩa vụ dịch vụ" });
+  await userEvent.selectOptions(within(obligationSection).getByLabelText("Phụ lục"), term.id);
+  await userEvent.type(within(obligationSection).getByLabelText("Mã phiên bản khu vực"), obligation.zone_version_id);
+  await userEvent.type(within(obligationSection).getByLabelText("Mã dịch vụ"), obligation.service_id);
+  await userEvent.type(within(obligationSection).getByLabelText("Mã nghĩa vụ"), obligation.code);
+  await userEvent.type(within(obligationSection).getByLabelText("Đơn vị"), obligation.unit);
+  const quantityInput = within(obligationSection).getByLabelText("Khối lượng định mức");
+  fireEvent.change(quantityInput, { target: { value: "" } });
+  fireEvent.submit(quantityInput.closest("form") as HTMLFormElement);
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("Khối lượng định mức phải là số ít nhất 0.0001");
+  expect(calls.some((call) => call.url.endsWith("/contracts/obligations") && call.init?.method === "POST")).toBe(false);
+});
+
+test("a slower earlier contract detail does not replace the latest contract details", async () => {
+  const otherContract = { ...contract, id: "7d97c8bd-6ed0-44e1-8865-bbb73c2a51b4", code: "CTR-2027-02" };
+  const scopedObligation = { ...obligation, id: "46c36f2b-eec6-4b9b-884a-06c607d71f74", code: "SCOPED-B" };
+  const lateObligation = { ...obligation, id: "56c36f2b-eec6-4b9b-884a-06c607d71f74", code: "LATE-A" };
+  const lateTerms = deferred<Response>();
+  const lateObligations = deferred<Response>();
+  const lateSettlements = deferred<Response>();
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/contracts/customers")) return response([customer]);
+    if (url.endsWith("/contracts/contracts")) return response([contract, otherContract]);
+    if (url.endsWith("/contracts/obligations")) return response([obligation]);
+    if (url.endsWith("/contracts/settlements")) return response([settlement]);
+    if (url.includes(`/contracts/contracts/${contract.id}/terms`)) return lateTerms.promise;
+    if (url.includes(`/contracts/obligations?contract_id=${contract.id}`)) return lateObligations.promise;
+    if (url.includes(`/contracts/settlements?contract_id=${contract.id}`)) return lateSettlements.promise;
+    if (url.includes(`/contracts/contracts/${otherContract.id}/terms`)) return response([term]);
+    if (url.includes(`/contracts/obligations?contract_id=${otherContract.id}`)) return response([scopedObligation]);
+    if (url.includes(`/contracts/settlements?contract_id=${otherContract.id}`)) return response([]);
+    return response([]);
+  }));
+  renderPage();
+  await screen.findByRole("option", { name: /CTR-2027-01/ });
+  const selector = screen.getByLabelText("Hợp đồng đang thao tác");
+  await userEvent.selectOptions(selector, contract.id);
+  await userEvent.selectOptions(selector, otherContract.id);
+  expect(await screen.findByText(/SCOPED-B/)).toBeInTheDocument();
+
+  lateTerms.resolve(response([term]));
+  lateObligations.resolve(response([lateObligation]));
+  lateSettlements.resolve(response([settlement]));
+  await waitFor(() => expect(screen.getByText(/SCOPED-B/)).toBeInTheDocument());
+  expect(screen.queryByText(/LATE-A/)).not.toBeInTheDocument();
+});
+
+test("a slower earlier settlement detail does not replace the latest selection", async () => {
+  const otherSettlement = { ...settlement, id: "ac845d95-ceeb-40d9-a0b6-773d341d2369", period_start: "2027-02-01" };
+  const lateSettlement = deferred<Response>();
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/contracts/customers")) return response([customer]);
+    if (url.endsWith("/contracts/contracts")) return response([contract]);
+    if (url.endsWith("/contracts/obligations")) return response([obligation]);
+    if (url.endsWith("/contracts/settlements") || url.includes("/contracts/settlements?")) return response([settlement, otherSettlement]);
+    if (url.endsWith(`/contracts/settlements/${settlement.id}`)) return lateSettlement.promise;
+    if (url.endsWith(`/contracts/settlements/${otherSettlement.id}`)) return response(otherSettlement);
+    if (url.endsWith(`/contracts/contracts/${contract.id}/terms`)) return response([term]);
+    return response([]);
+  }));
+  renderPage();
+  await screen.findByRole("option", { name: /CTR-2027-01/ });
+  await userEvent.selectOptions(screen.getByLabelText("Hợp đồng đang thao tác"), contract.id);
+  const settlementSection = screen.getByRole("region", { name: "Đối soát khối lượng" });
+  await userEvent.click(within(settlementSection).getByRole("button", { name: settlement.id }));
+  await userEvent.click(within(settlementSection).getByRole("button", { name: otherSettlement.id }));
+  expect(await screen.findByRole("heading", { name: `Kỳ ${otherSettlement.id}` })).toBeInTheDocument();
+
+  lateSettlement.resolve(response(settlement));
+  await waitFor(() => expect(screen.getByRole("heading", { name: `Kỳ ${otherSettlement.id}` })).toBeInTheDocument());
+  expect(screen.queryByRole("heading", { name: `Kỳ ${settlement.id}` })).not.toBeInTheDocument();
 });
 
 test("settlement exposes revision, submits, confirms both sides, and reopens with reasons", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { api, apiErrorMessage } from "../api";
 import { useAuth } from "../auth";
@@ -50,6 +50,8 @@ export default function Contracts() {
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [obligations, setObligations] = useState<Obligation[]>([]);
   const [settlements, setSettlements] = useState<Settlement[]>([]);
+  const [contractObligations, setContractObligations] = useState<Obligation[]>([]);
+  const [contractSettlements, setContractSettlements] = useState<Settlement[]>([]);
   const [terms, setTerms] = useState<Term[]>([]);
   const [selectedContractId, setSelectedContractId] = useState("");
   const [selectedSettlementId, setSelectedSettlementId] = useState("");
@@ -59,6 +61,8 @@ export default function Contracts() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const contractDetailsRequestId = useRef(0);
+  const settlementRequestId = useRef(0);
 
   const [customerCode, setCustomerCode] = useState("");
   const [customerName, setCustomerName] = useState("");
@@ -76,6 +80,7 @@ export default function Contracts() {
   const [obligationCode, setObligationCode] = useState("");
   const [unit, setUnit] = useState("");
   const [quantity, setQuantity] = useState("1");
+  const [quantityError, setQuantityError] = useState("");
   const [frequency, setFrequency] = useState<"daily" | "weekly">("daily");
   const [cadenceTimes, setCadenceTimes] = useState("06:00");
   const [duration, setDuration] = useState("60");
@@ -110,9 +115,13 @@ export default function Contracts() {
   useEffect(() => { void loadAll(); }, []);
 
   async function loadContractDetails(contractId: string) {
+    const requestId = ++contractDetailsRequestId.current;
+    settlementRequestId.current += 1;
+    setSelectedSettlementId("");
+    setSettlement(null);
     setSelectedContractId(contractId);
     setSchedule(null);
-    setTerms([]); setObligations([]); setSettlements([]);
+    setTerms([]); setContractObligations([]); setContractSettlements([]);
     if (!contractId) return;
     setError("");
     const [termResult, obligationResult, settlementResult] = await Promise.allSettled([
@@ -120,9 +129,10 @@ export default function Contracts() {
       api<Obligation[]>(`/contracts/obligations?contract_id=${encodeURIComponent(contractId)}`),
       api<Settlement[]>(`/contracts/settlements?contract_id=${encodeURIComponent(contractId)}`),
     ]);
+    if (requestId !== contractDetailsRequestId.current) return;
     if (termResult.status === "fulfilled") setTerms(termResult.value);
-    if (obligationResult.status === "fulfilled") setObligations(obligationResult.value);
-    if (settlementResult.status === "fulfilled") setSettlements(settlementResult.value);
+    if (obligationResult.status === "fulfilled") setContractObligations(obligationResult.value);
+    if (settlementResult.status === "fulfilled") setContractSettlements(settlementResult.value);
     const failed = [termResult, obligationResult, settlementResult].find((result) => result.status === "rejected");
     if (failed?.status === "rejected") setError(messageFor(failed.reason, "Không tải được chi tiết hợp đồng."));
   }
@@ -192,11 +202,17 @@ export default function Contracts() {
       const service = validUuid(serviceId, "Mã dịch vụ");
       const days = frequency === "weekly" ? cadenceDays.split(/[\s,;]+/).filter(Boolean).map(Number) : [];
       if (days.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) throw new Error("Ngày trong tuần phải là số từ 0 đến 6.");
+      const quantityValue = Number(quantity);
+      if (!quantity.trim() || !Number.isFinite(quantityValue) || quantityValue < 0.0001) {
+        setQuantityError("Khối lượng định mức phải là số ít nhất 0.0001.");
+        return;
+      }
+      setQuantityError("");
       const criteria = JSON.parse(criteriaText) as Record<string, unknown>;
       if (!criteria || typeof criteria !== "object" || Array.isArray(criteria)) throw new Error("Tiêu chí phải là một đối tượng JSON.");
       const created = await perform("Không khai báo được nghĩa vụ.", () => api<Obligation>("/contracts/obligations", {
         method: "POST", body: JSON.stringify({ term_id: termId, zone_version_id: zoneId, service_id: service,
-          code: obligationCode.trim(), unit: unit.trim(), qty: Number(quantity),
+          code: obligationCode.trim(), unit: unit.trim(), qty: quantityValue,
           cadence: { freq: frequency, times: parseTimes(cadenceTimes), duration_minutes: Number(duration), weekdays: days },
           criteria }),
       }), (row) => `Đã khai báo nghĩa vụ ${row.code} (${row.state}).`);
@@ -231,15 +247,19 @@ export default function Contracts() {
   }
 
   async function loadSettlement(id: string) {
+    const requestId = ++settlementRequestId.current;
     setSelectedSettlementId(id);
     setSettlement(null);
     if (!id) return;
     try {
       setError("");
       const row = await api<Settlement>(`/contracts/settlements/${id}`);
+      if (requestId !== settlementRequestId.current) return;
       setSettlement(row);
       setLineValues(Object.fromEntries(row.lines.map((line) => [line.id, { accepted: String(line.accepted_qty), reason: line.reason ?? "" }])));
-    } catch (err) { setError(messageFor(err, "Không tải được kỳ đối soát.")); }
+    } catch (err) {
+      if (requestId === settlementRequestId.current) setError(messageFor(err, "Không tải được kỳ đối soát."));
+    }
   }
 
   async function createSettlement(event: FormEvent) {
@@ -290,9 +310,12 @@ export default function Contracts() {
         fallback = "Không mở lại được kỳ đối soát.";
       }
       const result = await perform(fallback, () => api<Settlement>(path, init), (row) => `Kỳ đối soát ${row.id}: ${row.state}, revision ${row.revision}.`);
-      if (result) { setReopenReason(""); await loadSettlement(result.id); await loadContractDetails(result.contract_id); }
+      if (result) { setReopenReason(""); await loadContractDetails(result.contract_id); await loadSettlement(result.id); }
     } catch (err) { setError(err instanceof Error ? err.message : "Thông tin thao tác không hợp lệ."); }
   }
+
+  const visibleObligations = selectedContractId ? contractObligations : obligations;
+  const visibleSettlements = selectedContractId ? contractSettlements : settlements;
 
   return (
     <main className="business-page contracts-page" aria-labelledby="contracts-title">
@@ -348,8 +371,8 @@ export default function Contracts() {
       </section>
 
       <section aria-labelledby="obligation-title"><h2 id="obligation-title">Nghĩa vụ dịch vụ</h2>
-        {!selectedContractId ? <p>Chọn hợp đồng để xem nghĩa vụ.</p> : obligations.length === 0 ? <p>Không có nghĩa vụ được trả về cho hợp đồng này.</p> : <table>
-          <thead><tr><th>Nghĩa vụ</th><th>Kỳ hạn</th><th>Khối lượng</th><th>Trạng thái</th><th></th></tr></thead><tbody>{obligations.map((obligation) => <tr key={obligation.id}>
+        {!selectedContractId ? <p>Chọn hợp đồng để xem nghĩa vụ.</p> : visibleObligations.length === 0 ? <p>Không có nghĩa vụ được trả về cho hợp đồng này.</p> : <table>
+          <thead><tr><th>Nghĩa vụ</th><th>Kỳ hạn</th><th>Khối lượng</th><th>Trạng thái</th><th></th></tr></thead><tbody>{visibleObligations.map((obligation) => <tr key={obligation.id}>
             <td>{obligation.code} · {obligation.id}<br />Vùng phiên bản {obligation.zone_version_id}</td><td>{obligation.term_id}</td>
             <td>{obligation.qty} {obligation.unit}</td><td>{obligation.state} · người lập {obligation.maker_id ?? "—"} · người duyệt {obligation.approved_by_id ?? "—"}</td>
             <td><button type="button" disabled={busy || obligation.state === "approved"} onClick={() => void approveObligation(obligation)}>Duyệt nghĩa vụ</button></td>
@@ -362,7 +385,10 @@ export default function Contracts() {
           <label>Mã dịch vụ<input value={serviceId} onChange={(event) => setServiceId(event.target.value)} required /></label>
           <label>Mã nghĩa vụ<input value={obligationCode} onChange={(event) => setObligationCode(event.target.value)} maxLength={100} required /></label>
           <label>Đơn vị<input value={unit} onChange={(event) => setUnit(event.target.value)} maxLength={40} required /></label>
-          <label>Khối lượng định mức<input type="number" min="0.0001" step="0.0001" value={quantity} onChange={(event) => setQuantity(event.target.value)} required /></label>
+          <label>Khối lượng định mức<input type="number" value={quantity}
+            aria-invalid={Boolean(quantityError)} aria-describedby={quantityError ? "obligation-quantity-error" : undefined}
+            onChange={(event) => { setQuantity(event.target.value); setQuantityError(""); }} /></label>
+          {quantityError && <p id="obligation-quantity-error" role="alert">{quantityError}</p>}
           <label>Tần suất<select value={frequency} onChange={(event) => setFrequency(event.target.value as "daily" | "weekly")}><option value="daily">Hằng ngày</option><option value="weekly">Hằng tuần</option></select></label>
           <label>Giờ thực hiện<input value={cadenceTimes} onChange={(event) => setCadenceTimes(event.target.value)} required /></label>
           <label>Thời lượng (phút)<input type="number" min="1" max="1440" value={duration} onChange={(event) => setDuration(event.target.value)} required /></label>
@@ -390,7 +416,7 @@ export default function Contracts() {
       </section>
 
       <section aria-labelledby="settlement-title"><h2 id="settlement-title">Đối soát khối lượng</h2>
-        {!selectedContractId ? <p>Chọn hợp đồng để xem kỳ đối soát.</p> : settlements.length === 0 ? <p>Không có kỳ đối soát được trả về.</p> : <ul>{settlements.map((row) =>
+        {!selectedContractId ? <p>Chọn hợp đồng để xem kỳ đối soát.</p> : visibleSettlements.length === 0 ? <p>Không có kỳ đối soát được trả về.</p> : <ul>{visibleSettlements.map((row) =>
           <li key={row.id}><button className="business-link" type="button" onClick={() => void loadSettlement(row.id)}>{row.id}</button>
             · kỳ {row.period_start} – {row.period_end} · revision {row.revision} · {row.state}</li>)}</ul>}
         <form className="business-form" onSubmit={createSettlement}><h3>Tạo kỳ đối soát</h3>

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, vi } from "vitest";
@@ -18,6 +18,12 @@ const item = {
 
 function jsonResponse(body: unknown, status = 200): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) } as Response;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
 }
 
 function saveSession() {
@@ -98,6 +104,67 @@ test("a 401 clears the server session and returns to login", async () => {
   renderPage();
   expect(await screen.findByLabelText("Thông tin xác thực")).toBeInTheDocument();
   expect(window.sessionStorage.getItem("vclean.auth-session")).toBeNull();
+});
+
+test("rejects an empty evidence count with a field error before sending a work order", async () => {
+  const calls = cleanApiFetch();
+  renderPage();
+  await screen.findByText(order.id);
+  const evidenceInput = screen.getByLabelText("Số bằng chứng cần nộp");
+  const form = evidenceInput.closest("form") as HTMLFormElement;
+  await userEvent.type(within(form).getByLabelText("Mã khu vực"), order.zone_id);
+  fireEvent.change(evidenceInput, { target: { value: "" } });
+  fireEvent.submit(form);
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("Số bằng chứng cần nộp phải là số nguyên");
+  expect(calls.some((call) => call.url.endsWith("/cleaning/orders") && call.init?.method === "POST")).toBe(false);
+});
+
+test("rejects empty area and duration with field errors before sending", async () => {
+  const calls = cleanApiFetch();
+  renderPage();
+  await screen.findByText(order.id);
+
+  const areaInput = screen.getByLabelText("Diện tích (m²)");
+  const areaForm = areaInput.closest("form") as HTMLFormElement;
+  fireEvent.change(screen.getAllByLabelText("Mã khu vực")[0], { target: { value: order.zone_id } });
+  fireEvent.change(areaInput, { target: { value: "" } });
+  fireEvent.submit(areaForm);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Diện tích phải là số ít nhất 0.01");
+
+  const durationInput = screen.getByLabelText("Thời lượng (phút)");
+  const durationForm = durationInput.closest("form") as HTMLFormElement;
+  fireEvent.change(within(durationForm).getByLabelText("Mã khu vực"), { target: { value: order.zone_id } });
+  fireEvent.change(durationInput, { target: { value: "" } });
+  fireEvent.submit(durationForm);
+  expect(await screen.findByText("Thời lượng phải là số nguyên từ 1 đến 1440.")).toBeInTheDocument();
+  expect(calls.some((call) => call.url.endsWith("/cleaning/plans") && call.init?.method === "POST")).toBe(false);
+  expect(calls.some((call) => call.url.includes("/cleaning/zones/") && call.init?.method === "POST")).toBe(false);
+});
+
+test("a slower earlier order detail does not replace the latest selection", async () => {
+  const otherOrder = { ...order, id: "1f987c20-8bc6-4fd7-8c18-3c3079bfa212", state: "in_progress" };
+  const earlierOrderResponse = deferred<Response>();
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/cleaning/orders")) return jsonResponse([order, otherOrder]);
+    if (url.endsWith("/cleaning/handover")) return jsonResponse({});
+    if (url.endsWith(`/cleaning/orders/${order.id}`)) return earlierOrderResponse.promise;
+    if (url.endsWith(`/cleaning/orders/${otherOrder.id}`)) return jsonResponse(otherOrder);
+    if (url.endsWith("/progress")) return jsonResponse({ order_id: otherOrder.id, progress: 0.75 });
+    if (url.endsWith("/items")) return jsonResponse([{ ...item, order_id: otherOrder.id }]);
+    return jsonResponse({});
+  }));
+  renderPage();
+  await screen.findByText(order.id);
+  const selector = screen.getByRole("combobox", { name: "Chọn phiếu" });
+  await userEvent.selectOptions(selector, order.id);
+  await userEvent.selectOptions(selector, otherOrder.id);
+  expect(await screen.findByRole("heading", { name: `Phiếu ${otherOrder.id}` })).toBeInTheDocument();
+
+  earlierOrderResponse.resolve(jsonResponse(order));
+  await waitFor(() => expect(screen.getByRole("heading", { name: `Phiếu ${otherOrder.id}` })).toBeInTheDocument());
+  expect(screen.queryByRole("heading", { name: `Phiếu ${order.id}` })).not.toBeInTheDocument();
 });
 
 test("submitting a customer complaint uses the exact endpoint and body", async () => {

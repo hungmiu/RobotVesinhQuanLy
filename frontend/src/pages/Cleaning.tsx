@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { api, apiErrorMessage } from "../api";
 
@@ -59,6 +59,8 @@ export default function Cleaning() {
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [items, setItems] = useState<Item[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
+  const orderRequestId = useRef(0);
+  const [numericErrors, setNumericErrors] = useState({ area: "", duration: "", evidenceCount: "" });
 
   const [zoneId, setZoneId] = useState("");
   const [zoneVersions, setZoneVersions] = useState<ZoneVersion[]>([]);
@@ -88,6 +90,17 @@ export default function Cleaning() {
   const [inspectionAccepted, setInspectionAccepted] = useState(true);
   const [reworkItemIds, setReworkItemIds] = useState("");
 
+  function validateNumber(field: keyof typeof numericErrors, value: string, label: string, min: number, max: number | null, integer = false): number | null {
+    const parsed = Number(value);
+    if (!value.trim() || !Number.isFinite(parsed) || parsed < min || (max !== null && parsed > max) || (integer && !Number.isInteger(parsed))) {
+      const range = max === null ? `ít nhất ${min}` : `từ ${min} đến ${max}`;
+      setNumericErrors((current) => ({ ...current, [field]: `${label} phải là số ${integer ? "nguyên " : ""}${range}.` }));
+      return null;
+    }
+    setNumericErrors((current) => ({ ...current, [field]: "" }));
+    return parsed;
+  }
+
   async function reload() {
     setLoading(true);
     setError("");
@@ -111,7 +124,8 @@ export default function Cleaning() {
   useEffect(() => { void reload(); }, []);
 
   async function loadOrder(orderId: string) {
-    if (!orderId) { setSelectedOrder(null); setItems([]); setProgress(null); return; }
+    const requestId = ++orderRequestId.current;
+    if (!orderId) { setSelectedId(""); setDetailLoading(false); setSelectedOrder(null); setItems([]); setProgress(null); return; }
     setSelectedId(orderId);
     setDetailLoading(true);
     setError("");
@@ -121,13 +135,15 @@ export default function Cleaning() {
         api<Progress>(`/cleaning/orders/${orderId}/progress`),
         api<Item[]>(`/cleaning/orders/${orderId}/items`),
       ]);
+      if (requestId !== orderRequestId.current) return;
       setSelectedOrder(order); setProgress(progressRead); setItems(itemRows);
       setProgressValues(Object.fromEntries(itemRows.map((item) => [item.id, String(item.progress)])));
     } catch (err) {
+      if (requestId !== orderRequestId.current) return;
       setError(displayError(err, "Không tải được chi tiết phiếu."));
       setSelectedOrder(null);
     } finally {
-      setDetailLoading(false);
+      if (requestId === orderRequestId.current) setDetailLoading(false);
     }
   }
 
@@ -164,9 +180,11 @@ export default function Cleaning() {
     event.preventDefault();
     try {
       const id = validUuid(zoneId, "Mã khu vực");
+      const areaValue = validateNumber("area", area, "Diện tích", 0.01, null);
+      if (areaValue === null) return;
       const result = await perform("Không tạo được phiên bản khu vực.", () => api<ZoneVersion>(`/cleaning/zones/${id}/versions`, {
         method: "POST", body: JSON.stringify({
-          name: zoneName.trim(), area_m2: Number(area), surface: surface.trim(),
+          name: zoneName.trim(), area_m2: areaValue, surface: surface.trim(),
           valid_from: new Date(zoneValidFrom).toISOString(), valid_to: zoneValidTo ? new Date(zoneValidTo).toISOString() : null,
           hours: [],
         }),
@@ -182,9 +200,11 @@ export default function Cleaning() {
       const days = frequency === "weekly" ? planDays.split(/[\s,;]+/).filter(Boolean).map(Number) : [];
       if (days.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) throw new Error("Ngày trong tuần phải là số từ 0 đến 6.");
       if (firstDay > lastDay) throw new Error("Ngày kết thúc phải từ ngày bắt đầu trở đi.");
+      const durationValue = validateNumber("duration", planDuration, "Thời lượng", 1, 1440, true);
+      if (durationValue === null) return;
       const created = await perform("Không tạo được kế hoạch.", () => api<Plan>("/cleaning/plans", {
         method: "POST", body: JSON.stringify({
-          zone_id: id, freq: frequency, times: parseTimes(planTimes), duration_minutes: Number(planDuration),
+          zone_id: id, freq: frequency, times: parseTimes(planTimes), duration_minutes: durationValue,
           weekdays: days, first_day: firstDay, last_day: lastDay, exclusions: [],
         }),
       }), (row) => `Đã tạo kế hoạch ${row.id} (${row.state}).`);
@@ -197,9 +217,11 @@ export default function Cleaning() {
     try {
       const id = validUuid(zoneId, "Mã khu vực");
       if (new Date(orderDue) <= new Date(orderStart)) throw new Error("Hạn hoàn thành phải sau thời điểm bắt đầu.");
+      const evidenceCount = validateNumber("evidenceCount", requiredEvidence, "Số bằng chứng cần nộp", 0, 50, true);
+      if (evidenceCount === null) return;
       const created = await perform("Không tạo được phiếu.", () => api<Order>("/cleaning/orders", {
         method: "POST", body: JSON.stringify({ zone_id: id, source: "adhoc", start_at: new Date(orderStart).toISOString(),
-          due_at: new Date(orderDue).toISOString(), required_evidence: Number(requiredEvidence) }),
+          due_at: new Date(orderDue).toISOString(), required_evidence: evidenceCount }),
       }), (row) => `Đã tạo phiếu ${row.id}.`);
       if (created) { await reload(); await loadOrder(created.id); }
     } catch (err) { setError(err instanceof Error ? err.message : "Dữ liệu phiếu không hợp lệ."); }
@@ -324,7 +346,10 @@ export default function Cleaning() {
           <label>Mã khu vực<input value={zoneId} onChange={(event) => setZoneId(event.target.value)} required /></label>
           <label>Bắt đầu<input type="datetime-local" value={orderStart} onChange={(event) => setOrderStart(event.target.value)} required /></label>
           <label>Hạn hoàn thành<input type="datetime-local" value={orderDue} onChange={(event) => setOrderDue(event.target.value)} required /></label>
-          <label>Số bằng chứng cần nộp<input type="number" min="0" max="50" value={requiredEvidence} onChange={(event) => setRequiredEvidence(event.target.value)} required /></label>
+          <label>Số bằng chứng cần nộp<input type="number" value={requiredEvidence}
+            aria-invalid={Boolean(numericErrors.evidenceCount)} aria-describedby={numericErrors.evidenceCount ? "evidence-count-error" : undefined}
+            onChange={(event) => { setRequiredEvidence(event.target.value); setNumericErrors((current) => ({ ...current, evidenceCount: "" })); }} /></label>
+          {numericErrors.evidenceCount && <p id="evidence-count-error" role="alert">{numericErrors.evidenceCount}</p>}
           <button disabled={busy}>Tạo phiếu</button>
         </form>
       </section>
@@ -336,7 +361,10 @@ export default function Cleaning() {
           <label>Tần suất<select value={frequency} onChange={(event) => setFrequency(event.target.value as "daily" | "weekly")}>
             <option value="daily">Hằng ngày</option><option value="weekly">Hằng tuần</option></select></label>
           <label>Giờ thực hiện<input value={planTimes} onChange={(event) => setPlanTimes(event.target.value)} placeholder="06:00, 18:00" required /></label>
-          <label>Thời lượng (phút)<input type="number" min="1" max="1440" value={planDuration} onChange={(event) => setPlanDuration(event.target.value)} required /></label>
+          <label>Thời lượng (phút)<input type="number" value={planDuration}
+            aria-invalid={Boolean(numericErrors.duration)} aria-describedby={numericErrors.duration ? "plan-duration-error" : undefined}
+            onChange={(event) => { setPlanDuration(event.target.value); setNumericErrors((current) => ({ ...current, duration: "" })); }} /></label>
+          {numericErrors.duration && <p id="plan-duration-error" role="alert">{numericErrors.duration}</p>}
           {frequency === "weekly" && <label>Ngày trong tuần (0–6)<input value={planDays} onChange={(event) => setPlanDays(event.target.value)} required /></label>}
           <label>Từ ngày<input type="date" value={firstDay} onChange={(event) => setFirstDay(event.target.value)} required /></label>
           <label>Đến ngày<input type="date" value={lastDay} onChange={(event) => setLastDay(event.target.value)} required /></label>
@@ -370,7 +398,10 @@ export default function Cleaning() {
         <form className="business-form" onSubmit={(event) => void createZoneVersion(event)}>
           <h3>Tạo phiên bản khu vực</h3>
           <label>Tên phiên bản<input value={zoneName} onChange={(event) => setZoneName(event.target.value)} minLength={1} maxLength={120} required /></label>
-          <label>Diện tích (m²)<input type="number" min="0.01" step="0.01" value={area} onChange={(event) => setArea(event.target.value)} required /></label>
+          <label>Diện tích (m²)<input type="number" value={area}
+            aria-invalid={Boolean(numericErrors.area)} aria-describedby={numericErrors.area ? "zone-area-error" : undefined}
+            onChange={(event) => { setArea(event.target.value); setNumericErrors((current) => ({ ...current, area: "" })); }} /></label>
+          {numericErrors.area && <p id="zone-area-error" role="alert">{numericErrors.area}</p>}
           <label>Bề mặt<input value={surface} onChange={(event) => setSurface(event.target.value)} maxLength={40} required /></label>
           <label>Bắt đầu hiệu lực<input type="datetime-local" value={zoneValidFrom} onChange={(event) => setZoneValidFrom(event.target.value)} required /></label>
           <label>Kết thúc hiệu lực (không bắt buộc)<input type="datetime-local" value={zoneValidTo} onChange={(event) => setZoneValidTo(event.target.value)} /></label>

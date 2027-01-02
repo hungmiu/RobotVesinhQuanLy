@@ -13,23 +13,60 @@ const storage = {
   removeItem(key: string) { this.values.delete(key); },
 };
 
+function saveSession(siteId = "site-a") {
+  window.sessionStorage.setItem("vclean.auth-session", JSON.stringify({
+    token: "secret-token-for-test", expires_at: "2099-01-01T00:00:00Z", site_ids: [siteId], site_id: siteId,
+  }));
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   storage.values.clear();
+  window.sessionStorage.clear();
+  vi.restoreAllMocks();
 });
 
-test("parses structured field error codes from FastAPI detail bodies", () => {
+test("parses structured error codes and Vietnamese messages from FastAPI detail bodies", () => {
   const error = apiErrorFromResponse(403, JSON.stringify({
-    detail: { code: "qr_wrong_zone", message: "QR thuộc vùng khác." },
+    detail: { code: "scope_denied", message: "Không có quyền tại cơ sở này." },
   }));
 
   expect(error.status).toBe(403);
-  expect(error.code).toBe("qr_wrong_zone");
-  expect(error.message).toBe("QR thuộc vùng khác.");
+  expect(error.code).toBe("scope_denied");
+  expect(error.message).toBe("Không có quyền tại cơ sở này.");
 });
 
-test("any API 401 clears saved field data and ends the shared session", async () => {
+test("api attaches the server token and selected site without role headers", async () => {
+  saveSession("site-selected");
+  const fetchMock = vi.fn(async (..._args: unknown[]) => ({ ok: true, status: 200, json: async () => ({ ok: true }) }) as Response);
+  vi.stubGlobal("fetch", fetchMock);
+
+  await api("/cleaning/orders", { headers: { "X-Role": "QL", "X-User-Id": "untrusted" } });
+
+  const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+  const headers = new Headers(init?.headers);
+  expect(headers.get("Authorization")).toBe("Bearer secret-token-for-test");
+  expect(headers.get("X-Site-Id")).toBe("site-selected");
+  expect(headers.has("X-Role")).toBe(false);
+  expect(headers.has("X-User-Id")).toBe(false);
+});
+
+test("api does not print session tokens", async () => {
+  saveSession();
+  const fetchMock = vi.fn(async (..._args: unknown[]) => ({ ok: true, status: 200, json: async () => ({ ok: true }) }) as Response);
+  vi.stubGlobal("fetch", fetchMock);
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+  await api("/cleaning/orders");
+
+  expect(`${log.mock.calls}${warn.mock.calls}${error.mock.calls}`).not.toContain("secret-token-for-test");
+});
+
+test("any API 401 clears saved field data and the auth session", async () => {
   Object.defineProperty(window, "localStorage", { configurable: true, value: storage });
+  saveSession();
   const queue = new FieldOfflineQueue(storage);
   queue.installPackage({
     site_id: "site-a", user_id: "worker-a", client_id: "device-a", generated_at: "2026-12-31T09:00:00Z",
@@ -47,18 +84,17 @@ test("any API 401 clears saved field data and ends the shared session", async ()
   } as Response)));
 
   function Probe() {
-    const { role } = useAuth();
+    const { role, session } = useAuth();
     return createElement("div", null,
-      createElement("span", null, role ?? "logged-out"),
+      createElement("span", null, role ?? session?.site_id ?? "logged-out"),
       createElement("button", { onClick: () => { void api("/some-other-module").catch(() => undefined); } }, "Call API"),
     );
   }
 
-  render(createElement(AuthProvider, {
-    initialRole: "VS", initialUserId: "worker-a", children: createElement(Probe),
-  }));
+  render(createElement(AuthProvider, { children: createElement(Probe) }));
   fireEvent.click(screen.getByRole("button", { name: "Call API" }));
 
   expect(await screen.findByText("logged-out")).toBeInTheDocument();
+  expect(window.sessionStorage.getItem("vclean.auth-session")).toBeNull();
   expect(new FieldOfflineQueue(storage).getSnapshot()).toEqual({ package: null, operations: [] });
 });

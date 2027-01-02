@@ -42,6 +42,11 @@ function mockApi(options: {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, init });
+    if (url.endsWith("/auth/login")) {
+      return { ok: true, status: 200, json: async () => ({
+        token: "test-token", expires_at: "2099-01-01T00:00:00Z", site_ids: ["site-a"],
+      }) } as Response;
+    }
     const failure = Object.entries(options.errors ?? {}).find(([suffix]) => url.endsWith(suffix))?.[1];
     if (failure) {
       const body = JSON.stringify({ code: failure.code, message: failure.message });
@@ -76,6 +81,7 @@ function renderField(userId = "worker-a") {
 }
 
 beforeEach(() => {
+  window.sessionStorage.clear();
   Object.defineProperty(window, "localStorage", { configurable: true, value: mockStorage });
   mockStorage.clear();
   new FieldOfflineQueue(mockStorage).clear();
@@ -192,7 +198,7 @@ test("a rejected sync draft keeps its payload and can be resent from the field p
   vi.restoreAllMocks();
 });
 
-test("a new login clears saved work when the previous tab closed without logout", async () => {
+test("a new server login clears saved work from the previous session", async () => {
   const queue = new FieldOfflineQueue(mockStorage);
   queue.installPackage(packageBody);
   queue.enqueue({
@@ -208,9 +214,7 @@ test("a new login clears saved work when the previous tab closed without logout"
     </MemoryRouter>,
   );
 
-  await userEvent.selectOptions(screen.getByLabelText("Vai trò"), "VS");
-  await userEvent.clear(screen.getByLabelText("Mã tài khoản"));
-  await userEvent.type(screen.getByLabelText("Mã tài khoản"), "worker-b");
+  await userEvent.type(screen.getByLabelText("Thông tin xác thực"), "dev-vs");
   await userEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
 
   expect(await screen.findByText(/Không tải được gói việc/)).toBeInTheDocument();
@@ -218,7 +222,7 @@ test("a new login clears saved work when the previous tab closed without logout"
   expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
 });
 
-test("logging in again as the saved package user keeps the offline queue after a reload", async () => {
+test("server login clears offline data because /auth/login has no identity claim", async () => {
   const queue = new FieldOfflineQueue(mockStorage);
   queue.installPackage(packageBody);
   queue.enqueue({
@@ -234,15 +238,11 @@ test("logging in again as the saved package user keeps the offline queue after a
     </MemoryRouter>,
   );
 
-  await userEvent.selectOptions(screen.getByLabelText("Vai trò"), "VS");
-  await userEvent.clear(screen.getByLabelText("Mã tài khoản"));
-  await userEvent.type(screen.getByLabelText("Mã tài khoản"), "worker-a");
+  await userEvent.type(screen.getByLabelText("Thông tin xác thực"), "dev-vs");
   await userEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
 
-  expect(await screen.findByRole("heading", { name: "Dọn sảnh chính" })).toBeInTheDocument();
-  expect(new FieldOfflineQueue(mockStorage).getSnapshot().operations).toMatchObject([{
-    op_id: "same-user-draft", status: "pending", payload: { checkpoint_code: "PRIVATE-QR" },
-  }]);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Không tải được gói việc");
+  expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
 });
 
 test("an access_revoked response clears the local offline queue", async () => {
@@ -340,7 +340,7 @@ test("an expired session logs out and clears saved field data", async () => {
   } });
   renderField();
 
-  expect(await screen.findByRole("heading", { name: "Đăng nhập (giả lập)" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Đăng nhập V-CLEAN" })).toBeInTheDocument();
   expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
 });
 
@@ -356,7 +356,7 @@ test("logout clears the offline queue before another user can sign in", async ()
 
   await screen.findByRole("heading", { name: "Dọn sảnh chính" });
   await userEvent.click(screen.getByRole("button", { name: "Đăng xuất" }));
-  expect(await screen.findByRole("heading", { name: "Đăng nhập (giả lập)" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Đăng nhập V-CLEAN" })).toBeInTheDocument();
   expect(new FieldOfflineQueue(mockStorage).getSnapshot()).toEqual({ package: null, operations: [] });
 });
 

@@ -108,3 +108,43 @@ def test_oversized_body_rejected_and_logout_backend_failure_is_503():
     store.revoke_session = boom
     r = client.post("/api/auth/logout", headers={"Authorization": "Bearer abc"})
     assert r.status_code == 503 and "secret" not in r.text
+
+
+def test_me_reports_identity_roles_and_effective_permissions_only_for_the_session_site():
+    client, store = build()
+    token = client.post("/api/auth/login", json={"credential": "good"}).json()["token"]
+    h = {"Authorization": f"Bearer {token}", "X-Site-Id": str(SITE)}
+    me = client.get("/api/auth/me", headers=h)
+    assert me.status_code == 200, me.text
+    body = me.json()
+    assert body["user_id"] == str(USER) and body["site_id"] == str(SITE) and body["roles"] == ["QL"]
+    assert "01.approve_schedule" in body["permissions"]
+    assert "05.approve_obligation" not in body["permissions"]  # có điều kiện, chưa cấp rõ
+    assert "07.approve_grant" not in body["permissions"]
+    assert client.get("/api/auth/me").status_code == 401
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}", "X-Site-Id": str(uuid4())}).status_code == 403
+    store.add_grant(Grant(USER, SITE, Role.QL, NOW - timedelta(days=1), None, "active", 1, frozenset({SITE_WIDE}),
+                          frozenset({"05.approve_obligation", "05.confirm_provider"})))
+    after = client.get("/api/auth/me", headers=h).json()["permissions"]
+    assert "05.approve_obligation" not in after and "05.confirm_provider" not in after  # loại trừ fail closed
+
+
+def test_me_ignores_pending_expired_denied_other_site_grants_and_spoofed_identity():
+    client, store = build()
+    other_site = uuid4()
+    store._site_orgs[other_site] = ORG
+    full = frozenset({SITE_WIDE})
+    store.add_grant(Grant(USER, SITE, Role.TK, NOW - timedelta(days=1), None, "pending", 1, full))
+    store.add_grant(Grant(USER, SITE, Role.GS, NOW - timedelta(days=2), NOW - timedelta(days=1), "active", 1, full))
+    store.add_grant(Grant(USER, SITE, Role.VH, NOW - timedelta(days=1), None, "active", 1, full,
+                          denied=frozenset({"01.update_task"})))
+    store.add_grant(Grant(USER, other_site, Role.HD, NOW - timedelta(days=1), None, "active", 1, full))
+    token = client.post("/api/auth/login", json={"credential": "good"}).json()["token"]
+    h = {"Authorization": f"Bearer {token}", "X-Site-Id": str(SITE), "X-User-Id": str(uuid4()), "X-Role": "QT"}
+    body = client.get("/api/auth/me", headers=h).json()
+    assert body["user_id"] == str(USER) and body["roles"] == ["QL", "VH"]  # pending/hết hạn/cơ sở khác không có mặt
+    assert "06.post_ledger" not in body["permissions"] and "01.confirm_task" not in body["permissions"]
+    assert "01.update_task" not in body["permissions"]  # deny thắng
+    assert "05.manage_contract" not in body["permissions"]  # quyền của cơ sở khác
+    assert "07.manage_grants" not in body["permissions"]  # header giả vai trò bị bỏ qua
+    assert set(body["site_ids"]) == {str(SITE), str(other_site)}

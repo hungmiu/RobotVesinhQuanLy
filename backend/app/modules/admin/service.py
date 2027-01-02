@@ -38,6 +38,8 @@ class AdminService:
             role_enum = Role(role)
         except ValueError:
             raise AdminInvalidError(f"vai trò không hợp lệ: {role}") from None
+        if "07.approve_grant" in explicit:  # chưa định nghĩa thẩm quyền PD (QUESTIONS.md): không cho tự nhân rộng qua API
+            raise AdminInvalidError("tư cách phê duyệt grant (07.approve_grant) không cấp qua API; cấp qua quy trình khởi tạo")
         if user_id == maker_id:
             raise AdminForbiddenError("không được tự lập yêu cầu cấp quyền cho chính mình")
         start = valid_from or now

@@ -276,3 +276,14 @@ def test_router_rejects_naive_datetime_and_unprivileged_roles():
         denied = client_for(svc, stranger, [g(stranger, role)])
         assert denied.get("/api/admin/grants").status_code == 403
         assert denied.post("/api/admin/grants", json=body()).status_code == 403
+
+
+def test_pd_designation_cannot_be_granted_through_the_api():
+    svc = service()
+    with pytest.raises(AdminInvalidError):
+        request(svc, user=QT_REVIEWER, role="QT", explicit=["07.approve_grant"])
+    client = client_for(svc, QT_MAKER, [g(QT_MAKER, Role.QT)])
+    res = client.post("/api/admin/grants", json={"user_id": str(QT_REVIEWER), "role": "QT", "scopes": [{"kind": "site"}],
+                                                  "explicit_permissions": ["07.approve_grant"]})
+    assert res.status_code == 422
+    assert svc.list(SITE) == []

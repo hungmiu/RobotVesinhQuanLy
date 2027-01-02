@@ -85,11 +85,28 @@ def main() -> int:
                       "returning id")
             conn.execute("insert into iam.grant_permissions(site_id,grant_id,permission_id,effect) "
                          "values (%s,%s,%s,'allow')", (site, grant, perm))
+        # Danh mục mẫu để làm theo hướng dẫn: chưa có API tạo tòa nhà/tầng/khu vực/dịch vụ, nên dev seed sẵn.
+        building = one(conn, "select id from org.buildings where site_id=%s and code='A'", (site,)) or one(
+            conn, "insert into org.buildings(site_id,code,name) values (%s,'A','Tòa A') returning id", (site,))
+        floor = one(conn, "select id from org.floors where building_id=%s and code='T1'", (building,)) or one(
+            conn, "insert into org.floors(site_id,building_id,code,level) values (%s,%s,'T1',1) returning id",
+            (site, building))
+        zones = {}
+        for code in ("SANH", "HANHLANG"):
+            zones[code] = one(conn, "select id from org.zones where building_id=%s and code=%s", (building, code)) or one(
+                conn, "insert into org.zones(site_id,building_id,floor_id,code) values (%s,%s,%s,%s) returning id",
+                (site, building, floor, code))
+        service = one(conn, "select id from clean.services where org_id=%s and code='LAU_SAN'", (org,)) or one(
+            conn, "insert into clean.services(org_id,code,name,method,evidence_rule) "
+                  "values (%s,'LAU_SAN','Lau sàn','manual','{}'::jsonb) returning id", (org,))
         conn.commit()
     print(f"site_id={site}  (gửi header X-Site-Id này)")
     print(f"VCLEAN_SYSTEM_ACTOR_ID={system}")
-    for subject in out:
-        print(f"tài khoản: {subject}")
+    print(f"ma_khu_vuc_SANH={zones['SANH']}")
+    print(f"ma_khu_vuc_HANHLANG={zones['HANHLANG']}")
+    print(f"ma_dich_vu_LAU_SAN={service}")
+    for subject, user_id in out.items():
+        print(f"tài khoản: {subject}  mã người dùng: {user_id}")
     return 0
 
 

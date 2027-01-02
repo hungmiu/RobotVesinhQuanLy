@@ -166,3 +166,11 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - Luồng 3 bước theo spec: QT lập -> PD duyệt (state approved, chưa hiệu lực) -> QT áp dụng (`/apply`, người hưởng không tự áp dụng); mọi bước ghi sys.audit_log (actor, action grant.request/decide/apply/revoke).
 - Thẩm quyền PD theo từng loại grant: hiện chỉ cần 07.approve_grant tại cơ sở; spec nói "PD duyệt theo thẩm quyền" nhưng chưa định nghĩa thẩm quyền theo vai trò/quyền/phạm vi (QUESTIONS.md). Rủi ro còn lại: một PD bất kỳ duyệt được cả grant trao 07.approve_grant.
 - Mặc định an toàn tạm thời: API từ chối cấp `07.approve_grant` (422) cho đến khi spec định nghĩa thẩm quyền PD; tư cách PD chỉ tạo qua khởi tạo ngoài API (seed dev-pd / script bootstrap chưa có). Codex round 2 vẫn nêu thẩm quyền duyệt theo loại grant là BLOCKING về mặt spec: chờ quyết định người dùng (QUESTIONS.md).
+
+## Thử nghiệm giao diện thật (chạy tay trên trình duyệt) — các điểm chưa tiện
+- Người dùng phải dán UUID cho khu vực, người dùng, dịch vụ: chưa có API/màn hình danh mục (tòa nhà/tầng/khu vực/dịch vụ) và ô chọn; `tools/seed_dev.py` nay seed sẵn tòa A, tầng T1, khu vực SANH/HANHLANG, dịch vụ LAU_SAN và in mã + mã người dùng. Cần catalog API + dropdown (cleaning, contracts, admin).
+- Nút không ẩn theo quyền ở phân hệ 01: VS vẫn thấy "Phân công", "Thêm hạng mục", "Ghi kết quả kiểm tra" (server từ chối 403). Gating mới mới phủ các nút duyệt/tự duyệt, chưa phủ các nút này.
+- Màn Hợp đồng hiện khung đỏ "không tìm thấy tài nguyên trong phạm vi được cấp" khi mở lần đầu (danh sách lịch công bố/đối soát trả 404 khi chưa chọn hợp đồng hoặc thiếu quyền xem): nên tải theo hợp đồng đã chọn và bỏ qua 404 của danh sách phụ.
+- Trạng thái hiển thị nguyên văn tiếng Anh (new, assigned, closed...): cần nhãn tiếng Việt.
+- Ngay sau đăng nhập thoáng hiện "Không có phân hệ phù hợp…" trong lúc nạp /me: nên hiện trạng thái đang tải.
+- Luồng hợp đồng (tạo khách hàng → hợp đồng → phụ lục → nghĩa vụ → công bố → đối soát) và luồng phiếu không đạt (rework) chưa được chạy tay từ đầu đến cuối trên giao diện.

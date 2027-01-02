@@ -107,6 +107,16 @@ Migration 0010 kiểm tra trước state, range, số lượng, approval và li�
 
 PostgreSQL và InMemory cùng giới hạn Decimal ở `numeric(18,4)` trước khi ghi. Unique/FK/CHECK/NOT NULL/data errors được chuyển thành `ContractsRuleError` (409); deadlock, serialization, timeout, cancellation và lỗi driver/permission được chuyển thành `ContractsDependencyUnavailable` (503). Mỗi ghi dùng SAVEPOINT; service transaction bao trọn thao tác nhiều bước. Đọc thường không khóa; service gọi `get_*_for_update` cho xác nhận, chuyển trạng thái, duyệt nghĩa vụ và phụ lục.
 
+## T6 cross-module read adapters
+
+`build_services()` passes `CleaningService`, `InventoryService` and `ResourcesService` to read-only operations adapters. Each owner call includes the requested site where its Protocol permits; returned site-bearing values are checked again by the adapter. The employee list Protocol is organization-scoped, and `OperationsService.employee_detail()` additionally requires an active assignment and shift at the requested site before returning a detail.
+
+The dashboard counts orders returned by `CleaningService.list_orders(site_id)`: pending-verification and cancelled orders are excluded, `closed` counts closed orders, `overdue` counts non-closed orders whose deadline has passed, and `unassigned` counts new orders with no assignees. The optional day filter uses the order start date in the configured site timezone. Floor and shift filters return 503 because their owner services expose no order-to-floor/shift relation. Faulty robots count the owner-reported `offline`/`damaged` states and active maintenance; floor filtering returns 503 because `ResourcesService` exposes no robot-to-floor relation. Inventory low-stock count uses `InventoryService.list_low_stock_alerts(site_id)`.
+
+For dashboard counts, overdue is a valid non-closed order with `due_at <= now`, and unassigned means `state='new'` with no assignees. A faulty robot is `offline` or `damaged`, or has open maintenance; robots in `retired` state are excluded. `ResourcesService.list_placements(site_id)` includes placement history, so the adapter recognizes current site membership only when `removed_at is None`. The stock adapter passes `today` computed in the configured site timezone to `list_low_stock_alerts`. `ResourcesService.get_position(site_id, employee_id, now=...)` deletes an expired position while reading it, so this owner call is not a pure read.
+
+`IncidentAssigneeProvider`, `FloorMapReadProvider`, and `ReportDataProvider` remain unset. `FieldService.work` also remains unset because CleaningService does not expose employee/user mapping, expected-version assignment responses, or append-only inspection history/checklists. No data is inferred from IDs or queried directly from another module's tables; affected routes continue returning 503.
+
 ### Cấu hình trong `create_app()`
 
 Claude/P07 có thể nối repository khi khởi tạo app mà không sửa `main.py` trong task này:

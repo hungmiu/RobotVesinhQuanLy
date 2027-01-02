@@ -99,6 +99,13 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - core/pg.py: ProgrammingError→503 không retry che lỗi lập trình cho mọi module; `SET LOCAL lock_timeout` mỗi savepoint thêm round trip và biến chờ khóa dài của module khác thành 503 — xem lại.
 - Test field: fixture PG seed clean.* bằng session_replication_role=replica + zone_ver_id ngẫu nhiên (chuỗi FK thật chỉ kiểm ở migration tests); chưa có test cho các advisory trên.
 
+## T6 cross-module sources
+- [ ] P03 dashboard nối `CleaningService`, `InventoryService` và `ResourcesService` qua `backend/app/adapters/operations_sources.py`. Phần việc đếm phiếu hợp lệ, chưa giao, quá hạn và đã đóng; ngày lọc dùng ngày địa phương của `Order.start_at`. Filter tầng/ca vẫn trả 503 vì các service chủ sở hữu chưa công bố quan hệ order→floor/shift. Robot lỗi chỉ tính trạng thái `offline`/`damaged` hoặc đang có maintenance; lọc tầng vẫn trả 503 vì ResourcesService không công bố robot→floor.
+- [ ] P03 `IncidentAssigneeProvider` vẫn None: ResourcesService có tra hồ sơ theo `(org_id,user_id)` nhưng không có service tra `org_id` từ `site_id`; CleaningService và ResourcesService cũng chưa cung cấp phép xác minh đủ liên kết alert/order/placement theo cùng site. Incident creation tiếp tục 503.
+- [ ] P03 `FloorMapReadProvider` vẫn None vì chưa có service chủ sở hữu trả floor/map/version/calibration theo site. `ReportDataProvider` vẫn None vì chưa có provider facts BC01–BC08 cùng comparison, units và coverage; tạo report tiếp tục 503.
+- [ ] P04 `FieldService.work` vẫn None. CleaningService chưa trả ánh xạ người được giao từ `iam.users.id` sang employee ID, chưa có phản hồi nhận/từ chối theo `expected_ver`, và chỉ lưu inspection gần nhất trên Order (không có append-only attempt/checklist history). Không dựng FieldAssignment bằng cách gán giả user ID thành employee ID, không thay đổi flow qua repository; assignment/check-in/offline routes tiếp tục 503.
+- [ ] P04 `file_store` vẫn None: chưa có service tệp nội bộ được cung cấp để nhận bytes và trả metadata tin cậy; upload ảnh tiếp tục 503.
+
 ## T3 contracts PG — advisories để theo dõi
 - `contract.obligations.state` mặc định `draft`; `maker_id` nullable để tương thích writer P02 tạo obligation trực tiếp. Trước khi mở sửa obligation qua flow contracts, cần chuyển P02 sang owner service contracts hoặc gửi kèm maker đã xác thực; service hiện chặn duyệt obligation thiếu maker.
 - Migration 0010 dừng khi `contract.settlements` có dữ liệu cũ vì schema không lưu `maker_id`; phải đối soát/bổ sung ánh xạ tác nhân trước khi nâng cấp DB đã có settlement.

@@ -50,6 +50,7 @@
 - [P06/security] VH/VS/KT hiện có thể đọc số dư và cảnh báo tồn thấp theo grant kho của `06.report_usage`/`06.record_replacement`. Cần chốt cách nối người dùng với phiếu cấp, tổ/máy được giao để chỉ lộ kho/lô liên quan; hiện chưa có service nguồn đủ để dựng phạm vi này an toàn.
 - [P06/DB] `stock.consumptions.verified_by_id` là cột duy nhất đang chứa người gửi báo cáo sử dụng; repository ánh xạ `Consumption.recorded_by` vào đây. Cần xác nhận đây là người nhập/ghi nhận hay người kiểm chứng độc lập; tạm coi là người ghi nhận báo cáo, không cấp ngữ nghĩa duyệt riêng.
 - [P03/security] Cần chốt HT và KT có được đọc `/dashboard`, `/alerts`, `/signals` không và phạm vi theo cơ sở/thiết bị nào. Tạm chưa đổi các route khi chưa có quy tắc scope rõ.
+- [T6/P04] CleaningService cần cung cấp hợp đồng nào để resolve mỗi assignee/worker UUID sang `employee_id` và `iam.users.id`, phản hồi accepted/rejected theo `expected_ver`, và lưu lịch sử inspection append-only gồm attempt/verdict/checklist? Cho tới khi chốt và có owner service tương ứng, P04 giữ `work=None`.
 - [P06/DB] Transfer cũ không lưu sender. Migration 0006 để `sender_id` rỗng khi không suy ra được từ dữ liệu và service từ chối nhận các phiếu này; cần quyết định quy trình đối soát người gửi, hủy phiếu hoặc nhập lại.
 
 ## P03 (operations PostgreSQL) — câu hỏi mở

@@ -17,6 +17,16 @@ const placement = {
 const shift = {
   id: "shift-1", site_id: "site-1", start_at: "2026-12-31T00:00:00Z", end_at: "2027-01-01T00:00:00Z",
 };
+const device = { id: "device-1", org_id: "org-1", serial: "WR-01", kind: "wristband", state: "ready" };
+const binding = {
+  id: "binding-1", site_id: "site-1", device_id: device.id, employee_id: employee.id, shift_id: shift.id,
+  start_at: "2026-12-31T09:00:00Z", end_at: "2026-12-31T17:00:00Z", issued_by: "user-checker", state: "active", returned_at: null,
+};
+const position = {
+  id: "position-1", site_id: "site-1", binding_id: binding.id, employee_id: employee.id, source_id: device.id,
+  floor_id: "floor-1", zone_id: "zone-1", map_id: null, calibrated: true, precision: "zone",
+  measured_at: "2027-01-02T01:00:00Z", received_at: "2027-01-02T01:00:05Z", expires_at: "2027-01-02T01:05:05Z",
+};
 const assignment = {
   id: "assignment-1", site_id: "site-1", item_id: "00000000-0000-0000-0000-000000000001",
   employee_id: employee.id, robot_id: robot.id, shift_id: shift.id,
@@ -54,6 +64,8 @@ type MockOptions = {
   pendingRun?: boolean;
   reworks?: TestRework[];
   maintenance?: TestMaintenance[];
+  bindings?: typeof binding[];
+  position?: typeof position | null;
   failure?: { endpoint: string; method?: string; status: number; detail: string };
 };
 
@@ -61,6 +73,7 @@ function mockResources(options: MockOptions = {}) {
   const calls: Call[] = [];
   let reworkRows: TestRework[] = options.reworks ?? [];
   let maintenanceRows: TestMaintenance[] = options.maintenance ?? [];
+  let bindingRows: typeof binding[] = options.bindings ?? [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const path = url.split("?")[0];
@@ -78,6 +91,16 @@ function mockResources(options: MockOptions = {}) {
 
     let body: unknown = [];
     if (path.endsWith("/resources/employees")) body = method === "POST" ? employee : [employee, nextEmployee];
+    else if (path.endsWith("/resources/devices") && method === "POST") body = { ...device, ...JSON.parse(String(init?.body)) };
+    else if (path.endsWith("/resources/bindings") && method === "POST") {
+      body = { ...binding, ...JSON.parse(String(init?.body)) };
+      bindingRows = [body as typeof binding];
+    } else if (path.endsWith("/resources/bindings")) body = bindingRows;
+    else if (path.endsWith("/resources/bindings/binding-1/return")) {
+      const returnBody = JSON.parse(String(init?.body));
+      body = { ...binding, state: returnBody.lost ? "lost" : "returned", returned_at: returnBody.returned_at };
+      bindingRows = [body as typeof binding];
+    } else if (/\/resources\/positions\/[^/]+$/.test(path)) body = options.position === undefined ? null : options.position;
     else if (path.endsWith("/resources/models")) body = method === "POST" ? model : [model];
     else if (path.endsWith("/resources/robots")) body = method === "POST" ? robot : [robot];
     else if (path.endsWith("/resources/placements") && method === "POST") body = placement;
@@ -280,15 +303,126 @@ test("resource actions are hidden without their permissions and shown with a pos
   expect(screen.queryByRole("button", { name: "Đặt robot" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Tạo phân công" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Đối soát" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Thêm thiết bị" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Gắn thiết bị" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Xem vị trí" })).toBeInTheDocument();
 
   denied.unmount();
   renderResources(["02.catalog", "02.assign", "02.record_run"]);
   await waitForResources();
   expect(screen.getByRole("button", { name: "Thêm nhân viên" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Thêm thiết bị" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Đặt robot" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Tạo phân công" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Gắn thiết bị" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Ghi lượt chạy" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Đối soát" })).toBeInTheDocument();
+});
+
+test("02.catalog creates a device at the exact endpoint with serial and kind", async () => {
+  const calls = mockResources();
+  renderResources(["02.catalog"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  await user.type(screen.getByLabelText("Số sê-ri thiết bị"), "WR-02");
+  await user.clear(screen.getByLabelText("Loại thiết bị"));
+  await user.type(screen.getByLabelText("Loại thiết bị"), "badge");
+  await user.click(screen.getByRole("button", { name: "Thêm thiết bị" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã thêm thiết bị WR-02");
+  expect(JSON.parse(String(posted(calls, "/resources/devices")?.init?.body))).toEqual({ serial: "WR-02", kind: "badge" });
+  expect(calls.some((call) => call.url.endsWith("/resources/devices") && !call.init?.method)).toBe(false);
+});
+
+test("02.assign lists bindings and creates a binding using selected device, employee, shift, and times", async () => {
+  const calls = mockResources({ bindings: [binding] });
+  renderResources(["02.assign"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  expect(screen.getAllByText(/Thiết bị · device-1/)).toHaveLength(2);
+  expect(calls.some((call) => call.url.endsWith("/resources/bindings") && !call.init?.method)).toBe(true);
+  await user.selectOptions(screen.getByLabelText("Thiết bị để gắn"), device.id);
+  await user.selectOptions(screen.getByLabelText("Nhân viên nhận thiết bị"), nextEmployee.id);
+  await user.selectOptions(screen.getByLabelText("Ca nhận thiết bị"), shift.id);
+  await user.clear(screen.getByLabelText("Bắt đầu gắn"));
+  await user.type(screen.getByLabelText("Bắt đầu gắn"), "2027-01-02T09:15");
+  await user.clear(screen.getByLabelText("Kết thúc gắn"));
+  await user.type(screen.getByLabelText("Kết thúc gắn"), "2027-01-02T17:45");
+  await user.click(screen.getByRole("button", { name: "Gắn thiết bị" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã gắn thiết bị");
+  const body = JSON.parse(String(posted(calls, "/resources/bindings")?.init?.body));
+  expect(body).toEqual({
+    device_id: device.id,
+    employee_id: nextEmployee.id,
+    shift_id: shift.id,
+    start_at: new Date("2027-01-02T09:15").toISOString(),
+    end_at: new Date("2027-01-02T17:45").toISOString(),
+  });
+});
+
+test("02.accept_part can return a binding and submits returned_at with the lost checkbox", async () => {
+  const calls = mockResources({ bindings: [binding] });
+  renderResources(["02.accept_part"]);
+  const user = userEvent.setup();
+  expect(await screen.findByText("EMP-01 · Lan · Đang hoạt động")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Gắn thiết bị" })).not.toBeInTheDocument();
+  await user.click(screen.getByLabelText("Làm mất thiết bị"));
+  await user.click(screen.getByRole("button", { name: "Trả thiết bị" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Đã ghi nhận thiết bị bị mất");
+  const call = posted(calls, "/resources/bindings/binding-1/return");
+  expect(call).toBeDefined();
+  expect(JSON.parse(String(call?.init?.body))).toEqual({ returned_at: expect.any(String), lost: true });
+  expect(Number.isNaN(Date.parse(JSON.parse(String(call?.init?.body)).returned_at))).toBe(false);
+});
+
+test("02.assign and 02.view_runs reveal position lookup; a null response says there is no position", async () => {
+  const calls = mockResources({ position: null });
+  const denied = renderResources(["02.catalog"]);
+  await waitForResources();
+  expect(screen.queryByRole("button", { name: "Xem vị trí" })).not.toBeInTheDocument();
+  denied.unmount();
+
+  renderResources(["02.view_runs"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  expect(screen.getByRole("button", { name: "Xem vị trí" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Xem vị trí" }));
+  expect(await screen.findByText("Chưa có vị trí.")).toBeInTheDocument();
+  expect(calls.some((call) => call.url.endsWith(`/resources/positions/${employee.id}`) && !call.init?.method)).toBe(true);
+});
+
+test("position lookup displays the coarse location returned by the server", async () => {
+  const calls = mockResources({ position });
+  renderResources(["02.assign"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  await user.click(screen.getByRole("button", { name: "Xem vị trí" }));
+  expect(await screen.findByText(/Vị trí thô từ thiết bị: tầng floor-1 · khu vực zone-1 · độ chính xác zone · đã hiệu chuẩn/)).toBeInTheDocument();
+  expect(calls.some((call) => call.url.endsWith(`/resources/positions/${employee.id}`) && !call.init?.method)).toBe(true);
+});
+
+test("device API 403 and 409 errors display Vietnamese messages", async () => {
+  const deniedCalls = mockResources({ failure: { endpoint: "/resources/devices", method: "POST", status: 403, detail: "permission denied" } });
+  const denied = renderResources(["02.catalog"]);
+  const user = userEvent.setup();
+  await waitForResources();
+  await user.type(screen.getByLabelText("Số sê-ri thiết bị"), "WR-02");
+  await user.click(screen.getByRole("button", { name: "Thêm thiết bị" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Bạn không có quyền thực hiện thao tác này");
+  expect(posted(deniedCalls, "/resources/devices")).toBeDefined();
+  denied.unmount();
+
+  vi.unstubAllGlobals();
+  mockResources({ failure: { endpoint: "/resources/devices", method: "POST", status: 409, detail: "serial exists" } });
+  const second = renderResources(["02.catalog"]);
+  const secondUser = userEvent.setup();
+  await waitForResources();
+  await secondUser.type(screen.getByLabelText("Số sê-ri thiết bị"), "WR-03");
+  await secondUser.click(screen.getByRole("button", { name: "Thêm thiết bị" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Dữ liệu đã thay đổi hoặc thao tác không phù hợp trạng thái hiện tại");
+  second.unmount();
 });
 
 test("403 from the server displays a Vietnamese permission message", async () => {

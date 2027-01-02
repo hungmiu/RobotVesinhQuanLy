@@ -512,3 +512,24 @@ def test_confirmation_route_hides_contracts_from_other_site_or_org():
         })
         assert response.status_code == 404
 
+
+
+def test_foreign_site_zone_version_is_indistinguishable_from_an_unknown_one():
+    repo, service, org_id, site_id, maker_id, _, contract, term = setup_service()
+    service.approve_term(site_id=site_id, contract_id=contract.id, term_id=term.id, approver_id=uuid4())
+    other_site = uuid4()
+    foreign = ZoneVersionRef(uuid4(), other_site, datetime(2026, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))
+    repo.put_zone_version(other_site, foreign)
+    contexts = {"hd": ContractsAccessContext(maker_id, site_id, [make_grant(maker_id, site_id, Role.HD)], NOW, org_id)}
+    client = build_client(service, contexts)
+
+    def post(zone_version_id):
+        return bearer(client, "hd", "POST", "/obligations", json={
+            "term_id": str(term.id), "zone_version_id": str(zone_version_id), "service_id": str(uuid4()), "code": "X",
+            "unit": "m2", "qty": "1", "cadence": {"freq": "daily", "times": ["08:00"], "duration_minutes": 30},
+            "criteria": {}})
+
+    foreign_res, unknown_res = post(foreign.id), post(uuid4())
+    assert foreign_res.status_code == unknown_res.status_code == 404
+    assert foreign_res.json() == unknown_res.json()
+    assert str(foreign.id) not in foreign_res.text

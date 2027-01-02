@@ -139,3 +139,9 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - [ ] Bổ sung luồng tải tệp và danh mục dịch vụ cho P05; hiện người dùng phải có sẵn file ID, service ID và zone version ID.
 - [ ] Bổ sung tài khoản HD thứ hai trong dữ liệu dev hoặc chốt vai trò được phép duyệt phụ lục để kiểm thử maker khác checker end-to-end.
 - [ ] Thêm endpoint cấp quyền CONDITIONAL có kiểm soát cho `05.approve_obligation` và `05.confirm_provider`; trước đó, e2e bỏ qua bước duyệt nghĩa vụ khi server trả 403.
+
+## T4 frontend advisories (review chéo)
+- UI chưa ẩn được thao tác tự duyệt (duyệt phụ lục/nghĩa vụ, duyệt/công bố kế hoạch, xác nhận bàn giao) vì login không trả user id; server vẫn chặn. Đề xuất `GET /api/auth/me` trả user_id + vai trò, rồi vô hiệu nút khi maker/owner == người gọi.
+- Backend chưa có endpoint liệt kê kế hoạch vệ sinh nên trạng thái kế hoạch mất khi tải lại trang / kế hoạch của người khác không duyệt được từ UI.
+- Token nằm ở sessionStorage (rủi ro XSS là đánh đổi thông thường, hiện không có sink); `expires_at` chỉ kiểm tra khi đọc, hết hạn giữa phiên chỉ phát hiện qua 401.
+- e2e `contracts-cleaning.test.ts` gọi API trực tiếp, chưa lái UI; cần E2E_ZONE_ID/SERVICE_ID/FILE_ID, tài khoản HD thứ hai và quyền 05.approve_obligation (chờ API cấp grant, bước 2).

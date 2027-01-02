@@ -150,13 +150,15 @@ def test_robot_summary_reads_only_requested_site_and_counts_owner_fault_state():
     assert other_robot.id not in {row.id for row in service.list_robots(site_id)}
 
 
-def test_bootstrap_dashboard_is_available_with_real_session_and_missing_sources_stay_closed(pg_uri, conn):
+def test_bootstrap_dashboard_is_available_with_real_session_and_missing_sources_stay_closed(pg_uri):
+    import psycopg
     from fastapi.testclient import TestClient
 
     from app.bootstrap import build_app
     from tests.db.test_auth_pg import seed
 
-    session = seed(conn, role="QL")
+    with psycopg.connect(pg_uri) as conn:
+        session = seed(conn, role="QL")
     client = TestClient(build_app(pg_uri))
     headers = {"Authorization": f"Bearer {session['token']}", "X-Site-Id": str(session["site"])}
 
@@ -168,8 +170,20 @@ def test_bootstrap_dashboard_is_available_with_real_session_and_missing_sources_
 
     floor_map = client.get(f"/api/operations/map/floors/{uuid4()}", headers=headers)
     assert floor_map.status_code == 503
+    report = client.post(
+        "/api/operations/reports/jobs", headers=headers,
+        json={"from_day": "2027-01-01", "to_day": "2027-01-02"},
+    )
+    assert report.status_code == 503
+    incident = client.post(
+        "/api/operations/incidents", headers=headers,
+        json={"code": "INC-T6", "kind": "device", "assignee_id": str(uuid4()),
+              "due_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()},
+    )
+    assert incident.status_code == 503
 
-    field_session = seed(conn, role="VS")
+    with psycopg.connect(pg_uri) as conn:
+        field_session = seed(conn, role="VS")
     field_headers = {"Authorization": f"Bearer {field_session['token']}",
                      "X-Site-Id": str(field_session["site"])}
     field_assignments = client.get("/api/field/assignments", headers=field_headers)

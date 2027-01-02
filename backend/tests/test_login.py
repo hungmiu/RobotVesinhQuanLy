@@ -148,3 +148,24 @@ def test_me_ignores_pending_expired_denied_other_site_grants_and_spoofed_identit
     assert "05.manage_contract" not in body["permissions"]  # quyền của cơ sở khác
     assert "07.manage_grants" not in body["permissions"]  # header giả vai trò bị bỏ qua
     assert set(body["site_ids"]) == {str(SITE), str(other_site)}
+
+
+def test_me_lists_resource_scoped_permissions_separately_from_site_wide():
+    client, store = build()
+    contract = uuid4()
+    kh = uuid4()
+    store.add_user("idp", "kh", kh)
+    store.add_grant(Grant(kh, SITE, Role.KH, NOW - timedelta(days=1), None, "active", 1,
+                          frozenset({("contract", contract)}), frozenset({"05.respond_sign"})))
+    store.add_grant(Grant(USER, SITE, Role.GS, NOW - timedelta(days=1), None, "active", 1,
+                          frozenset({("zone", contract)})))
+    client.app.state.identity_verifier.known["kh"] = ("idp", "kh")
+    token = client.post("/api/auth/login", json={"credential": "kh"}).json()["token"]
+    body = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}", "X-Site-Id": str(SITE)}).json()
+    assert body["permissions"] == []  # không có quyền toàn cơ sở
+    assert {"permission": "05.respond_sign", "scope_kind": "contract", "scope_id": str(contract)} in body["scoped_permissions"]
+    assert all(p["permission"] != "05.approve_obligation" for p in body["scoped_permissions"])  # chưa cấp rõ
+    ql_token = client.post("/api/auth/login", json={"credential": "good"}).json()["token"]
+    ql = client.get("/api/auth/me", headers={"Authorization": f"Bearer {ql_token}", "X-Site-Id": str(SITE)}).json()
+    assert {"permission": "03.inspect", "scope_kind": "zone", "scope_id": str(contract)} in ql["scoped_permissions"]
+    assert all(p["permission"] not in ql["permissions"] for p in ql["scoped_permissions"])  # không lặp quyền toàn cơ sở

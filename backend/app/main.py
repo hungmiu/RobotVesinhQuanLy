@@ -63,15 +63,24 @@ def _access(request: Request):
 def me(request: Request) -> dict:
     """Danh tính + quyền hiệu lực của phiên tại cơ sở X-Site-Id (để UI ẩn/hiện thao tác; máy chủ vẫn kiểm tra từng lệnh).
 
-    permissions = quyền ở cấp toàn cơ sở (đã áp quyền có điều kiện, deny và loại trừ); quyền chỉ hiệu lực trên tài nguyên cụ thể không liệt kê.
+    permissions = quyền ở cấp toàn cơ sở (đã áp quyền có điều kiện, deny và loại trừ); scoped_permissions = quyền chỉ hiệu lực trên một tài nguyên cụ thể
+    (hợp đồng/khu vực/...), để UI không ẩn nhầm thao tác; máy chủ vẫn kiểm tra từng tài nguyên.
     """
     ctx = _access(request)
     roles = sorted({g.role.value for g in ctx.grants if g.site_id == ctx.site_id and g.user_id == ctx.user_id
                     and g.state == "active" and (g.valid_to is None or g.valid_to > ctx.now) and g.valid_from <= ctx.now})
     candidates = {p for g in ctx.grants if g.site_id == ctx.site_id for p in ROLE_PERMISSIONS[g.role]}
     permissions = sorted(p for p in candidates if is_allowed(ctx.grants, ctx.user_id, ctx.site_id, p, ctx.now))
+    scoped = sorted(
+        ({"permission": p, "scope_kind": kind, "scope_id": str(target)}
+         for g in ctx.grants if g.site_id == ctx.site_id and g.user_id == ctx.user_id
+         for kind, target in g.scopes if kind != "site" and target is not None
+         for p in ROLE_PERMISSIONS[g.role]
+         if is_allowed(ctx.grants, ctx.user_id, ctx.site_id, p, ctx.now, (kind, target))
+         and p not in permissions),
+        key=lambda x: (x["permission"], x["scope_kind"], x["scope_id"]))
     return {"user_id": str(ctx.user_id), "site_id": str(ctx.site_id), "roles": roles, "permissions": permissions,
-            "site_ids": sorted(str(s) for s in ctx.session_site_ids)}
+            "scoped_permissions": scoped, "site_ids": sorted(str(s) for s in ctx.session_site_ids)}
 
 
 def _inventory_context(request: Request) -> InventoryAccessContext:

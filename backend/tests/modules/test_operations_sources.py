@@ -13,12 +13,12 @@ from app.modules.cleaning.service import CleaningService
 from app.modules.inventory.domain import Balance, Lot, Material, Warehouse
 from app.modules.inventory.repository import InMemoryInventoryRepository
 from app.modules.inventory.service import InventoryService
+from app.modules.operations.service import OperationsDependencyUnavailable, OperationsNotFoundError
 from app.modules.resources.domain import (
     Assignment, Binding, Employee, Maintenance, Placement, Position, Robot, RobotModel, Shift, WearableDevice,
 )
 from app.modules.resources.repository import InMemoryResourcesRepository
 from app.modules.resources.service import ResourcesService
-from app.modules.operations.service import OperationsDependencyUnavailable, OperationsNotFoundError
 
 
 NOW = datetime(2027, 1, 2, 12, tzinfo=timezone.utc)
@@ -250,6 +250,11 @@ def test_bootstrap_dashboard_is_available_with_real_session_and_missing_sources_
     assert dashboard.json()["tickets"] == {"due": 0, "unassigned": 0, "overdue": 0, "closed": 0}
     assert dashboard.json()["low_stock"] == 0
     assert dashboard.json()["faulty_robots"] == 0
+    for filter_name in ("floor_id", "shift_id"):
+        filtered_dashboard = client.get(
+            f"/api/operations/dashboard?{filter_name}={uuid4()}", headers=headers,
+        )
+        assert filtered_dashboard.status_code == 503, filtered_dashboard.text
 
     floor_map = client.get(f"/api/operations/map/floors/{uuid4()}", headers=headers)
     assert floor_map.status_code == 503
@@ -271,3 +276,74 @@ def test_bootstrap_dashboard_is_available_with_real_session_and_missing_sources_
                      "X-Site-Id": str(field_session["site"])}
     field_assignments = client.get("/api/field/assignments", headers=field_headers)
     assert field_assignments.status_code == 503
+
+
+def test_bootstrap_dashboard_counts_seeded_postgres_sources(pg_uri):
+    import psycopg
+    from fastapi.testclient import TestClient
+
+    from app.bootstrap import build_app
+    from app.core.pg import connect_from_dsn
+    from app.modules.cleaning.domain import SlotSpec, ZoneVersion
+    from app.modules.cleaning.repository_pg import PgCleaningRepository
+    from app.modules.cleaning.service import CleaningService
+    from app.modules.inventory.domain import Balance, Lot, Material, Warehouse
+    from app.modules.inventory.repository_pg import PgInventoryRepository
+    from app.modules.resources.domain import Robot, RobotModel
+    from app.modules.resources.repository_pg import PgResourcesRepository
+    from app.modules.resources.service import ResourcesService
+    from tests.db.test_auth_pg import seed
+    from tests.conftest import CleaningBackend, CleaningTestRepository
+    from tests.modules.conftest import (
+        InventoryBackend, InventoryTestRepository, ResourcesBackend, ResourcesTestRepository,
+    )
+
+    now = datetime.now(timezone.utc)
+    with psycopg.connect(pg_uri) as conn:
+        session = seed(conn, role="QL")
+
+    connect = connect_from_dsn(pg_uri)
+    site_id, org_id = session["site"], session["org"]
+
+    cleaning_backend = CleaningBackend(PgCleaningRepository(connect), connect)
+    cleaning = CleaningService(CleaningTestRepository(cleaning_backend), lambda _site: "UTC")
+    zone_id = uuid4()
+    cleaning.add_zone_version(ZoneVersion(
+        uuid4(), site_id, zone_id, "Operations test zone", Decimal("16"), "tile",
+        datetime(2020, 1, 1, tzinfo=timezone.utc),
+    ))
+    cleaning.create_order(
+        site_id, zone_id, "adhoc", SlotSpec(now - timedelta(hours=2), now - timedelta(hours=1)), session["user"],
+    )
+
+    inventory_backend = InventoryBackend(PgInventoryRepository(connect), connect, default_org_id=org_id)
+    inventory_backend.prepare_context(site_id, org_id, session["user"])
+    inventory_repo = InventoryTestRepository(inventory_backend)
+    warehouse = Warehouse(uuid4(), site_id, f"OPS-WH-{uuid4().hex}", "Operations test warehouse")
+    material = Material(uuid4(), org_id, f"OPS-MAT-{uuid4().hex}", "Operations test material", "unit", frozenset())
+    lot = Lot(uuid4(), material.id, f"OPS-LOT-{uuid4().hex}")
+    inventory_repo.put_warehouse(warehouse)
+    inventory_repo.put_material(org_id, material)
+    inventory_repo.put_lot(site_id, lot)
+    inventory_repo.put_balance(Balance(site_id, warehouse.id, lot.id, on_hand=Decimal("1"), minimum=Decimal("2")))
+
+    resources_backend = ResourcesBackend(PgResourcesRepository(connect), connect, default_org_id=org_id)
+    resources_backend.prepare_context(site_id, org_id, session["user"])
+    resources = ResourcesService(ResourcesTestRepository(resources_backend))
+    model = RobotModel(uuid4(), uuid4(), f"OPS-{uuid4().hex}", "scrubber")
+    resources.add_model(model)
+    robot = Robot(uuid4(), model.id, f"OPS-{uuid4().hex}", f"OPS-{uuid4().hex}", "damaged")
+    resources.add_robot(robot, site_id=site_id)
+    placement = resources.place_robot(
+        site_id=site_id, robot_id=robot.id, local_code="OPS-R1", vendor_ref="OPS-R1", at=now - timedelta(days=1),
+    )
+    resources.open_maintenance(site_id, placement.id, uuid4(), "operations test repair")
+
+    client = TestClient(build_app(pg_uri))
+    headers = {"Authorization": f"Bearer {session['token']}", "X-Site-Id": str(site_id)}
+    dashboard = client.get("/api/operations/dashboard", headers=headers)
+
+    assert dashboard.status_code == 200, dashboard.text
+    assert dashboard.json()["tickets"] == {"due": 1, "unassigned": 1, "overdue": 1, "closed": 0}
+    assert dashboard.json()["low_stock"] == 1
+    assert dashboard.json()["faulty_robots"] == 1

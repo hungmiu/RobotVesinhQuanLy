@@ -80,7 +80,7 @@ def build_services(database_url: str, *, identity_verifier: IdentityVerifier | N
     operations = OperationsService(
         PgOperationsRepository(connect),
         work_summary=CleaningWorkSummaryProvider(cleaning, tz),
-        inventory_summary=InventorySummaryAdapter(inventory),
+        inventory_summary=InventorySummaryAdapter(inventory, tz),
         robot_summary=ResourcesRobotSummaryAdapter(resources),
         resources=ResourcesReadAdapter(resources),
     )

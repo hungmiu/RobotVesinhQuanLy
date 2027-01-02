@@ -72,3 +72,10 @@
 - `Order` biểu diễn khiếu nại bằng `source='complaint'` và `pending_verification`, nhưng chưa có complaint ID, khách hàng hay nội dung phản ánh. Tạm giữ trạng thái trên order; cần chốt entity/liên kết trước khi mở luồng KH.
 - `Order` không mang checklist kiểm tra hoặc lịch sử bàn giao. Tạm lưu verdict/inspector/attempt cho inspection và trạng thái người nhận đang chờ trên order; cần xác nhận trường audit bắt buộc.
 - `CleaningZoneVersionProvider` của P05 chỉ truyền `zone_version_id`, không truyền `site_id`. Adapter ngoài phạm vi task này nên lookup tương thích vẫn dùng exact UUID toàn cục; cần đổi provider/caller sang lookup có site trước khi xem đây là ranh giới tenant.
+
+## Frontend T4 — câu hỏi cần chốt
+- [auth] Frontend không có endpoint nhận diện phiên sau đăng nhập. Đề xuất `GET /api/auth/me` trả `user_id`, `site_ids`, roles và permissions từ session server; UI hiện không suy vai trò, luôn để server trả 403 quyết định.
+- [P01/API] Chưa có `GET /cleaning/zones` hoặc `GET /cleaning/plans`, và `GET /cleaning/orders` chưa hỗ trợ lọc/phân trang server-side. UI hiện nhập UUID khu vực/người thực hiện, giữ kế hoạch vừa tạo trong bộ nhớ trang và phân trang danh sách đã tải; cần API danh mục/kế hoạch và phân trang để thao tác được sau tải lại với dữ liệu lớn.
+- [P05/API] Chưa có API tải tệp hoặc danh mục dịch vụ/khu vực. UI nhận `file_id`, `service_id`, `zone_version_id` từ người dùng; e2e cần các biến môi trường `E2E_FILE_ID`, `E2E_SERVICE_ID`, `E2E_ZONE_ID` trỏ tới dữ liệu dev hợp lệ.
+- [P05/approval] `approve_term` yêu cầu người duyệt khác người lập và quyền `05.manage_contract`; seed chỉ tạo một `dev-hd`, còn `dev-ql` không có `05.manage_contract`. Cần tài khoản HD thứ hai hoặc chốt vai trò được phép duyệt phụ lục.
+- [P05/conditional] `05.approve_obligation` và `05.confirm_provider` là quyền CONDITIONAL, `seed_dev.py` không cấp và hiện chưa có API grant quyền tường minh. Cần xác nhận endpoint/quy trình cấp quyền dev; e2e bỏ qua đoạn duyệt nghĩa vụ khi server trả 403.

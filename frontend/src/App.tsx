@@ -2,42 +2,67 @@ import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 
 import { useAuth } from "./auth";
 import { MODULES } from "./modules";
+import { ROLE_MODULES } from "./roles";
 import Login from "./pages/Login";
 import ModulePage from "./pages/ModulePage";
 import Inventory from "./pages/Inventory";
 import Resources from "./pages/Resources";
 import Operations from "./pages/Operations";
 import Field from "./pages/Field";
-import { ROLE_MODULES } from "./roles";
+import Cleaning from "./pages/Cleaning";
+import Contracts from "./pages/Contracts";
 
 export default function App() {
-  const { role, userId, logout } = useAuth();
-  if (!role) return <Login />;
-  const visible = MODULES.filter((m) => ROLE_MODULES[role].includes(m.code));
+  const { role, userId, session, setSiteId, logout } = useAuth();
+  if (!session && !role) return <Login />;
+
+  const visible = role ? MODULES.filter((module) => ROLE_MODULES[role].includes(module.code)) : MODULES;
+  if (session && session.site_ids.length > 1 && !session.site_id) {
+    return (
+      <main className="site-picker">
+        <h1>Chọn cơ sở làm việc</h1>
+        <label>
+          Cơ sở
+          <select aria-label="Cơ sở" defaultValue="" onChange={(event) => setSiteId(event.target.value)}>
+            <option value="" disabled>Chọn cơ sở</option>
+            {session.site_ids.map((siteId) => <option key={siteId} value={siteId}>{siteId}</option>)}
+          </select>
+        </label>
+        <button onClick={() => void logout().catch(() => undefined)}>Đăng xuất</button>
+      </main>
+    );
+  }
+
   return (
     <div className="app-shell">
       <nav className="app-nav" aria-label="Phân hệ">
-        <p>Vai trò: {role}</p>
+        {session && <label className="site-switcher">
+          Cơ sở
+          <select aria-label="Cơ sở" value={session.site_id ?? ""} onChange={(event) => setSiteId(event.target.value)}>
+            {session.site_ids.map((siteId) => <option key={siteId} value={siteId}>{siteId}</option>)}
+          </select>
+        </label>}
+        {role && <p>Vai trò giả lập: {role}</p>}
         <ul>
-          {visible.map((m) => (
-            <li key={m.code}>
-              <NavLink to={m.path}>
-                {m.code} {m.name}
-              </NavLink>
+          {visible.map((module) => (
+            <li key={module.code}>
+              <NavLink to={module.path}>{module.code} {module.name}</NavLink>
             </li>
           ))}
         </ul>
-        <button onClick={logout}>Đăng xuất</button>
+        <button onClick={() => void logout().catch(() => undefined)}>Đăng xuất</button>
       </nav>
       <div className="app-content">
         <Routes>
-          {visible.map((m) => {
-            const page = m.code === "06" ? <Inventory />
-              : m.code === "02" ? <Resources />
-                : m.code === "03" ? <Operations />
-                  : m.code === "04" ? <Field />
-                    : <ModulePage module={m} />;
-            return <Route key={`${m.code}:${userId ?? "anonymous"}`} path={m.path} element={page} />;
+          {visible.map((module) => {
+            const page = module.code === "02" ? <Resources />
+                : module.code === "03" ? <Operations />
+                  : module.code === "04" ? <Field />
+                    : module.code === "06" ? <Inventory />
+                      : module.code === "01" ? <Cleaning />
+                        : module.code === "05" ? <Contracts />
+                      : <ModulePage module={module} />;
+            return <Route key={`${module.code}:${userId ?? session?.site_id ?? "anonymous"}`} path={module.path} element={page} />;
           })}
           <Route path="*" element={<Navigate to={visible[0].path} replace />} />
         </Routes>

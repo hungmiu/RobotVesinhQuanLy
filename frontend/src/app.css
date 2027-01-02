@@ -58,6 +58,173 @@ body {
   padding: 1rem;
 }
 
+.business-page {
+  width: min(100%, 76rem);
+  margin: 0 auto;
+  color: #17211d;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.business-header,
+.business-pager,
+.business-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .7rem;
+}
+
+.business-header {
+  margin-bottom: 1rem;
+}
+
+.business-header h1,
+.business-header p {
+  margin: .2rem 0;
+}
+
+.business-eyebrow {
+  color: #52645a;
+  font-size: .8rem;
+  font-weight: 700;
+  letter-spacing: .05em;
+}
+
+.business-page section,
+.business-card,
+.business-form {
+  margin: .9rem 0;
+  padding: 1rem;
+  border: 1px solid #dce5de;
+  border-radius: .75rem;
+  background: #fff;
+}
+
+.business-page label {
+  display: grid;
+  gap: .3rem;
+  min-width: 0;
+  margin: .45rem 0;
+}
+
+.business-page input,
+.business-page select,
+.business-page button {
+  min-height: 2.5rem;
+  max-width: 100%;
+  padding: .5rem .65rem;
+  border: 1px solid #b6c9ba;
+  border-radius: .5rem;
+  font: inherit;
+}
+
+.business-page input[type="checkbox"] {
+  width: 1.1rem;
+  min-height: 1.1rem;
+  margin-right: .4rem;
+  vertical-align: middle;
+}
+
+.business-page button {
+  color: #fff;
+  background: #176743;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.business-page button:disabled {
+  opacity: .55;
+  cursor: wait;
+}
+
+.business-page .business-link {
+  padding: 0;
+  border: 0;
+  color: #195b40;
+  background: transparent;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.business-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: end;
+  gap: .5rem .8rem;
+}
+
+.business-form h3,
+.business-form h4 {
+  grid-column: 1 / -1;
+  margin: .25rem 0;
+}
+
+.business-card > .business-form {
+  padding: .75rem;
+}
+
+.business-page table {
+  width: 100%;
+  margin: .75rem 0;
+  border-collapse: collapse;
+}
+
+.business-page th,
+.business-page td {
+  padding: .55rem;
+  border-bottom: 1px solid #e2e9e3;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.business-alert,
+.business-message {
+  padding: .75rem 1rem;
+  border: 1px solid #dfc5a4;
+  border-radius: .6rem;
+  background: #fff9ee;
+}
+
+.business-alert {
+  border-color: #e7b9b3;
+  color: #822f27;
+  background: #fff7f5;
+}
+
+.business-pager {
+  justify-content: flex-start;
+}
+
+.business-pager span {
+  margin-right: auto;
+}
+
+.business-note {
+  padding: .65rem .8rem;
+  border-left: .25rem solid #78a989;
+  color: #43564a;
+  background: #f2f7f3;
+}
+
+.business-line {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .5rem .8rem;
+  margin: .25rem 0;
+  border: 1px solid #dce5de;
+  border-radius: .6rem;
+}
+
+.business-line legend,
+.business-line p {
+  grid-column: 1 / -1;
+  margin: .2rem 0;
+}
+
 .field-page {
   width: min(100%, 56rem);
   margin: 0 auto;

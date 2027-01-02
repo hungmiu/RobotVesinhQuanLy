@@ -1,7 +1,7 @@
-import { render, screen } from "@testing-library/react";
+﻿import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 
 import App from "./App";
 import { AuthProvider } from "./auth";
@@ -18,24 +18,64 @@ function renderAs(role: RoleCode | null, path = "/") {
   );
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.sessionStorage.clear();
+});
+beforeEach(() => {
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: { removeItem: vi.fn(), getItem: vi.fn(() => null), setItem: vi.fn() },
+  });
+});
 
 test("có 7 phân hệ và 10 vai trò", () => {
   expect(MODULES).toHaveLength(7);
   expect(ROLES).toHaveLength(10);
 });
 
-test("chưa đăng nhập thì thấy màn chọn vai trò", () => {
+test("chưa đăng nhập thì thấy form xác thực thật", () => {
   renderAs(null);
-  expect(screen.getByLabelText("Vai trò")).toBeInTheDocument();
+  expect(screen.getByLabelText("Thông tin xác thực")).toHaveAttribute("type", "password");
 });
 
-test("chọn vai trò hiện menu", async () => {
+test("đăng nhập thật lưu phiên rồi hiện menu phân hệ", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/auth/login")
+    ? ({ ok: true, status: 200, json: async () => ({
+      token: "opaque-test-token", expires_at: "2099-01-01T00:00:00Z", site_ids: ["site-a"],
+    }) } as Response)
+    : ({ ok: true, status: 200, json: async () => [], text: async () => "" } as Response)));
   renderAs(null);
-  await userEvent.selectOptions(screen.getByLabelText("Vai trò"), "TK");
-  Object.defineProperty(window, "localStorage", { configurable: true, value: { removeItem: vi.fn() } });
-  await userEvent.click(screen.getByRole("button"));
-  expect(screen.getByRole("link", { name: /06 Vật tư/ })).toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText("Thông tin xác thực"), "dev-ql-secret");
+  await userEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
+  expect(await screen.findByRole("link", { name: /06 Vật tư/ })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: /01 Dịch vụ vệ sinh/ })).toBeInTheDocument();
+  expect(window.sessionStorage.getItem("vclean.auth-session")).toContain("opaque-test-token");
+});
+
+test("tài khoản có nhiều cơ sở phải chọn cơ sở trước khi mở phân hệ", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/auth/login")
+    ? ({ ok: true, status: 200, json: async () => ({
+      token: "multi-site-token", expires_at: "2099-01-01T00:00:00Z", site_ids: ["site-a", "site-b"],
+    }) } as Response)
+    : ({ ok: true, status: 200, json: async () => [], text: async () => "" } as Response)));
+  renderAs(null);
+  await userEvent.type(screen.getByLabelText("Thông tin xác thực"), "valid-credential");
+  await userEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
+  expect(await screen.findByRole("heading", { name: "Chọn cơ sở làm việc" })).toBeInTheDocument();
+  await userEvent.selectOptions(screen.getByLabelText("Cơ sở"), "site-b");
+  expect(await screen.findByRole("link", { name: /01 Dịch vụ vệ sinh/ })).toBeInTheDocument();
+  expect(JSON.parse(window.sessionStorage.getItem("vclean.auth-session") ?? "{}")).toMatchObject({ site_id: "site-b" });
+});
+
+test("login 503 explains that server authentication is not configured", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => ({
+    ok: false, status: 503, text: async () => JSON.stringify({ detail: "login unavailable" }),
+  }) as Response));
+  renderAs(null);
+  await userEvent.type(screen.getByLabelText("Thông tin xác thực"), "credential");
+  await userEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("đăng nhập chưa được cấu hình");
 });
 
 test.each(ROLES.map((r) => r.code))("vai trò %s chỉ thấy phân hệ được phép", async (role) => {

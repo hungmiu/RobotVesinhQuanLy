@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api, apiErrorMessage, ApiError } from "../api";
 import { useAuth } from "../auth";
 
-type Employee = { id: string; code: string; name: string; skills: string[]; state: string };
+type Employee = { id: string; user_id?: string | null; code: string; name: string; skills: string[]; state: string };
 type RobotModel = { id: string; vendor_id: string; code: string; machine_type: string; capabilities: string[] };
 type Robot = { id: string; model_id: string; serial: string; asset_code: string; state: string };
 type Placement = { id: string; robot_id: string; local_code: string; vendor_ref: string; placed_at: string; removed_at: string | null };
@@ -16,6 +16,17 @@ type Run = {
   id: string; placement_id: string; external_run: string; start_at: string; end_at: string | null;
   status: string; area_m2: string | null; assignment_id: string | null; needs_reconciliation: boolean;
   obligation_recorded: boolean;
+};
+type Rework = {
+  id: string; assignment_id: string; location: string; reason: string; created_by: string; state: string;
+  handler_id: string | null; completed_by: string | null; reviewer_id: string | null;
+};
+type Maintenance = {
+  id: string; placement_id: string; reason: string; technician_id: string; state: string;
+  test_result: string | null; returned_at: string | null; accepted_by: string | null;
+};
+type RobotAvailability = {
+  robot_id: string; state: string; available: boolean; blocked_reason: string | null; maintenance_id: string | null;
 };
 
 const DEFAULT_ITEM = "00000000-0000-0000-0000-000000000001";
@@ -47,21 +58,28 @@ const STATE_LABELS: Record<string, string> = {
   stopped: "Đã dừng",
   cancelled: "Đã hủy",
   canceled: "Đã hủy",
+  open: "Đang mở",
+  waiting_review: "Chờ xác nhận",
+  verified: "Đã xác nhận",
+  tested: "Đã chạy thử",
+  closed: "Đã đóng",
+  pass: "Đạt",
+  fail: "Không đạt",
 };
 
 function stateLabel(state: string): string {
   return STATE_LABELS[state.toLowerCase()] ?? state;
 }
 
-function resourceErrorMessage(error: unknown, fallback: string): string {
+function messageFor(error: unknown, fallback: string): string {
   if (error instanceof ApiError && error.status === 409) {
-    return "Dữ liệu đang xung đột hoặc đã thay đổi. Hãy tải lại danh sách rồi thử lại.";
+    return "Dữ liệu đã thay đổi hoặc thao tác không phù hợp trạng thái hiện tại. Hãy tải lại danh sách rồi thử lại.";
   }
   return apiErrorMessage(error, fallback);
 }
 
 export default function Resources() {
-  const { can } = useAuth();
+  const { can, userId } = useAuth();
   const canCatalog = can("02.catalog");
   const canAssign = can("02.assign");
   const canRecordRun = can("02.record_run");
@@ -71,6 +89,13 @@ export default function Resources() {
     .some((permission) => can(permission));
   const canViewAssignments = ["02.assign", "02.record_run", "02.view_runs"].some((permission) => can(permission));
   const canViewRuns = canRecordRun || can("02.view_runs");
+  const canCreateRework = canRecordRun || can("02.view_runs");
+  const canCompleteRework = can("02.accept_part") || canRecordRun;
+  const canVerifyRework = can("02.view_runs");
+  const canMaintainRobot = can("02.maintain_robot");
+  const canReadReworks = canCreateRework || canAssign || can("02.accept_part");
+  const canReadMaintenance = canMaintainRobot || canAssign || can("02.view_runs");
+  const canReadAvailability = canCatalog || canAssign || can("02.view_runs") || canMaintainRobot;
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [models, setModels] = useState<RobotModel[]>([]);
   const [robots, setRobots] = useState<Robot[]>([]);
@@ -78,6 +103,9 @@ export default function Resources() {
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [reworks, setReworks] = useState<Rework[]>([]);
+  const [maintenance, setMaintenance] = useState<Maintenance[]>([]);
+  const [availability, setAvailability] = useState<RobotAvailability | null>(null);
   const [employeeId, setEmployeeId] = useState("");
   const [robotId, setRobotId] = useState("");
   const [modelId, setModelId] = useState("");
@@ -97,6 +125,13 @@ export default function Resources() {
   const [runAssignmentId, setRunAssignmentId] = useState("");
   const [assignmentEmployeeIds, setAssignmentEmployeeIds] = useState<Record<string, string>>({});
   const [reconcileAssignmentIds, setReconcileAssignmentIds] = useState<Record<string, string>>({});
+  const [reworkHandlerIds, setReworkHandlerIds] = useState<Record<string, string>>({});
+  const [reworkLocation, setReworkLocation] = useState("");
+  const [reworkReason, setReworkReason] = useState("");
+  const [reworkAssignmentId, setReworkAssignmentId] = useState("");
+  const [maintenanceReason, setMaintenanceReason] = useState("");
+  const [maintenanceTestResults, setMaintenanceTestResults] = useState<Record<string, string>>({});
+  const [robotNextState, setRobotNextState] = useState("ready");
   const [employeeCode, setEmployeeCode] = useState("");
   const [employeeName, setEmployeeName] = useState("");
   const [employeeSkills, setEmployeeSkills] = useState("");
@@ -117,18 +152,22 @@ export default function Resources() {
   async function reload() {
     setLoading(true);
     try {
-      const [employeeRows, modelRows, robotRows, placementRows, shiftRows] = await Promise.all([
+      const [employeeRows, modelRows, robotRows, placementRows, shiftRows, reworkRows, maintenanceRows] = await Promise.all([
         canReadEmployees ? api<Employee[]>("/resources/employees") : Promise.resolve([]),
         canReadResourceLists ? api<RobotModel[]>("/resources/models") : Promise.resolve([]),
         canReadResourceLists ? api<Robot[]>("/resources/robots") : Promise.resolve([]),
         canReadResourceLists ? api<Placement[]>("/resources/placements") : Promise.resolve([]),
         canReadResourceLists ? api<Shift[]>("/resources/shifts") : Promise.resolve([]),
+        canReadReworks ? api<Rework[]>("/resources/reworks") : Promise.resolve([]),
+        canReadMaintenance ? api<Maintenance[]>("/resources/maintenance") : Promise.resolve([]),
       ]);
       setEmployees(employeeRows);
       setModels(modelRows);
       setRobots(robotRows);
       setPlacements(placementRows);
       setShifts(shiftRows);
+      setReworks(reworkRows);
+      setMaintenance(maintenanceRows);
       if (!employeeId && employeeRows.length) setEmployeeId(employeeRows[0].id);
       if (!robotId && robotRows.length) setRobotId(robotRows[0].id);
       if (!modelId && modelRows.length) setModelId(modelRows[0].id);
@@ -140,6 +179,14 @@ export default function Resources() {
       ]);
       setAssignments(assignmentRows);
       setRuns(runRows);
+      if (!reworkAssignmentId && assignmentRows.length) setReworkAssignmentId(assignmentRows[0].id);
+      setReworkHandlerIds((previous) => Object.fromEntries(reworkRows.map((rework) => [
+        rework.id,
+        previous[rework.id] ?? employeeRows.find((employee) => employee.id !== rework.handler_id)?.id ?? "",
+      ])));
+      setMaintenanceTestResults((previous) => Object.fromEntries(maintenanceRows.map((row) => [
+        row.id, previous[row.id] ?? "pass",
+      ])));
       if (!runAssignmentId && assignmentRows.length) setRunAssignmentId(assignmentRows[0].id);
       setAssignmentEmployeeIds((previous) => Object.fromEntries(assignmentRows.map((assignment) => [
         assignment.id,
@@ -151,7 +198,7 @@ export default function Resources() {
       ])));
       setError("");
     } catch (err) {
-      setError(resourceErrorMessage(err, "Không tải được dữ liệu nguồn lực."));
+      setError(messageFor(err, "Không tải được dữ liệu nguồn lực."));
     } finally {
       setLoading(false);
     }
@@ -162,6 +209,30 @@ export default function Resources() {
     // Load once for the authenticated permissions; mutations refresh this view explicitly.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!canReadAvailability || !robotId) {
+      setAvailability(null);
+      return;
+    }
+    let current = true;
+    setAvailability(null);
+    void api<RobotAvailability>(`/resources/robots/${robotId}/availability`)
+      .then((row) => { if (current) setAvailability(row); })
+      .catch((err: unknown) => { if (current) setError(messageFor(err, "Không tải được khả năng sẵn sàng của robot.")); });
+    return () => { current = false; };
+  }, [robotId, canReadAvailability]);
+
+  useEffect(() => {
+    const selectedRobot = robots.find((robot) => robot.id === robotId);
+    if (selectedRobot) setRobotNextState(selectedRobot.state);
+  }, [robotId, robots]);
+
+  function isCurrentUserEmployee(employeeId: string | null): boolean {
+    if (!employeeId || !userId) return false;
+    const employee = employees.find((row) => row.id === employeeId);
+    return employeeId === userId || employee?.user_id === userId;
+  }
 
   async function submitEmployee(event: FormEvent) {
     event.preventDefault();
@@ -183,7 +254,7 @@ export default function Resources() {
       setEmployeeSkills("");
       await reload();
     } catch (err) {
-      setError(resourceErrorMessage(err, "Không thêm được nhân viên."));
+      setError(messageFor(err, "Không thêm được nhân viên."));
     } finally {
       setBusy(false);
     }
@@ -207,7 +278,7 @@ export default function Resources() {
       setMessage(`Đã thêm mẫu robot ${created.code}.`);
       await reload();
     } catch (err) {
-      setError(resourceErrorMessage(err, "Không thêm được mẫu robot."));
+      setError(messageFor(err, "Không thêm được mẫu robot."));
     } finally {
       setBusy(false);
     }
@@ -226,7 +297,7 @@ export default function Resources() {
       setMessage(`Đã thêm robot ${created.asset_code}.`);
       await reload();
     } catch (err) {
-      setError(resourceErrorMessage(err, "Không thêm được robot."));
+      setError(messageFor(err, "Không thêm được robot."));
     } finally {
       setBusy(false);
     }
@@ -250,7 +321,7 @@ export default function Resources() {
       setMessage(`Đã đặt robot ${created.local_code} tại cơ sở.`);
       await reload();
     } catch (err) {
-      setError(resourceErrorMessage(err, "Không đặt được robot."));
+      setError(messageFor(err, "Không đặt được robot."));
     } finally {
       setBusy(false);
     }
@@ -268,7 +339,7 @@ export default function Resources() {
       setMessage(`Đã rút robot ${placement.local_code} khỏi cơ sở.`);
       await reload();
     } catch (err) {
-      setError(resourceErrorMessage(err, "Không rút được robot."));
+      setError(messageFor(err, "Không rút được robot."));
     } finally {
       setBusy(false);
     }
@@ -296,7 +367,7 @@ export default function Resources() {
       setMessage(`Đã tạo phân công ${created.id}.`);
       await reload();
     } catch (err) {
-      setError(resourceErrorMessage(err, "Không tạo được phân công."));
+      setError(messageFor(err, "Không tạo được phân công."));
     } finally {
       setBusy(false);
     }
@@ -314,7 +385,7 @@ export default function Resources() {
       setMessage(`Đã đổi người cho phân công ${created.id}.`);
       await reload();
     } catch (err) {
-      setError(resourceErrorMessage(err, "Không đổi được người phụ trách."));
+      setError(messageFor(err, "Không đổi được người phụ trách."));
     } finally {
       setBusy(false);
     }
@@ -346,7 +417,7 @@ export default function Resources() {
       setExternalRun("");
       await reload();
     } catch (err) {
-      setError(resourceErrorMessage(err, "Không ghi được lượt chạy."));
+      setError(messageFor(err, "Không ghi được lượt chạy."));
     } finally {
       setBusy(false);
     }
@@ -366,7 +437,156 @@ export default function Resources() {
       setMessage(`Đã đối soát lượt ${run.external_run}.`);
       await reload();
     } catch (err) {
-      setError(resourceErrorMessage(err, "Không đối soát được lượt chạy."));
+      setError(messageFor(err, "Không đối soát được lượt chạy."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitRework(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const created = await api<Rework>("/resources/reworks", {
+        method: "POST",
+        body: JSON.stringify({ assignment_id: reworkAssignmentId, location: reworkLocation, reason: reworkReason }),
+      });
+      setMessage(`Đã tạo phiếu làm lại ${created.id}.`);
+      setReworkLocation("");
+      setReworkReason("");
+      await reload();
+    } catch (err) {
+      setError(messageFor(err, "Không tạo được phiếu làm lại."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function assignRework(rework: Rework) {
+    const handlerId = reworkHandlerIds[rework.id] ?? "";
+    if (!handlerId) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await api<Rework>(`/resources/reworks/${rework.id}/assign`, {
+        method: "POST",
+        body: JSON.stringify({ handler_id: handlerId }),
+      });
+      setMessage(`Đã giao phiếu làm lại ${rework.id}.`);
+      await reload();
+    } catch (err) {
+      setError(messageFor(err, "Không giao được phiếu làm lại."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function completeRework(rework: Rework) {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await api<Rework>(`/resources/reworks/${rework.id}/complete`, { method: "POST" });
+      setMessage(`Đã báo hoàn tất phiếu làm lại ${rework.id}.`);
+      await reload();
+    } catch (err) {
+      setError(messageFor(err, "Không báo hoàn tất được phiếu làm lại."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyRework(rework: Rework) {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await api<Rework>(`/resources/reworks/${rework.id}/verify`, {
+        method: "POST",
+        body: JSON.stringify({ passed: true }),
+      });
+      setMessage(`Đã xác nhận phiếu làm lại ${rework.id}.`);
+      await reload();
+    } catch (err) {
+      setError(messageFor(err, "Không xác nhận được phiếu làm lại."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitMaintenance(event: FormEvent) {
+    event.preventDefault();
+    const selectedPlacementId = placements.find((row) => row.robot_id === robotId && !row.removed_at)?.id ?? "";
+    if (!selectedPlacementId) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const created = await api<Maintenance>("/resources/maintenance", {
+        method: "POST",
+        body: JSON.stringify({ placement_id: selectedPlacementId, reason: maintenanceReason }),
+      });
+      setMessage(`Đã tạo hồ sơ bảo trì ${created.id}.`);
+      setMaintenanceReason("");
+      await reload();
+    } catch (err) {
+      setError(messageFor(err, "Không tạo được hồ sơ bảo trì."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function testMaintenance(row: Maintenance) {
+    const result = maintenanceTestResults[row.id] ?? "pass";
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await api<Maintenance>(`/resources/maintenance/${row.id}/test`, {
+        method: "POST",
+        body: JSON.stringify({ result }),
+      });
+      setMessage(`Đã ghi kết quả chạy thử hồ sơ ${row.id}.`);
+      await reload();
+    } catch (err) {
+      setError(messageFor(err, "Không ghi được kết quả chạy thử."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function acceptMaintenance(row: Maintenance) {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await api<Maintenance>(`/resources/maintenance/${row.id}/accept`, { method: "POST" });
+      setMessage(`Đã nghiệm thu hồ sơ bảo trì ${row.id}.`);
+      await reload();
+    } catch (err) {
+      setError(messageFor(err, "Không nghiệm thu được hồ sơ bảo trì."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateRobotState() {
+    if (!robotId) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await api<Robot>(`/resources/robots/${robotId}/state`, {
+        method: "PATCH",
+        body: JSON.stringify({ state: robotNextState }),
+      });
+      setMessage("Đã cập nhật trạng thái robot.");
+      await reload();
+    } catch (err) {
+      setError(messageFor(err, "Không cập nhật được trạng thái robot."));
     } finally {
       setBusy(false);
     }
@@ -440,6 +660,33 @@ export default function Resources() {
           </form>
         </div>}
       </section>
+
+      {canReadAvailability && <section aria-labelledby="robot-availability-heading">
+        <h2 id="robot-availability-heading">Khả năng sẵn sàng của robot</h2>
+        <label>Robot cần kiểm tra
+          <select aria-label="Robot cần kiểm tra" value={robotId} onChange={(event) => setRobotId(event.target.value)}>
+            {robots.map((robot) => <option key={robot.id} value={robot.id}>{robot.asset_code} · {robot.serial}</option>)}
+          </select>
+        </label>
+        {availability && <p>
+          {availability.available ? "Có thể nhận việc" : "Chưa thể nhận việc"} · {stateLabel(availability.state)}
+          {availability.blocked_reason ? ` · ${availability.blocked_reason}` : ""}
+        </p>}
+        {!availability && robotId && <p>Đang tải khả năng sẵn sàng…</p>}
+        {canMaintainRobot && <div>
+          <label>Trạng thái robot
+            <select aria-label="Trạng thái robot" value={robotNextState} onChange={(event) => setRobotNextState(event.target.value)}>
+              <option value="ready">Sẵn sàng</option>
+              <option value="available">Sẵn sàng nhận việc</option>
+              <option value="active">Đang hoạt động</option>
+              <option value="offline">Ngoại tuyến</option>
+              <option value="damaged">Hỏng</option>
+              <option value="retired">Ngừng sử dụng</option>
+            </select>
+          </label>
+          <button type="button" disabled={busy || !robotId} onClick={() => void updateRobotState()}>Cập nhật trạng thái robot</button>
+        </div>}
+      </section>}
 
       {canCatalog && <section aria-labelledby="placement-heading">
         <h2 id="placement-heading">Đặt robot tại cơ sở</h2>
@@ -609,6 +856,84 @@ export default function Resources() {
           </li>
         ))}</ul>
         {!runs.length && <p>Chưa có lượt chạy.</p>}
+      </section>}
+
+      {canReadReworks && <section aria-labelledby="reworks-heading">
+        <h2 id="reworks-heading">Phiếu làm lại</h2>
+        {canCreateRework && <form onSubmit={submitRework}>
+          <label>Phân công liên quan
+            <select aria-label="Phân công cho phiếu làm lại" value={reworkAssignmentId} onChange={(event) => setReworkAssignmentId(event.target.value)} required>
+              {assignments.map((assignment) => <option key={assignment.id} value={assignment.id}>
+                {assignment.item_id} · {employeeLabel(employees, assignment.employee_id)}
+              </option>)}
+            </select>
+          </label>
+          <label>Vị trí cần làm lại
+            <input value={reworkLocation} onChange={(event) => setReworkLocation(event.target.value)} required />
+          </label>
+          <label>Lý do làm lại
+            <input value={reworkReason} onChange={(event) => setReworkReason(event.target.value)} required />
+          </label>
+          <button disabled={busy || !assignments.length}>Tạo phiếu làm lại</button>
+        </form>}
+        {reworks.length ? <ul>{reworks.map((rework) => (
+          <li key={rework.id}>
+            {rework.location} · {rework.reason} · {stateLabel(rework.state)}
+            {rework.handler_id ? ` · người nhận: ${employeeLabel(employees, rework.handler_id)}` : ""}
+            {canAssign && (rework.state === "open" || rework.state === "assigned") && employees.length > 0 && <span>
+              <label htmlFor={`rework-handler-${rework.id}`}>Nhân viên nhận làm lại</label>
+              <select
+                id={`rework-handler-${rework.id}`}
+                aria-label={`Nhân viên nhận làm lại ${rework.id}`}
+                value={reworkHandlerIds[rework.id] ?? ""}
+                onChange={(event) => setReworkHandlerIds((previous) => ({ ...previous, [rework.id]: event.target.value }))}
+              >
+                <option value="">Chọn nhân viên</option>
+                {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.code} · {employee.name}</option>)}
+              </select>
+              <button type="button" disabled={busy || !reworkHandlerIds[rework.id]} onClick={() => void assignRework(rework)}>Giao làm lại</button>
+            </span>}
+            {canCompleteRework && rework.state === "assigned" && <button type="button" disabled={busy} onClick={() => void completeRework(rework)}>Báo làm lại hoàn tất</button>}
+            {canVerifyRework && rework.state === "waiting_review" && !isCurrentUserEmployee(rework.completed_by) && <button type="button" disabled={busy} onClick={() => void verifyRework(rework)}>Xác nhận làm lại đạt</button>}
+            {canVerifyRework && rework.state === "waiting_review" && isCurrentUserEmployee(rework.completed_by) && <span>Người thực hiện không thể tự xác nhận.</span>}
+          </li>
+        ))}</ul> : <p>Chưa có phiếu làm lại.</p>}
+      </section>}
+
+      {canReadMaintenance && <section aria-labelledby="maintenance-heading">
+        <h2 id="maintenance-heading">Bảo trì robot</h2>
+        {canMaintainRobot && <form onSubmit={submitMaintenance}>
+          <label>Robot cần bảo trì
+            <select aria-label="Robot cần bảo trì" value={robotId} onChange={(event) => setRobotId(event.target.value)} required>
+              {robots.map((robot) => <option key={robot.id} value={robot.id}>{robot.asset_code} · {robot.serial}</option>)}
+            </select>
+          </label>
+          <label>Lý do bảo trì
+            <input value={maintenanceReason} onChange={(event) => setMaintenanceReason(event.target.value)} required />
+          </label>
+          <button disabled={busy || !placements.some((placement) => placement.robot_id === robotId && !placement.removed_at)}>Tạo hồ sơ bảo trì</button>
+        </form>}
+        {maintenance.length ? <ul>{maintenance.map((row) => (
+          <li key={row.id}>
+            {robotLabel(robots, placements.find((placement) => placement.id === row.placement_id)?.robot_id ?? null)} · {row.reason} · {stateLabel(row.state)}
+            {row.test_result ? ` · chạy thử: ${stateLabel(row.test_result)}` : ""}
+            {canMaintainRobot && row.state === "open" && <span>
+              <label htmlFor={`maintenance-test-${row.id}`}>Kết quả chạy thử</label>
+              <select
+                id={`maintenance-test-${row.id}`}
+                aria-label={`Kết quả chạy thử ${row.id}`}
+                value={maintenanceTestResults[row.id] ?? "pass"}
+                onChange={(event) => setMaintenanceTestResults((previous) => ({ ...previous, [row.id]: event.target.value }))}
+              >
+                <option value="pass">Đạt</option>
+                <option value="fail">Không đạt</option>
+              </select>
+              <button type="button" disabled={busy} onClick={() => void testMaintenance(row)}>Ghi chạy thử</button>
+            </span>}
+            {canAssign && row.state === "tested" && row.test_result === "pass" && !isCurrentUserEmployee(row.technician_id) && <button type="button" disabled={busy} onClick={() => void acceptMaintenance(row)}>Nghiệm thu bảo trì</button>}
+            {canAssign && row.state === "tested" && row.test_result === "pass" && isCurrentUserEmployee(row.technician_id) && <span>Người chạy thử không thể tự nghiệm thu.</span>}
+          </li>
+        ))}</ul> : <p>Chưa có hồ sơ bảo trì.</p>}
       </section>}
     </main>
   );

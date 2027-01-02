@@ -64,6 +64,7 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 ## P02 PostgreSQL repository follow-ups
 - [ ] P02: finalize the mapping to `fleet.shifts.team_id`; the current adapter picks the first team by `(created_at,id)` and sets `code=str(shift.id)` because the domain has no `team_id`/`code`.
 - [ ] P02: the unique constraint `(site_id,obligation_id)` is the backstop for one counted run per obligation; the advisory lock serializes application updates and status changes.
+- [ ] T16: `EmployeeRead` omits `user_id`, but rework and maintenance responses identify performers by employee ID while `/auth/me` identifies the actor by user ID. The frontend can only pre-hide self-confirmation when that mapping is available; add a scoped actor/employee mapping, and make `accept_maintenance` compare the authenticated user to the technician's `Employee.user_id` (the current service compares different ID types).
 
 ## P03 PostgreSQL operations repository
 - [x] `PgOperationsRepository` persists freshness, rules/recipients, alerts/signals/receipts, incidents/actions, report jobs/facts/exports. Migration 0008 adds the missing domain columns, report site scope, stable insertion sequence and open-alert uniqueness; it backfills or marks unrecoverable legacy snapshots unavailable.

@@ -15,9 +15,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Chỉ xóa vai trò chưa có grant/quyền tham chiếu; vai trò đang dùng giữ nguyên (không mất dữ liệu phân quyền).
-    op.execute(
-        "DELETE FROM iam.roles r WHERE r.code IN ('VH','VS','QL','GS','KH','HD','KT','TK','QT','HT') "
-        "AND NOT EXISTS (SELECT 1 FROM iam.grants g WHERE g.role_id = r.id) "
-        "AND NOT EXISTS (SELECT 1 FROM iam.role_permissions rp WHERE rp.role_id = r.id)"
-    )
+    # Cố ý không làm gì: vai trò là dữ liệu tham chiếu, migration không phân biệt được vai trò do nó tạo với vai trò đã có
+    # từ trước; xóa có thể làm mất phân quyền. Gỡ thủ công nếu thật sự cần.
+    pass

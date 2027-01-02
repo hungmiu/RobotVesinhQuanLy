@@ -46,6 +46,11 @@ def approve(svc, grant_id, *, reviewer=QT_REVIEWER, grants=None, site=SITE):
                       NOW)
 
 
+def approve_and_apply(svc, grant_id, applier=QT_MAKER, site=SITE):
+    approve(svc, grant_id, site=site)
+    return svc.apply(site, grant_id, applier, NOW)
+
+
 # --- domain -------------------------------------------------------------------------------------------------------
 def test_check_grant_request_rejects_the_exclusive_pair_and_bad_permissions():
     with pytest.raises(AuthzError):
@@ -72,6 +77,17 @@ def test_is_allowed_fails_closed_when_legacy_data_holds_both_exclusive_permissio
     assert is_allowed([both], QL_USER, SITE, "01.approve_schedule", NOW)  # quyền khác không bị ảnh hưởng
 
 
+def test_exclusion_cannot_be_dodged_with_a_narrower_scope():
+    wide = g(QL_USER, Role.QL, explicit={OBLIGATION})
+    contract = ("contract", uuid4())
+    narrow = g(QL_USER, Role.QL, explicit={PROVIDER}, scopes=frozenset({contract}))
+    for perm in (OBLIGATION, PROVIDER):
+        assert not is_allowed([wide, narrow], QL_USER, SITE, perm, NOW)
+        assert not is_allowed([wide, narrow], QL_USER, SITE, perm, NOW, contract)
+    denied = g(QL_USER, Role.QL, explicit={PROVIDER}, denied=frozenset({PROVIDER}))
+    assert is_allowed([wide, denied], QL_USER, SITE, OBLIGATION, NOW)  # quyền bị deny không tính là đang giữ
+
+
 def test_exclusion_is_per_site():
     grants = [g(QL_USER, Role.QL, explicit={OBLIGATION}), g(QL_USER, Role.QL, site=OTHER_SITE, explicit={PROVIDER})]
     assert is_allowed(grants, QL_USER, SITE, OBLIGATION, NOW)
@@ -90,7 +106,7 @@ def test_exclusive_grant_allowed_on_another_site_and_after_revoke():
     svc = service()
     first = request(svc, explicit=[OBLIGATION])
     assert request(svc, explicit=[PROVIDER], site=OTHER_SITE).state == "pending"
-    svc.revoke(SITE, first.id, NOW)
+    svc.revoke(SITE, first.id, QT_MAKER, NOW)
     assert request(svc, explicit=[PROVIDER]).state == "pending"
 
 
@@ -119,20 +135,64 @@ def test_maker_checker_and_beneficiary_rules():
         approve(svc, rec.id, grants=[g(QT_REVIEWER, Role.QT)])
     with pytest.raises(AdminForbiddenError):  # không tự lập cho chính mình
         request(svc, user=QT_MAKER, role="QT", maker=QT_MAKER)
-    assert approve(svc, rec.id).state == "active"
+    decided = approve(svc, rec.id)
+    assert decided.state == "approved" and decided.reviewer_id == QT_REVIEWER  # chưa hiệu lực cho tới khi QT áp dụng
+    assert not is_allowed([decided.as_grant()], QL_USER, SITE, OBLIGATION, NOW)
     with pytest.raises(AdminConflictError):  # đã quyết định
         approve(svc, rec.id)
+    with pytest.raises(AdminForbiddenError):  # người hưởng không tự áp dụng
+        svc.apply(SITE, rec.id, QL_USER, NOW)
+    assert svc.apply(SITE, rec.id, QT_MAKER, NOW).state == "active"
+    with pytest.raises(AdminConflictError):  # áp dụng hai lần
+        svc.apply(SITE, rec.id, QT_MAKER, NOW)
+
+
+def test_apply_requires_approval_and_rechecks_expiry():
+    svc = service()
+    pending = request(svc, explicit=[OBLIGATION])
+    with pytest.raises(AdminConflictError):  # chưa duyệt
+        svc.apply(SITE, pending.id, QT_MAKER, NOW)
+    other = request(svc)
+    svc.decide(SITE, other.id, QT_REVIEWER, reviewer_grants(), "rejected", "no", NOW)
+    with pytest.raises(AdminConflictError):  # đã bị từ chối
+        svc.apply(SITE, other.id, QT_MAKER, NOW)
+    expiring = svc.request_grant(SITE, QT_MAKER, QL_USER, "QL", [("site", None)], frozenset(), frozenset(), NOW,
+                                 NOW + timedelta(hours=1), NOW)
+    approve(svc, expiring.id)
+    with pytest.raises(AdminConflictError):  # hết hạn trước khi áp dụng
+        svc.apply(SITE, expiring.id, QT_MAKER, NOW + timedelta(hours=2))
+
+
+def test_approved_but_unapplied_grant_still_blocks_the_exclusive_partner():
+    svc = service()
+    approve(svc, request(svc, explicit=[OBLIGATION]).id)  # approved, chưa áp dụng
+    with pytest.raises(AdminInvalidError):
+        request(svc, explicit=[PROVIDER])
+
+
+def test_every_change_is_audited_with_its_actor():
+    repo = InMemoryAdminRepository()
+    for u in (QT_MAKER, QT_REVIEWER, QL_USER):
+        repo.add_user(u)
+    svc = AdminService(repo)
+    rec = request(svc, explicit=[OBLIGATION])
+    approve(svc, rec.id)
+    svc.apply(SITE, rec.id, QT_MAKER, NOW)
+    svc.revoke(SITE, rec.id, QT_MAKER, NOW)
+    assert [(a[1], a[2], a[4]) for a in repo.audit] == [
+        (QT_MAKER, "grant.request", "pending"), (QT_REVIEWER, "grant.decide", "approved"),
+        (QT_MAKER, "grant.apply", "active"), (QT_MAKER, "grant.revoke", "revoked")]
 
 
 def test_approved_grant_takes_effect_and_revoke_is_immediate():
     svc = service()
-    rec = approve(svc, request(svc, explicit=[OBLIGATION]).id)
+    rec = approve_and_apply(svc, request(svc, explicit=[OBLIGATION]).id)
     assert is_allowed([rec.as_grant()], QL_USER, SITE, OBLIGATION, NOW)
-    revoked = svc.revoke(SITE, rec.id, NOW)
+    revoked = svc.revoke(SITE, rec.id, QT_MAKER, NOW)
     assert revoked.state == "revoked" and revoked.policy_ver == 2
     assert not is_allowed([revoked.as_grant()], QL_USER, SITE, OBLIGATION, NOW)
     with pytest.raises(AdminConflictError):
-        svc.revoke(SITE, rec.id, NOW)
+        svc.revoke(SITE, rec.id, QT_MAKER, NOW)
 
 
 def test_request_validation():
@@ -161,7 +221,7 @@ def test_cross_site_isolation():
     with pytest.raises(AdminNotFoundError):
         svc.get(OTHER_SITE, rec.id)
     with pytest.raises(AdminNotFoundError):
-        svc.revoke(OTHER_SITE, rec.id, NOW)
+        svc.revoke(OTHER_SITE, rec.id, QT_MAKER, NOW)
     with pytest.raises(AdminNotFoundError):
         approve(svc, rec.id, site=OTHER_SITE)
     assert svc.list(OTHER_SITE) == [] and len(svc.list(SITE)) == 1
@@ -200,8 +260,9 @@ def test_router_permissions_and_flow():
     assert maker.get(f"/api/admin/grants?user_id={QL_USER}").json()[0]["id"] == gid
 
     reviewer = client_for(svc, QT_REVIEWER, reviewer_grants())
-    assert reviewer.post(f"/api/admin/grants/{gid}/decision", json={"decision": "approved"}).json()["state"] == "active"
+    assert reviewer.post(f"/api/admin/grants/{gid}/decision", json={"decision": "approved"}).json()["state"] == "approved"
     assert reviewer.post(f"/api/admin/grants/{gid}/decision", json={"decision": "approved"}).status_code == 409
+    assert maker.post(f"/api/admin/grants/{gid}/apply").json()["state"] == "active"
     assert maker.post(f"/api/admin/grants/{gid}/revoke").json()["state"] == "revoked"
     assert maker.get(f"/api/admin/grants/{uuid4()}").status_code == 404
 

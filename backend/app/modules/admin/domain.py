@@ -147,11 +147,21 @@ def is_allowed(grants: list[Grant], user_id: UUID, site_id: UUID, permission: st
     if not _allowed_core(grants, user_id, site_id, permission, now, resource):
         return False
     for pair in MUTUALLY_EXCLUSIVE:
-        if permission in pair and any(_allowed_core(grants, user_id, site_id, other, now, None)
-                                      or _allowed_core(grants, user_id, site_id, other, now, resource)
-                                      for other in pair - {permission}):
+        if permission in pair and any(_holds(grants, user_id, site_id, other, now) for other in pair - {permission}):
             return False
     return True
+
+
+def _holds(grants: list[Grant], user_id: UUID, site_id: UUID, permission: str, now: datetime) -> bool:
+    """Người này đang giữ quyền ở BẤT KỲ phạm vi nào tại cơ sở (dùng cho loại trừ: phạm vi khác nhau không né được)."""
+    for g in grants:
+        if g.user_id != user_id or g.site_id != site_id or g.state != "active" or permission in g.denied:
+            continue
+        if g.valid_from > now or (g.valid_to is not None and g.valid_to <= now):
+            continue
+        if permission in ROLE_PERMISSIONS[g.role] and (permission not in CONDITIONAL or permission in g.explicit):
+            return True
+    return False
 
 
 def check_grant_request(role: Role, explicit: frozenset[str], denied: frozenset[str],
@@ -239,7 +249,7 @@ class GrantRecord:
     role: Role
     valid_from: datetime
     valid_to: datetime | None
-    state: str  # pending | active | rejected | revoked
+    state: str  # pending | approved (PD đã duyệt, chờ QT áp dụng) | active | rejected | revoked
     policy_ver: int
     scopes: frozenset[tuple[str, UUID | None]]
     explicit: frozenset[str]
@@ -255,5 +265,5 @@ class GrantRecord:
                      self.policy_ver, self.scopes, self.explicit, self.denied)
 
     def holds_now(self, now: datetime) -> bool:
-        """Còn tính vào đang giữ quyền: pending hoặc active và chưa hết hạn."""
-        return self.state in ("pending", "active") and (self.valid_to is None or self.valid_to > now)
+        """Còn tính vào đang giữ quyền: pending, approved (chờ áp dụng) hoặc active và chưa hết hạn."""
+        return self.state in ("pending", "approved", "active") and (self.valid_to is None or self.valid_to > now)

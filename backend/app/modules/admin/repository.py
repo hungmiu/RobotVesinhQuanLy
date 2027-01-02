@@ -18,8 +18,10 @@ class AdminRepository(Protocol):
     def create_request(self, record: GrantRecord, now: datetime, validate: Validate) -> GrantRecord:
         """Chèn grant pending + phiếu duyệt; validate(held_explicit của người hưởng tại cơ sở) chạy dưới khóa."""
 
-    def mutate(self, site_id: UUID, grant_id: UUID, now: datetime, fn: Mutate) -> GrantRecord:
-        """Đọc grant dưới khóa, fn(record, held_explicit của các grant khác cùng người/cơ sở) trả bản ghi mới rồi lưu."""
+    def mutate(self, site_id: UUID, grant_id: UUID, now: datetime, fn: Mutate, actor_id: UUID,
+               action: str) -> GrantRecord:
+        """Đọc grant dưới khóa, fn(record, held_explicit của các grant khác cùng người/cơ sở) trả bản ghi mới rồi lưu
+        và ghi audit (actor_id, action) cùng giao dịch."""
 
     def get(self, site_id: UUID, grant_id: UUID) -> GrantRecord | None: ...
 
@@ -32,6 +34,7 @@ class InMemoryAdminRepository:
         self._order: list[UUID] = []
         self._users: dict[UUID, str] = {}
         self._lock = RLock()
+        self.audit: list[tuple] = []  # (site_id, actor_id, action, grant_id, result)
 
     def add_user(self, user_id: UUID, state: str = "active") -> None:
         self._users[user_id] = state
@@ -53,15 +56,18 @@ class InMemoryAdminRepository:
             validate(self._held(record.site_id, record.user_id, now, None))
             self._grants[record.id] = record
             self._order.append(record.id)
+            self.audit.append((record.site_id, record.maker_id, "grant.request", record.id, record.state))
             return record
 
-    def mutate(self, site_id: UUID, grant_id: UUID, now: datetime, fn: Mutate) -> GrantRecord:
+    def mutate(self, site_id: UUID, grant_id: UUID, now: datetime, fn: Mutate, actor_id: UUID,
+               action: str) -> GrantRecord:
         with self._lock:
             current = self._grants.get(grant_id)
             if current is None or current.site_id != site_id:
                 raise AdminNotFoundError("không tìm thấy grant")
             updated = fn(current, self._held(site_id, current.user_id, now, grant_id))
             self._grants[grant_id] = updated
+            self.audit.append((site_id, actor_id, action, grant_id, updated.state))
             return updated
 
     def get(self, site_id: UUID, grant_id: UUID) -> GrantRecord | None:

@@ -95,8 +95,15 @@ def decide_grant(grant_id: UUID, body: DecisionIn, ctx: AdminAccessContext = Dep
         ctx.site_id, grant_id, ctx.user_id, ctx.grants, body.decision, body.reason, ctx.now)))
 
 
+@router.post("/grants/{grant_id}/apply", response_model=GrantRead)
+def apply_grant(grant_id: UUID, ctx: AdminAccessContext = Depends(get_context),
+                service: AdminService = Depends(get_service)) -> GrantRead:
+    _require(ctx, "07.manage_grants")
+    return GrantRead.of(_call(lambda: service.apply(ctx.site_id, grant_id, ctx.user_id, ctx.now)))
+
+
 @router.post("/grants/{grant_id}/revoke", response_model=GrantRead)
 def revoke_grant(grant_id: UUID, ctx: AdminAccessContext = Depends(get_context),
                  service: AdminService = Depends(get_service)) -> GrantRead:
     _require(ctx, "07.manage_grants")
-    return GrantRead.of(_call(lambda: service.revoke(ctx.site_id, grant_id, ctx.now)))
+    return GrantRead.of(_call(lambda: service.revoke(ctx.site_id, grant_id, ctx.user_id, ctx.now)))

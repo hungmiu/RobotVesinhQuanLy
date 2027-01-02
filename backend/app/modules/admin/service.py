@@ -77,21 +77,40 @@ class AdminService:
                 return replace(updated, state="rejected")
             try:
                 check_grant_request(rec.role, rec.explicit, rec.denied, held_others)  # kiểm lại lúc duyệt
-                active = activate(rec.as_grant(), approval)
             except AuthzError as exc:
                 raise AdminConflictError(str(exc)) from None
-            return replace(updated, state=active.state)
+            return replace(updated, state="approved")  # chờ QT áp dụng (UC 07.02: QT đề xuất, PD duyệt, QT áp dụng)
 
-        return self._repo.mutate(site_id, grant_id, now, apply)
+        return self._repo.mutate(site_id, grant_id, now, apply, reviewer_id, "grant.decide")
 
-    def revoke(self, site_id: UUID, grant_id: UUID, now: datetime) -> GrantRecord:
+    def apply(self, site_id: UUID, grant_id: UUID, actor_id: UUID, now: datetime) -> GrantRecord:
+        """Áp dụng grant đã được duyệt đúng phiên bản; kiểm lại loại trừ quyền và hạn tại thời điểm áp dụng."""
+
+        def fn(rec: GrantRecord, held_others: frozenset[str]) -> GrantRecord:
+            if rec.state != "approved" or rec.decision != "approved":
+                raise AdminConflictError("chỉ áp dụng grant đã được duyệt")
+            if actor_id == rec.user_id:
+                raise AdminForbiddenError("người hưởng không tự áp dụng quyền của mình")
+            if rec.valid_to is not None and rec.valid_to <= now:
+                raise AdminConflictError("grant đã hết hạn, không áp dụng được")
+            try:
+                check_grant_request(rec.role, rec.explicit, rec.denied, held_others)
+                active = activate(rec.as_grant(), Approval(rec.maker_id, rec.user_id, rec.approval_revision,
+                                                           rec.reviewer_id, rec.decision, rec.reason))
+            except AuthzError as exc:
+                raise AdminConflictError(str(exc)) from None
+            return replace(rec, state=active.state)
+
+        return self._repo.mutate(site_id, grant_id, now, fn, actor_id, "grant.apply")
+
+    def revoke(self, site_id: UUID, grant_id: UUID, actor_id: UUID, now: datetime) -> GrantRecord:
         def apply(rec: GrantRecord, _held: frozenset[str]) -> GrantRecord:
-            if rec.state not in ("pending", "active"):
+            if rec.state not in ("pending", "approved", "active"):
                 raise AdminConflictError("grant không còn hiệu lực để thu hồi")
             revoked = revoke(rec.as_grant())
             return replace(rec, state=revoked.state, policy_ver=revoked.policy_ver)
 
-        return self._repo.mutate(site_id, grant_id, now, apply)
+        return self._repo.mutate(site_id, grant_id, now, apply, actor_id, "grant.revoke")
 
     def get(self, site_id: UUID, grant_id: UUID) -> GrantRecord:
         rec = self._repo.get(site_id, grant_id)

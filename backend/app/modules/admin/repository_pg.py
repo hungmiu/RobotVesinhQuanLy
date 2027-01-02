@@ -48,6 +48,13 @@ class PgAdminRepository:
         key = int.from_bytes(sha256(f"admin-grant:{site_id}:{user_id}".encode()).digest()[:8], "big", signed=True)
         conn.execute("select pg_advisory_xact_lock(%s)", (key,))
 
+    @staticmethod
+    def _audit(conn: Connection, site_id: UUID, actor_id: UUID, action: str, grant_id: UUID, result: str,
+               reason: str | None, now: datetime) -> None:
+        conn.execute("insert into sys.audit_log(site_id, actor_id, action, target_id, \"at\", result, reason, trace_id) "
+                     "values (%s,%s,%s,%s,%s,%s,%s,gen_random_uuid())",
+                     (site_id, actor_id, action, grant_id, now, result, reason))
+
     def user_state(self, user_id: UUID) -> str | None:
         try:
             with self._connect() as conn:
@@ -61,7 +68,7 @@ class PgAdminRepository:
         rows = conn.execute(
             "select distinct p.code from iam.grants g join iam.grant_permissions gp on gp.grant_id = g.id "
             "join iam.permissions p on p.id = gp.permission_id "
-            "where g.site_id = %s and g.user_id = %s and g.state in ('pending','active') and gp.effect = 'allow' "
+            "where g.site_id = %s and g.user_id = %s and g.state in ('pending','approved','active') and gp.effect = 'allow' "
             "and (upper(g.valid) is null or upper(g.valid) > %s) and (%s::uuid is null or g.id <> %s::uuid)",
             (site_id, user_id, now, exclude, exclude)).fetchall()
         return frozenset(r[0] for r in rows)
@@ -130,9 +137,11 @@ class PgAdminRepository:
                         "insert into iam.grant_permissions(site_id, grant_id, permission_id, effect) "
                         "select %s, %s, id, %s from iam.permissions where code = %s",
                         (record.site_id, record.id, effect, code))
+            self._audit(conn, record.site_id, record.maker_id, "grant.request", record.id, record.state, None, now)
         return record
 
-    def mutate(self, site_id: UUID, grant_id: UUID, now: datetime, fn: Mutate) -> GrantRecord:
+    def mutate(self, site_id: UUID, grant_id: UUID, now: datetime, fn: Mutate, actor_id: UUID,
+               action: str) -> GrantRecord:
         with self._tx() as conn:
             head = conn.execute("select user_id from iam.grants where id = %s and site_id = %s",
                                 (grant_id, site_id)).fetchone()
@@ -151,6 +160,7 @@ class PgAdminRepository:
                 "where site_id = %s and kind = 'grant' and target_type = 'grant' and target_id = %s and revision = %s",
                 (updated.decision, updated.reviewer_id, updated.reason,
                  None if updated.decision == "pending" else now, site_id, grant_id, updated.approval_revision))
+            self._audit(conn, site_id, actor_id, action, grant_id, updated.state, updated.reason, now)
             return updated
 
     def get(self, site_id: UUID, grant_id: UUID) -> GrantRecord | None:

@@ -152,4 +152,6 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - `iam.permissions` không có danh mục gieo sẵn: repo upsert theo mã khi cấp; không kiểm mã quyền deny có tồn tại thật (deny mã lạ vô hại nhưng chưa bị từ chối).
 - Chưa có: sửa grant (chỉ thu hồi + lập mới), gia hạn, 07.03–07.06 còn lại (mất kết nối, sao lưu, vận hành máy chủ).
 - Thu hồi chỉ đổi trạng thái grant; phiên đang mở mất cơ sở ngay (auth_pg lấy cơ sở từ grant còn hiệu lực), không cần hủy phiên.
-- Phạm vi tài nguyên (zone/robot/contract...) chưa có FK kiểm tồn tại trong iam.grant_scopes: API hiện nhận id bất kỳ (xem test_resource_scope_round_trips...).
+- Phạm vi tài nguyên (zone/robot/contract...): id lạ bị FK từ chối (422, có test, hoàn tác trọn vẹn); CHƯA có test dương cho phạm vi tài nguyên thật (cần fixture hợp đồng/khu vực).
+- Luồng 3 bước theo spec: QT lập -> PD duyệt (state approved, chưa hiệu lực) -> QT áp dụng (`/apply`, người hưởng không tự áp dụng); mọi bước ghi sys.audit_log (actor, action grant.request/decide/apply/revoke).
+- Thẩm quyền PD theo từng loại grant: hiện chỉ cần 07.approve_grant tại cơ sở; spec nói "PD duyệt theo thẩm quyền" nhưng chưa định nghĩa thẩm quyền theo vai trò/quyền/phạm vi (QUESTIONS.md). Rủi ro còn lại: một PD bất kỳ duyệt được cả grant trao 07.approve_grant.

@@ -81,6 +81,10 @@ def decide(w, gid, decision="approved", reason=None, token=None):
                             json={"decision": decision, "reason": reason})
 
 
+def apply(w, gid):
+    return w["client"].post(f"/api/admin/grants/{gid}/apply", headers=headers(w["token"], w["site"]))
+
+
 def effective(w, user):
     return PgAuthRepository(connect_from_dsn(w["pg_uri"])).grants_for(user)
 
@@ -95,17 +99,27 @@ def test_full_flow_request_approve_use_revoke_on_postgres(conn, world):
 
     assert decide(w, gid, token=w["token"]).status_code == 403  # QT chưa được cấp rõ 07.approve_grant
     approved = decide(w, gid)
-    assert approved.status_code == 200 and approved.json()["state"] == "active"
+    assert approved.status_code == 200 and approved.json()["state"] == "approved"
+    assert not is_allowed(effective(w, w["beneficiary"]), w["beneficiary"], w["site"], OBLIGATION, now)  # chờ áp dụng
+    assert apply(w, gid).json()["state"] == "active"
     assert is_allowed(effective(w, w["beneficiary"]), w["beneficiary"], w["site"], OBLIGATION, now)
 
     approval = conn.execute("select decision, reviewer_id, maker_id, decided_at, revision from iam.approvals "
                             "where kind='grant' and target_id=%s", (uuid.UUID(gid),)).fetchone()
     assert approval[0] == "approved" and approval[1] == w["reviewer"] and approval[2] == w["user"]
     assert approval[3] is not None and approval[4] == 1
+    audit = conn.execute("select actor_id, action, result from sys.audit_log where target_id=%s "
+                         "order by created_at", (uuid.UUID(gid),)).fetchall()
+    assert [tuple(a) for a in audit] == [
+        (w["user"], "grant.request", "pending"), (w["reviewer"], "grant.decide", "approved"),
+        (w["user"], "grant.apply", "active")]
 
     assert decide(w, gid).status_code == 409  # đã quyết định
     revoked = w["client"].post(f"/api/admin/grants/{gid}/revoke", headers=headers(w["token"], w["site"]))
     assert revoked.status_code == 200 and revoked.json()["state"] == "revoked" and revoked.json()["policy_ver"] == 2
+    last = conn.execute("select actor_id, action, result from sys.audit_log where target_id=%s and "
+                        "action='grant.revoke'", (uuid.UUID(gid),)).fetchone()
+    assert tuple(last) == (w["user"], "grant.revoke", "revoked")
     assert not is_allowed(effective(w, w["beneficiary"]), w["beneficiary"], w["site"], OBLIGATION, now)
     listed = w["client"].get("/api/admin/grants", headers=headers(w["token"], w["site"]),
                              params={"user_id": str(w["beneficiary"])}).json()
@@ -119,6 +133,8 @@ def test_exclusive_pair_is_refused_across_separate_grants_and_unblocked_after_re
     assert create(w, PROVIDER).status_code == 422  # grant pending đã giữ 05.approve_obligation
     assert create(w, OBLIGATION, PROVIDER).status_code == 422
     assert decide(w, first.json()["id"]).status_code == 200
+    assert create(w, PROVIDER).status_code == 422  # approved (chờ áp dụng) vẫn chặn
+    assert apply(w, first.json()["id"]).status_code == 200
     assert create(w, PROVIDER).status_code == 422  # active cũng chặn
     assert w["client"].post(f"/api/admin/grants/{first.json()['id']}/revoke",
                             headers=headers(w["token"], w["site"])).status_code == 200
@@ -169,7 +185,7 @@ def test_concurrent_decisions_apply_once(world):
             return "conflict"
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        assert sorted(pool.map(attempt, range(2))) == ["active", "conflict"]
+        assert sorted(pool.map(attempt, range(2))) == ["approved", "conflict"]
 
 
 def test_sites_are_isolated(conn, world):
@@ -193,19 +209,22 @@ def test_grant_persists_scopes_denials_and_reads_back(world):
     assert created.status_code == 201, created.text
     got = w["client"].get(f"/api/admin/grants/{created.json()['id']}", headers=headers(w["token"], w["site"])).json()
     assert got["denied_permissions"] == ["05.make_settlement"] and got["scopes"] == [{"kind": "site", "id": None}]
-    assert decide(w, got["id"]).status_code == 200
+    assert decide(w, got["id"]).status_code == 200 and apply(w, got["id"]).status_code == 200
     now = datetime.now(timezone.utc)
     grants = effective(w, w["beneficiary"])
     assert not is_allowed(grants, w["beneficiary"], w["site"], "05.make_settlement", now)  # deny thắng
     assert is_allowed(grants, w["beneficiary"], w["site"], "05.manage_contract", now)
 
 
-def test_resource_scope_round_trips_or_is_a_clean_business_error(world):
+def test_resource_scope_pointing_at_unknown_resource_is_a_clean_422(conn, world):
     w = world
-    contract = uuid.uuid4()
+    before = conn.execute("select count(*) from iam.grants where site_id=%s", (w["site"],)).fetchone()[0]
     res = w["client"].post("/api/admin/grants", headers=headers(w["token"], w["site"]), json={
-        "user_id": str(w["beneficiary"]), "role": "HD", "scopes": [{"kind": "contract", "id": str(contract)}]})
-    assert res.status_code in (201, 422), res.text  # FK tới hợp đồng không có: lỗi nghiệp vụ, không phải 500
+        "user_id": str(w["beneficiary"]), "role": "HD", "scopes": [{"kind": "contract", "id": str(uuid.uuid4())}]})
+    assert res.status_code == 422, res.text  # FK iam.grant_scopes -> hợp đồng: lỗi nghiệp vụ, không phải 500
+    assert conn.execute("select count(*) from iam.grants where site_id=%s", (w["site"],)).fetchone()[0] == before
+    assert conn.execute("select count(*) from iam.approvals where site_id=%s and decision='pending'",
+                        (w["site"],)).fetchone()[0] == 0  # giao dịch hoàn tác trọn vẹn, không để phiếu mồ côi
 
 
 def test_unknown_or_inactive_beneficiary_is_422(conn, world):
@@ -235,4 +254,4 @@ def test_migration_seeds_exactly_the_ten_roles(conn):
     from app.modules.admin.domain import Role
 
     codes = {r[0] for r in conn.execute("select code from iam.roles")}
-    assert {r.value for r in Role} <= codes
+    assert codes == {r.value for r in Role}

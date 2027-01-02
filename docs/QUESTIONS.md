@@ -81,3 +81,4 @@
 - [P05/conditional] `05.approve_obligation` và `05.confirm_provider` là quyền CONDITIONAL, `seed_dev.py` không cấp và hiện chưa có API grant quyền tường minh. Cần xác nhận endpoint/quy trình cấp quyền dev; e2e bỏ qua đoạn duyệt nghĩa vụ khi server trả 403.
 
 - [T5] Loại trừ 05.approve_obligation/05.confirm_provider đang áp theo từng cơ sở (mặc định an toàn nhưng cho phép cùng người giữ hai quyền ở hai cơ sở khác nhau). Có cần cấm xuyên toàn tổ chức không?
+- [T5] "PD duyệt theo thẩm quyền" (UC 07.02): thẩm quyền của từng PD gắn với vai trò/quyền/phạm vi nào? Hiện mọi người có 07.approve_grant tại cơ sở duyệt được mọi grant (trừ của chính mình/người lập). Đề xuất: chỉ PD cấp cao mới duyệt grant trao 07.approve_grant hoặc vai trò QT.

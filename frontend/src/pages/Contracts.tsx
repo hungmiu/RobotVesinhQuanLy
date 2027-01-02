@@ -45,7 +45,9 @@ function dateTime(value: string | null): string {
 }
 
 export default function Contracts() {
-  const { session } = useAuth();
+  const { session, userId, can: authCan } = useAuth();
+  const can = (permission: string, contractId = selectedContractId) => authCan(permission,
+    contractId ? { kind: "contract", id: contractId } : undefined);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [obligations, setObligations] = useState<Obligation[]>([]);
@@ -300,7 +302,7 @@ export default function Contracts() {
       if (kind === "confirm") {
         if (confirmationDecision === "return" && !confirmationReason.trim()) throw new Error("Khi trả lại, cần ghi lý do.");
         path = `/contracts/settlements/${settlement.id}/confirmations`;
-        init = { method: "POST", body: JSON.stringify({ side: confirmationSide, decision: confirmationDecision,
+        init = { method: "POST", body: JSON.stringify({ side: effectiveConfirmationSide, decision: confirmationDecision,
           reason: confirmationReason.trim() || null }) };
         fallback = "Không xác nhận được kỳ đối soát.";
       } else if (kind === "reopen") {
@@ -316,6 +318,15 @@ export default function Contracts() {
 
   const visibleObligations = selectedContractId ? contractObligations : obligations;
   const visibleSettlements = selectedContractId ? contractSettlements : settlements;
+  const confirmContractId = settlement?.contract_id ?? selectedContractId;
+  const canConfirmCustomer = can("05.respond_sign", confirmContractId);
+  const canConfirmProvider = can("05.confirm_provider", confirmContractId);
+  const availableConfirmationSides = [
+    ...(canConfirmCustomer ? ["customer" as const] : []),
+    ...(canConfirmProvider ? ["provider" as const] : []),
+  ];
+  const effectiveConfirmationSide = availableConfirmationSides.includes(confirmationSide)
+    ? confirmationSide : availableConfirmationSides[0] ?? confirmationSide;
 
   return (
     <main className="business-page contracts-page" aria-labelledby="contracts-title">
@@ -329,11 +340,11 @@ export default function Contracts() {
       <section aria-labelledby="customers-title"><h2 id="customers-title">Khách hàng</h2>
         {loading ? <p role="status">Đang tải khách hàng…</p> : customers.length === 0 ? <p>Không có khách hàng được trả về.</p> : <ul>{customers.map((customer) =>
           <li key={customer.id}>{customer.code} · {customer.name} · {customer.id}</li>)}</ul>}
-        <form className="business-form" onSubmit={createCustomer}><h3>Tạo khách hàng</h3>
+        {can("05.manage_contract") && <form className="business-form" onSubmit={createCustomer}><h3>Tạo khách hàng</h3>
           <label>Mã khách hàng<input value={customerCode} onChange={(event) => setCustomerCode(event.target.value)} maxLength={80} required /></label>
           <label>Tên khách hàng<input value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={240} required /></label>
           <button disabled={busy}>Tạo khách hàng</button>
-        </form>
+        </form>}
       </section>
 
       <section aria-labelledby="contracts-list-title"><h2 id="contracts-list-title">Hợp đồng và phụ lục</h2>
@@ -343,7 +354,7 @@ export default function Contracts() {
             <td>{customers.find((customer) => customer.id === contract.customer_id)?.name ?? contract.customer_id}</td>
             <td>{contract.start} – {contract.end}</td><td>{contract.state}</td>
           </tr>)}</tbody></table>}
-        <form className="business-form" onSubmit={createContract}><h3>Tạo hợp đồng</h3>
+        {can("05.manage_contract") && <form className="business-form" onSubmit={createContract}><h3>Tạo hợp đồng</h3>
           <label>Khách hàng<select value={selectedCustomerId} onChange={(event) => setSelectedCustomerId(event.target.value)} required>
             <option value="">Chọn khách hàng</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.code} · {customer.name}</option>)}
           </select></label>
@@ -351,7 +362,7 @@ export default function Contracts() {
           <label>Bắt đầu<input type="date" value={contractStart} onChange={(event) => setContractStart(event.target.value)} required /></label>
           <label>Kết thúc<input type="date" value={contractEnd} onChange={(event) => setContractEnd(event.target.value)} required /></label>
           <button disabled={busy || customers.length === 0}>Tạo hợp đồng tại cơ sở đang chọn</button>
-        </form>
+        </form>}
         <label>Hợp đồng đang thao tác<select aria-label="Hợp đồng đang thao tác" value={selectedContractId} onChange={(event) => void loadContractDetails(event.target.value)}>
           <option value="">Chọn hợp đồng</option>{contracts.map((contract) => <option key={contract.id} value={contract.id}>{contract.code} · {contract.state}</option>)}
         </select></label>
@@ -359,14 +370,14 @@ export default function Contracts() {
           {terms.length === 0 ? <p>Chưa có phụ lục được trả về.</p> : <table><thead><tr><th>Phiên bản</th><th>Hiệu lực</th><th>Trạng thái</th><th>Người lập / duyệt</th><th></th></tr></thead><tbody>
             {terms.map((term) => <tr key={term.id}><td>{term.revision} · {term.id}</td><td>{dateTime(term.valid_from)} – {dateTime(term.valid_to)}</td>
               <td>{term.state}</td><td>{term.maker_id ?? "—"} / {term.approved_by_id ?? "—"}</td>
-              <td><button type="button" disabled={busy || term.state === "approved"} onClick={() => void approveTerm(term)}>Duyệt phụ lục</button></td></tr>)}
+              <td>{can("05.manage_contract", term.contract_id) && Boolean(userId) && term.maker_id !== userId && <button type="button" disabled={busy || term.state === "approved"} onClick={() => void approveTerm(term)}>Duyệt phụ lục</button>}</td></tr>)}
           </tbody></table>}
-          <form className="business-form" onSubmit={createTerm}><h4>Tạo phụ lục</h4>
+          {can("05.manage_contract") && <form className="business-form" onSubmit={createTerm}><h4>Tạo phụ lục</h4>
             <label>Mã tệp văn bản đã tải<input value={termFileId} onChange={(event) => setTermFileId(event.target.value)} required /></label>
             <label>Bắt đầu hiệu lực<input type="datetime-local" value={termValidFrom} onChange={(event) => setTermValidFrom(event.target.value)} required /></label>
             <label>Kết thúc hiệu lực<input type="datetime-local" value={termValidTo} onChange={(event) => setTermValidTo(event.target.value)} /></label>
             <button disabled={busy}>Tạo phụ lục</button>
-          </form>
+          </form>}
         </>}
       </section>
 
@@ -375,9 +386,9 @@ export default function Contracts() {
           <thead><tr><th>Nghĩa vụ</th><th>Kỳ hạn</th><th>Khối lượng</th><th>Trạng thái</th><th></th></tr></thead><tbody>{visibleObligations.map((obligation) => <tr key={obligation.id}>
             <td>{obligation.code} · {obligation.id}<br />Vùng phiên bản {obligation.zone_version_id}</td><td>{obligation.term_id}</td>
             <td>{obligation.qty} {obligation.unit}</td><td>{obligation.state} · người lập {obligation.maker_id ?? "—"} · người duyệt {obligation.approved_by_id ?? "—"}</td>
-            <td><button type="button" disabled={busy || obligation.state === "approved"} onClick={() => void approveObligation(obligation)}>Duyệt nghĩa vụ</button></td>
+            <td>{can("05.approve_obligation") && Boolean(userId) && obligation.maker_id !== userId && <button type="button" disabled={busy || obligation.state === "approved"} onClick={() => void approveObligation(obligation)}>Duyệt nghĩa vụ</button>}</td>
           </tr>)}</tbody></table>}
-        <form className="business-form" onSubmit={createObligation}><h3>Khai báo nghĩa vụ</h3>
+        {can("05.manage_contract") && <form className="business-form" onSubmit={createObligation}><h3>Khai báo nghĩa vụ</h3>
           <label>Phụ lục<select value={obligationTermId} onChange={(event) => setObligationTermId(event.target.value)} required>
             <option value="">Chọn phụ lục</option>{terms.map((term) => <option key={term.id} value={term.id}>v{term.revision} · {term.state} · {term.id}</option>)}
           </select></label>
@@ -395,16 +406,16 @@ export default function Contracts() {
           {frequency === "weekly" && <label>Ngày trong tuần (0–6)<input value={cadenceDays} onChange={(event) => setCadenceDays(event.target.value)} required /></label>}
           <label>Tiêu chí (JSON object)<input value={criteriaText} onChange={(event) => setCriteriaText(event.target.value)} /></label>
           <button disabled={busy || !selectedContractId || terms.length === 0}>Khai báo nghĩa vụ</button>
-        </form>
+        </form>}
       </section>
 
       <section aria-labelledby="schedule-title"><h2 id="schedule-title">Lịch dự kiến và công bố</h2>
-        <form className="business-form" onSubmit={(event) => { event.preventDefault(); void runSchedule("preview"); }}>
+        {(can("05.manage_contract") || can("05.view_targets")) && <form className="business-form" onSubmit={(event) => { event.preventDefault(); void runSchedule("preview"); }}>
           <label>Từ ngày<input type="date" value={calendarStart} onChange={(event) => setCalendarStart(event.target.value)} required /></label>
           <label>Đến ngày<input type="date" value={calendarEnd} onChange={(event) => setCalendarEnd(event.target.value)} required /></label>
           <button disabled={busy || !selectedContractId}>Xem trước lịch</button>
-          <button type="button" disabled={busy || !selectedContractId} onClick={() => void runSchedule("publish")}>Công bố sang phiếu vệ sinh</button>
-        </form>
+          {can("05.manage_contract") && <button type="button" disabled={busy || !selectedContractId} onClick={() => void runSchedule("publish")}>Công bố sang phiếu vệ sinh</button>}
+        </form>}
         {!schedule ? <p>Chưa có bản xem trước lịch.</p> : <div className="business-card">
           <p>Mới {schedule.created} · đã có {schedule.existing} · cần thay đổi {schedule.needs_change}</p>
           {schedule.conflicts.length > 0 && <p>Xung đột: {schedule.conflicts.join("; ")}</p>}
@@ -419,16 +430,16 @@ export default function Contracts() {
         {!selectedContractId ? <p>Chọn hợp đồng để xem kỳ đối soát.</p> : visibleSettlements.length === 0 ? <p>Không có kỳ đối soát được trả về.</p> : <ul>{visibleSettlements.map((row) =>
           <li key={row.id}><button className="business-link" type="button" onClick={() => void loadSettlement(row.id)}>{row.id}</button>
             · kỳ {row.period_start} – {row.period_end} · revision {row.revision} · {row.state}</li>)}</ul>}
-        <form className="business-form" onSubmit={createSettlement}><h3>Tạo kỳ đối soát</h3>
+        {can("05.make_settlement") && <form className="business-form" onSubmit={createSettlement}><h3>Tạo kỳ đối soát</h3>
           <label>Từ ngày<input type="date" value={periodStart} onChange={(event) => setPeriodStart(event.target.value)} required /></label>
           <label>Đến ngày<input type="date" value={periodEnd} onChange={(event) => setPeriodEnd(event.target.value)} required /></label>
           <button disabled={busy || !selectedContractId}>Tạo kỳ đối soát</button>
-        </form>
+        </form>}
         {settlement && <article className="business-card"><h3>Kỳ {settlement.id}</h3>
           <p>Trạng thái: {settlement.state} · revision: {settlement.revision} · kỳ {settlement.period_start} – {settlement.period_end}</p>
           <p>Người lập: {settlement.maker_id ?? "—"} · người nộp: {settlement.submitted_by_id ?? "—"} · kỳ trước: {settlement.previous_id ?? "—"}</p>
           {settlement.reopen_reason && <p>Lý do mở lại: {settlement.reopen_reason}</p>}
-          {settlement.lines.length === 0 ? <p>Chưa có dòng khối lượng trong kỳ.</p> : <form className="business-form" onSubmit={saveSettlementLines}>
+          {settlement.lines.length === 0 ? <p>Chưa có dòng khối lượng trong kỳ.</p> : can("05.make_settlement") && <form className="business-form" onSubmit={saveSettlementLines}>
             <h4>Khối lượng theo lần thực hiện</h4>
             {settlement.lines.map((line) => <fieldset key={line.id} className="business-line">
               <legend>Lần {line.occurrence_id}</legend><p>Định mức: {line.due_qty} {line.unit}</p>
@@ -440,20 +451,20 @@ export default function Contracts() {
             <button disabled={busy}>Lưu đối chiếu khối lượng</button>
           </form>}
           <div className="business-actions">
-            <button type="button" disabled={busy} onClick={() => void settlementAction("submit")}>Nộp kỳ đối soát</button>
-            <label>Bên xác nhận<select value={confirmationSide} onChange={(event) => setConfirmationSide(event.target.value as "customer" | "provider")}>
-              <option value="customer">Khách hàng</option><option value="provider">Nhà cung cấp</option></select></label>
+            {can("05.make_settlement") && <button type="button" disabled={busy} onClick={() => void settlementAction("submit")}>Nộp kỳ đối soát</button>}
+            {availableConfirmationSides.length > 0 && <label>Bên xác nhận<select value={effectiveConfirmationSide} onChange={(event) => setConfirmationSide(event.target.value as "customer" | "provider")}>
+              {canConfirmCustomer && <option value="customer">Khách hàng</option>}{canConfirmProvider && <option value="provider">Nhà cung cấp</option>}</select></label>}
             <label>Quyết định<select value={confirmationDecision} onChange={(event) => setConfirmationDecision(event.target.value as "confirm" | "return")}>
               <option value="confirm">Xác nhận</option><option value="return">Trả lại</option></select></label>
             <label>Lý do (bắt buộc khi trả lại)<input value={confirmationReason} onChange={(event) => setConfirmationReason(event.target.value)} /></label>
-            <button type="button" disabled={busy} onClick={() => void settlementAction("confirm")}>Ghi xác nhận</button>
+            {availableConfirmationSides.length > 0 && <button type="button" disabled={busy} onClick={() => void settlementAction("confirm")}>Ghi xác nhận</button>}
           </div>
           {settlement.confirmations.length === 0 ? <p>Chưa có xác nhận.</p> : <ul>{settlement.confirmations.map((confirmation) =>
             <li key={confirmation.id}>{confirmation.side} · {confirmation.decision} · revision {confirmation.revision} · {dateTime(confirmation.at)} · {confirmation.actor_id ?? "—"}{confirmation.reason ? ` · ${confirmation.reason}` : ""}</li>)}</ul>}
-          <form className="business-form" onSubmit={(event) => { event.preventDefault(); void settlementAction("reopen"); }}>
+          {can("05.approve_obligation") && <form className="business-form" onSubmit={(event) => { event.preventDefault(); void settlementAction("reopen"); }}>
             <label>Lý do mở lại kỳ<input value={reopenReason} onChange={(event) => setReopenReason(event.target.value)} maxLength={1000} required /></label>
             <button disabled={busy}>Mở lại kỳ đối soát</button>
-          </form>
+          </form>}
         </article>}
       </section>
     </main>

@@ -40,32 +40,48 @@ test("chưa đăng nhập thì thấy form xác thực thật", () => {
 });
 
 test("đăng nhập thật lưu phiên rồi hiện menu phân hệ", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/auth/login")
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => String(input).endsWith("/auth/login")
     ? ({ ok: true, status: 200, json: async () => ({
       token: "opaque-test-token", expires_at: "2099-01-01T00:00:00Z", site_ids: ["site-a"],
-    }) } as Response)
+    }) } as Response) : String(input).endsWith("/auth/me")
+      ? ({ ok: true, status: 200, json: async () => ({ user_id: "ql-user", site_id: "site-a", roles: ["QL"],
+        permissions: ["01.approve_schedule", "05.approve_obligation"], scoped_permissions: [], site_ids: ["site-a"] }) } as Response)
     : ({ ok: true, status: 200, json: async () => [], text: async () => "" } as Response)));
   renderAs(null);
   await userEvent.type(screen.getByLabelText("Thông tin xác thực"), "dev-ql-secret");
   await userEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
   expect(await screen.findByRole("link", { name: /06 Vật tư/ })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: /01 Dịch vụ vệ sinh/ })).toBeInTheDocument();
+  expect(await screen.findByText("Người dùng: ql-user · Vai trò: QL")).toBeInTheDocument();
   expect(window.sessionStorage.getItem("vclean.auth-session")).toContain("opaque-test-token");
 });
 
 test("tài khoản có nhiều cơ sở phải chọn cơ sở trước khi mở phân hệ", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/auth/login")
+  const meSites: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => String(input).endsWith("/auth/login")
     ? ({ ok: true, status: 200, json: async () => ({
       token: "multi-site-token", expires_at: "2099-01-01T00:00:00Z", site_ids: ["site-a", "site-b"],
     }) } as Response)
+    : String(input).endsWith("/auth/me")
+      ? (() => {
+        const siteId = new Headers(init?.headers).get("X-Site-Id") ?? "";
+        meSites.push(siteId);
+        const role = siteId === "site-a" ? "QL" : "TK";
+        return { ok: true, status: 200, json: async () => ({ user_id: "multi-user", site_id: siteId, roles: [role],
+          permissions: [role === "QL" ? "01.approve_schedule" : "06.post_ledger"], scoped_permissions: [], site_ids: ["site-a", "site-b"] }) } as Response;
+      })()
     : ({ ok: true, status: 200, json: async () => [], text: async () => "" } as Response)));
   renderAs(null);
   await userEvent.type(screen.getByLabelText("Thông tin xác thực"), "valid-credential");
   await userEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
   expect(await screen.findByRole("heading", { name: "Chọn cơ sở làm việc" })).toBeInTheDocument();
-  await userEvent.selectOptions(screen.getByLabelText("Cơ sở"), "site-b");
+  await userEvent.selectOptions(screen.getByLabelText("Cơ sở"), "site-a");
   expect(await screen.findByRole("link", { name: /01 Dịch vụ vệ sinh/ })).toBeInTheDocument();
+  await userEvent.selectOptions(screen.getByLabelText("Cơ sở"), "site-b");
+  expect(await screen.findByRole("link", { name: /06 Vật tư/ })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /01 Dịch vụ vệ sinh/ })).not.toBeInTheDocument();
   expect(JSON.parse(window.sessionStorage.getItem("vclean.auth-session") ?? "{}")).toMatchObject({ site_id: "site-b" });
+  expect(meSites).toEqual(["site-a", "site-b"]);
 });
 
 test("login 503 explains that server authentication is not configured", async () => {

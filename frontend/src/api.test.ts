@@ -109,6 +109,33 @@ test("any API 401 clears saved field data and the auth session", async () => {
   expect(new FieldOfflineQueue(storage).getSnapshot()).toEqual({ package: null, operations: [] });
 });
 
+test("a write 403 refreshes the effective permissions from /auth/me", async () => {
+  saveSession();
+  let meCalls = 0;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/auth/me")) {
+      meCalls += 1;
+      return { ok: true, status: 200, json: async () => ({ user_id: "user-a", site_id: "site-a", roles: ["QL"],
+        permissions: ["05.approve_obligation"], scoped_permissions: [], site_ids: ["site-a"] }) } as Response;
+    }
+    return { ok: false, status: 403, text: async () => JSON.stringify({ detail: "policy changed" }) } as Response;
+  }));
+
+  function Probe() {
+    const { permissions } = useAuth();
+    return createElement("div", null,
+      createElement("span", null, permissions.join(",") || "no-permissions"),
+      createElement("button", { onClick: () => { void api("/contracts/obligations/one/approve", { method: "POST" }).catch(() => undefined); } }, "Approve"),
+    );
+  }
+
+  render(createElement(AuthProvider, { children: createElement(Probe), initialRole: "QL", initialPermissions: ["old.permission"] }));
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+  expect(await screen.findByText("05.approve_obligation")).toBeInTheDocument();
+  expect(meCalls).toBe(1);
+});
+
 test.each(["/auth/login", "/auth/logout"])("a 401 from POST %s preserves session and offline queue", async (path) => {
   Object.defineProperty(window, "localStorage", { configurable: true, value: storage });
   saveSession();

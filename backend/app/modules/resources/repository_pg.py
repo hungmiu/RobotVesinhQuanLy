@@ -908,7 +908,8 @@ class PgResourcesRepository:
                 epoch = conn.execute("select coalesce(max(epoch),0)+1 from fleet.leases where robot_id=%s", (robot_id,)).fetchone()[0]
                 lease = conn.execute(
                     'insert into fleet.leases(site_id,robot_id,grant_id,holder_id,"window",epoch,state) '
-                    'values (%s,%s,%s,%s,tstzrange(clock_timestamp(),clock_timestamp()+interval \'5 seconds\',\'[)\'),%s,\'active\') returning id',
+                    'select %s,%s,%s,%s,tstzrange(t.ts,t.ts+interval \'5 seconds\',\'[)\'),%s,\'active\' '
+                    'from (select clock_timestamp() as ts) t returning id',  # một mốc thời gian: cửa sổ đúng 5 giây
                     (value.site_id, robot_id, grant[0], value.actor_id, epoch),
                 ).fetchone()
                 lease_id = lease[0]

@@ -202,6 +202,29 @@ body {
   margin-right: auto;
 }
 
+.business-note {
+  padding: .65rem .8rem;
+  border-left: .25rem solid #78a989;
+  color: #43564a;
+  background: #f2f7f3;
+}
+
+.business-line {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .5rem .8rem;
+  margin: .25rem 0;
+  border: 1px solid #dce5de;
+  border-radius: .6rem;
+}
+
+.business-line legend,
+.business-line p {
+  grid-column: 1 / -1;
+  margin: .2rem 0;
+}
+
 .field-page {
   width: min(100%, 56rem);
   margin: 0 auto;

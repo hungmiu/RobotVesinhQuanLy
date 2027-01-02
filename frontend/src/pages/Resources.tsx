@@ -28,6 +28,15 @@ type Maintenance = {
 type RobotAvailability = {
   robot_id: string; state: string; available: boolean; blocked_reason: string | null; maintenance_id: string | null;
 };
+type Device = { id: string; serial: string; kind: string; state: string };
+type Binding = {
+  id: string; device_id: string; employee_id: string; shift_id: string; start_at: string; end_at: string;
+  state: string; returned_at: string | null;
+};
+type Position = {
+  id: string; binding_id: string; employee_id: string; floor_id: string; zone_id: string | null;
+  calibrated: boolean; precision: string; measured_at: string; expires_at: string; state?: string;
+};
 
 const DEFAULT_ITEM = "00000000-0000-0000-0000-000000000001";
 const DEFAULT_SOURCE = "00000000-0000-0000-0000-000000000002";
@@ -45,6 +54,8 @@ const STATE_LABELS: Record<string, string> = {
   offline: "Ngoại tuyến",
   damaged: "Hỏng",
   retired: "Ngừng sử dụng",
+  returned: "Đã trả",
+  lost: "Đã mất",
   assigned: "Đã phân công",
   handed_over: "Đã bàn giao",
   complete: "Hoàn tất",
@@ -82,6 +93,10 @@ export default function Resources() {
   const { can, userId } = useAuth();
   const canCatalog = can("02.catalog");
   const canAssign = can("02.assign");
+  const canAcceptPart = can("02.accept_part");
+  const canReadBindings = canAssign || canAcceptPart;
+  const canReturnDevice = canReadBindings;
+  const canViewEmployeePosition = canAssign || can("02.view_runs");
   const canRecordRun = can("02.record_run");
   const canReadEmployees = ["02.catalog", "02.assign", "02.record_run", "02.accept_part", "02.view_runs", "02.maintain_robot"]
     .some((permission) => can(permission));
@@ -106,7 +121,19 @@ export default function Resources() {
   const [reworks, setReworks] = useState<Rework[]>([]);
   const [maintenance, setMaintenance] = useState<Maintenance[]>([]);
   const [availability, setAvailability] = useState<RobotAvailability | null>(null);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [bindings, setBindings] = useState<Binding[]>([]);
+  const [position, setPosition] = useState<Position | null | undefined>(undefined);
   const [employeeId, setEmployeeId] = useState("");
+  const [positionEmployeeId, setPositionEmployeeId] = useState("");
+  const [bindingDeviceId, setBindingDeviceId] = useState("");
+  const [bindingEmployeeId, setBindingEmployeeId] = useState("");
+  const [bindingShiftId, setBindingShiftId] = useState("");
+  const [bindingStart, setBindingStart] = useState(localDateTime(new Date()));
+  const [bindingEnd, setBindingEnd] = useState(localDateTime(new Date(Date.now() + 60 * 60_000)));
+  const [deviceSerial, setDeviceSerial] = useState("");
+  const [deviceKind, setDeviceKind] = useState("wristband");
+  const [lostDevice, setLostDevice] = useState(false);
   const [robotId, setRobotId] = useState("");
   const [modelId, setModelId] = useState("");
   const [shiftId, setShiftId] = useState("");
@@ -152,7 +179,7 @@ export default function Resources() {
   async function reload() {
     setLoading(true);
     try {
-      const [employeeRows, modelRows, robotRows, placementRows, shiftRows, reworkRows, maintenanceRows] = await Promise.all([
+      const [employeeRows, modelRows, robotRows, placementRows, shiftRows, reworkRows, maintenanceRows, bindingRows] = await Promise.all([
         canReadEmployees ? api<Employee[]>("/resources/employees") : Promise.resolve([]),
         canReadResourceLists ? api<RobotModel[]>("/resources/models") : Promise.resolve([]),
         canReadResourceLists ? api<Robot[]>("/resources/robots") : Promise.resolve([]),
@@ -160,6 +187,7 @@ export default function Resources() {
         canReadResourceLists ? api<Shift[]>("/resources/shifts") : Promise.resolve([]),
         canReadReworks ? api<Rework[]>("/resources/reworks") : Promise.resolve([]),
         canReadMaintenance ? api<Maintenance[]>("/resources/maintenance") : Promise.resolve([]),
+        canReadBindings ? api<Binding[]>("/resources/bindings") : Promise.resolve([]),
       ]);
       setEmployees(employeeRows);
       setModels(modelRows);
@@ -168,10 +196,15 @@ export default function Resources() {
       setShifts(shiftRows);
       setReworks(reworkRows);
       setMaintenance(maintenanceRows);
+      setBindings(bindingRows);
       if (!employeeId && employeeRows.length) setEmployeeId(employeeRows[0].id);
+      if (!positionEmployeeId && employeeRows.length) setPositionEmployeeId(employeeRows[0].id);
+      if (!bindingEmployeeId && employeeRows.length) setBindingEmployeeId(employeeRows[0].id);
       if (!robotId && robotRows.length) setRobotId(robotRows[0].id);
       if (!modelId && modelRows.length) setModelId(modelRows[0].id);
       if (!shiftId && shiftRows.length) setShiftId(shiftRows[0].id);
+      if (!bindingShiftId && shiftRows.length) setBindingShiftId(shiftRows[0].id);
+      if (!bindingDeviceId && bindingRows.length) setBindingDeviceId(bindingRows[0].device_id);
       if (!placementId && placementRows.length) setPlacementId(placementRows.find((row) => !row.removed_at)?.id ?? "");
       const [assignmentRows, runRows] = await Promise.all([
         canViewAssignments ? api<Assignment[]>("/resources/assignments") : Promise.resolve([]),
@@ -592,6 +625,89 @@ export default function Resources() {
     }
   }
 
+  async function submitDevice(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const created = await api<Device>("/resources/devices", {
+        method: "POST",
+        body: JSON.stringify({ serial: deviceSerial, kind: deviceKind }),
+      });
+      setDevices((previous) => [created, ...previous.filter((row) => row.id !== created.id)]);
+      setBindingDeviceId(created.id);
+      setDeviceSerial("");
+      setMessage(`Đã thêm thiết bị ${created.serial}.`);
+    } catch (err) {
+      setError(messageFor(err, "Không thêm được thiết bị."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitBinding(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const created = await api<Binding>("/resources/bindings", {
+        method: "POST",
+        body: JSON.stringify({
+          device_id: bindingDeviceId,
+          employee_id: bindingEmployeeId,
+          shift_id: bindingShiftId,
+          start_at: new Date(bindingStart).toISOString(),
+          end_at: new Date(bindingEnd).toISOString(),
+        }),
+      });
+      setMessage(`Đã gắn thiết bị cho ${employeeLabel(employees, created.employee_id)}.`);
+      await reload();
+    } catch (err) {
+      setError(messageFor(err, "Không gắn được thiết bị."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function returnBinding(binding: Binding) {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await api<Binding>(`/resources/bindings/${binding.id}/return`, {
+        method: "POST",
+        body: JSON.stringify({ returned_at: new Date().toISOString(), lost: lostDevice }),
+      });
+      setMessage(lostDevice ? "Đã ghi nhận thiết bị bị mất." : "Đã ghi nhận trả thiết bị.");
+      setLostDevice(false);
+      await reload();
+    } catch (err) {
+      setError(messageFor(err, "Không ghi nhận được trả thiết bị."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function viewEmployeePosition() {
+    if (!positionEmployeeId) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const found = await api<Position | null>(`/resources/positions/${positionEmployeeId}`);
+      setPosition(found);
+    } catch (err) {
+      setPosition(undefined);
+      setError(messageFor(err, "Không xem được vị trí nhân viên."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const availableDeviceIds = [...new Set([...devices.map((row) => row.id), ...bindings.map((row) => row.device_id)])];
+
   return (
     <main>
       <h1>02. Robot và nhân viên</h1>
@@ -660,6 +776,83 @@ export default function Resources() {
           </form>
         </div>}
       </section>
+
+      {(canCatalog || canReadBindings || canViewEmployeePosition) && <section aria-labelledby="devices-bindings-heading">
+        <h2 id="devices-bindings-heading">Thiết bị, gắn/trả và vị trí nhân viên</h2>
+        {canCatalog && <>
+          <h3>Thêm thiết bị</h3>
+          <form onSubmit={submitDevice}>
+            <label>Số sê-ri thiết bị
+              <input value={deviceSerial} onChange={(event) => setDeviceSerial(event.target.value)} required />
+            </label>
+            <label>Loại thiết bị
+              <input value={deviceKind} onChange={(event) => setDeviceKind(event.target.value)} required />
+            </label>
+            <button disabled={busy}>Thêm thiết bị</button>
+          </form>
+        </>}
+
+        {canAssign && <>
+          <h3>Gắn thiết bị</h3>
+          <form onSubmit={submitBinding}>
+            <label>Thiết bị
+              <select aria-label="Thiết bị để gắn" value={bindingDeviceId} onChange={(event) => setBindingDeviceId(event.target.value)} required>
+                <option value="">Chọn thiết bị</option>
+                {availableDeviceIds.map((id) => <option key={id} value={id}>{deviceLabel(devices, id)}</option>)}
+              </select>
+            </label>
+            <label>Nhân viên nhận thiết bị
+              <select aria-label="Nhân viên nhận thiết bị" value={bindingEmployeeId} onChange={(event) => setBindingEmployeeId(event.target.value)} required>
+                <option value="">Chọn nhân viên</option>
+                {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.code} · {employee.name}</option>)}
+              </select>
+            </label>
+            <label>Ca nhận thiết bị
+              <select aria-label="Ca nhận thiết bị" value={bindingShiftId} onChange={(event) => setBindingShiftId(event.target.value)} required>
+                <option value="">Chọn ca</option>
+                {shifts.map((shift) => <option key={shift.id} value={shift.id}>{shiftLabel(shift)}</option>)}
+              </select>
+            </label>
+            <label>Bắt đầu gắn
+              <input aria-label="Bắt đầu gắn" type="datetime-local" value={bindingStart} onChange={(event) => setBindingStart(event.target.value)} required />
+            </label>
+            <label>Kết thúc gắn
+              <input aria-label="Kết thúc gắn" type="datetime-local" value={bindingEnd} onChange={(event) => setBindingEnd(event.target.value)} required />
+            </label>
+            <button disabled={busy || !availableDeviceIds.length || !employees.length || !shifts.length}>Gắn thiết bị</button>
+          </form>
+        </>}
+
+        {canReadBindings && <>
+          <h3>Danh sách gắn thiết bị</h3>
+          {bindings.length ? <ul>{bindings.map((binding) => (
+            <li key={binding.id}>
+              {deviceLabel(devices, binding.device_id)} · {employeeLabel(employees, binding.employee_id)} · {shiftLabel(shifts.find((row) => row.id === binding.shift_id))} · {stateLabel(binding.state)}
+              {binding.returned_at && ` · trả lúc ${new Date(binding.returned_at).toLocaleString("vi-VN")}`}
+              {canReturnDevice && binding.state === "active" && <button type="button" disabled={busy} onClick={() => void returnBinding(binding)}>Trả thiết bị</button>}
+            </li>
+          ))}</ul> : <p>Chưa có lượt gắn thiết bị trong phạm vi được cấp.</p>}
+          {bindings.some((binding) => binding.state === "active") && canReturnDevice && <label>
+            <input type="checkbox" checked={lostDevice} onChange={(event) => setLostDevice(event.target.checked)} />
+            Làm mất thiết bị
+          </label>}
+        </>}
+
+        {canViewEmployeePosition && <>
+          <h3>Vị trí nhân viên</h3>
+          <label>Nhân viên xem vị trí
+            <select aria-label="Nhân viên xem vị trí" value={positionEmployeeId} onChange={(event) => { setPositionEmployeeId(event.target.value); setPosition(undefined); }} required>
+              <option value="">Chọn nhân viên</option>
+              {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.code} · {employee.name}</option>)}
+            </select>
+          </label>
+          <button type="button" disabled={busy || !positionEmployeeId} onClick={() => void viewEmployeePosition()}>Xem vị trí</button>
+          {position === null && <p>Chưa có vị trí.</p>}
+          {position && <p>
+            Vị trí thô từ thiết bị: tầng {position.floor_id} · {position.zone_id ? `khu vực ${position.zone_id}` : "chưa có khu vực"} · độ chính xác {position.precision} · {position.calibrated ? "đã hiệu chuẩn" : "chưa hiệu chuẩn"} · {stateLabel(position.state ?? "open")} · đo lúc {new Date(position.measured_at).toLocaleString("vi-VN")}
+          </p>}
+        </>}
+      </section>}
 
       {canReadAvailability && <section aria-labelledby="robot-availability-heading">
         <h2 id="robot-availability-heading">Khả năng sẵn sàng của robot</h2>
@@ -942,6 +1135,16 @@ export default function Resources() {
 function employeeLabel(employees: Employee[], id: string): string {
   const employee = employees.find((row) => row.id === id);
   return employee ? `${employee.code} · ${employee.name}` : id;
+}
+
+function deviceLabel(devices: Device[], id: string): string {
+  const device = devices.find((row) => row.id === id);
+  return device ? `${device.serial} · ${device.kind} · ${stateLabel(device.state)}` : `Thiết bị · ${id}`;
+}
+
+function shiftLabel(shift: Shift | undefined): string {
+  if (!shift) return "ca không còn trong danh sách";
+  return `${new Date(shift.start_at).toLocaleString("vi-VN")} – ${new Date(shift.end_at).toLocaleString("vi-VN")}`;
 }
 
 function robotLabel(robots: Robot[], id: string | null): string {

@@ -167,3 +167,7 @@ Các điểm đã chấp nhận tạm hoặc chưa làm trong lúc các agent t�
 - Luồng 3 bước theo spec: QT lập -> PD duyệt (state approved, chưa hiệu lực) -> QT áp dụng (`/apply`, người hưởng không tự áp dụng); mọi bước ghi sys.audit_log (actor, action grant.request/decide/apply/revoke).
 - Thẩm quyền PD theo từng loại grant: hiện chỉ cần 07.approve_grant tại cơ sở; spec nói "PD duyệt theo thẩm quyền" nhưng chưa định nghĩa thẩm quyền theo vai trò/quyền/phạm vi (QUESTIONS.md). Rủi ro còn lại: một PD bất kỳ duyệt được cả grant trao 07.approve_grant.
 - Mặc định an toàn tạm thời: API từ chối cấp `07.approve_grant` (422) cho đến khi spec định nghĩa thẩm quyền PD; tư cách PD chỉ tạo qua khởi tạo ngoài API (seed dev-pd / script bootstrap chưa có). Codex round 2 vẫn nêu thẩm quyền duyệt theo loại grant là BLOCKING về mặt spec: chờ quyết định người dùng (QUESTIONS.md).
+
+## T17 resources UI
+- [ ] API chưa có `GET /resources/devices`; dropdown gắn thiết bị dùng thiết bị vừa tạo trong phiên UI hoặc ID thiết bị có trong binding đã tải. Cần endpoint danh sách thiết bị để chọn và hiển thị sê-ri cho thiết bị đã có.
+- [ ] Không hiển thị lệnh điều khiển robot (`POST /resources/commands`): chỉ bật khi đã tích hợp API hãng và capability verifier xác minh thiết bị/năng lực được duyệt.

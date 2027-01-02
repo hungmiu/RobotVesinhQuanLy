@@ -11,6 +11,9 @@ from fastapi import FastAPI
 
 from app.adapters.contracts_cleaning import (CleaningOrderResultProvider, CleaningSlotPublisher,
                                              CleaningZoneVersionProvider)
+from app.adapters.operations_sources import (
+    CleaningWorkSummaryProvider, InventorySummaryAdapter, ResourcesReadAdapter, ResourcesRobotSummaryAdapter,
+)
 from app.core.auth_pg import PgAuthRepository
 from app.core.pg import connect_from_dsn
 from app.core.sessions import IdentityVerifier
@@ -72,15 +75,25 @@ def build_services(database_url: str, *, identity_verifier: IdentityVerifier | N
         slot_publisher=publisher, order_result_provider=CleaningOrderResultProvider(cleaning, qty_of))
     box["svc"] = contracts
 
+    inventory = InventoryService(PgInventoryRepository(connect))
+    resources = ResourcesService(PgResourcesRepository(connect))  # lệnh robot tắt (commands_enabled=False)
+    operations = OperationsService(
+        PgOperationsRepository(connect),
+        work_summary=CleaningWorkSummaryProvider(cleaning, tz),
+        inventory_summary=InventorySummaryAdapter(inventory),
+        robot_summary=ResourcesRobotSummaryAdapter(resources),
+        resources=ResourcesReadAdapter(resources),
+    )
+
     return {
         "auth_repo": auth,
         "session_store": auth,
         "identity_verifier": identity_verifier,
-        "inventory_service": InventoryService(PgInventoryRepository(connect)),
+        "inventory_service": inventory,
         "cleaning_service": cleaning,
-        "resources_service": ResourcesService(PgResourcesRepository(connect)),  # lệnh robot tắt (commands_enabled=False)
-        "operations_service": OperationsService(PgOperationsRepository(connect)),  # nguồn tổng hợp: chưa nối -> 503 từng mục
-        "field_service": FieldService(PgFieldRepository(connect)),  # work=None: chưa có adapter P01->P04 -> check-in/offline 503
+        "resources_service": resources,
+        "operations_service": operations,
+        "field_service": FieldService(PgFieldRepository(connect)),  # P01 chưa có đủ user/employee mapping và ghi inspection qua service
         "contracts_service": contracts,
         "admin_service": AdminService(PgAdminRepository(connect)),
     }

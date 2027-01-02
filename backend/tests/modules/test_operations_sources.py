@@ -1,0 +1,176 @@
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+
+from app.adapters.operations_sources import (
+    CleaningWorkSummaryProvider, InventorySummaryAdapter, ResourcesReadAdapter, ResourcesRobotSummaryAdapter,
+)
+from app.modules.cleaning.domain import Order, OrderState
+from app.modules.cleaning.repository import InMemoryCleaningRepository
+from app.modules.cleaning.service import CleaningService
+from app.modules.inventory.domain import Balance, Lot, Material, Warehouse
+from app.modules.inventory.repository import InMemoryInventoryRepository
+from app.modules.inventory.service import InventoryService
+from app.modules.resources.domain import (
+    Assignment, Binding, Employee, Maintenance, Placement, Position, Robot, RobotModel, Shift, WearableDevice,
+)
+from app.modules.resources.repository import InMemoryResourcesRepository
+from app.modules.resources.service import ResourcesService
+
+
+NOW = datetime(2027, 1, 2, 12, tzinfo=timezone.utc)
+
+
+def order(site_id, state, *, start_at=NOW - timedelta(hours=1), due_at=NOW - timedelta(minutes=1), assignees=frozenset()):
+    return Order(
+        uuid4(), site_id, uuid4(), "adhoc", state, start_at, due_at, uuid4(), assignees=assignees,
+    )
+
+
+def test_cleaning_summary_filters_site_and_maps_only_order_facts():
+    site_id, other_site = uuid4(), uuid4()
+    repo = InMemoryCleaningRepository()
+    rows = [
+        order(site_id, OrderState.NEW),
+        order(site_id, OrderState.ASSIGNED, due_at=NOW + timedelta(hours=1), assignees=frozenset({uuid4()})),
+        order(site_id, OrderState.CLOSED),
+        order(other_site, OrderState.NEW),
+    ]
+    repo.orders.update({row.id: row for row in rows})
+    provider = CleaningWorkSummaryProvider(CleaningService(repo, lambda _site: "UTC"), lambda _site: "UTC")
+
+    result = provider.summarize(site_id, floor_id=None, day=None, shift_id=None, now=NOW)
+
+    assert result == {"due": 3, "unassigned": 1, "overdue": 1, "closed": 1}
+
+
+def test_cleaning_summary_rejects_filters_without_owner_relationships():
+    provider = CleaningWorkSummaryProvider(CleaningService(InMemoryCleaningRepository(), lambda _site: "UTC"), lambda _site: "UTC")
+    from app.modules.operations.service import OperationsDependencyUnavailable
+
+    with pytest.raises(OperationsDependencyUnavailable, match="floor or shift"):
+        provider.summarize(uuid4(), floor_id=uuid4(), day=None, shift_id=None, now=NOW)
+
+
+def test_inventory_summary_counts_only_alerts_for_requested_site():
+    site_id, other_site = uuid4(), uuid4()
+    org_a, org_b = uuid4(), uuid4()
+    repo = InMemoryInventoryRepository()
+    repo.bind_site_org(site_id, org_a)
+    repo.bind_site_org(other_site, org_b)
+    for site, org, suffix in ((site_id, org_a, "a"), (other_site, org_b, "b")):
+        material = Material(uuid4(), org, f"M-{suffix}", "Material", "unit", frozenset())
+        warehouse = Warehouse(uuid4(), site, f"W-{suffix}", "Warehouse")
+        lot = Lot(uuid4(), material.id, f"L-{suffix}")
+        repo.put_material(org, material)
+        repo.put_warehouse(warehouse)
+        repo.put_lot(site, lot)
+        repo.put_balance(Balance(site, warehouse.id, lot.id, on_hand=Decimal("1")))
+        repo.put_minimum(site, warehouse.id, material.id, Decimal("2"))
+
+    assert InventorySummaryAdapter(InventoryService(repo)).count_low_stock(site_id) == 1
+
+
+def make_resources():
+    site_id, other_site = uuid4(), uuid4()
+    org_id, other_org = uuid4(), uuid4()
+    repo = InMemoryResourcesRepository()
+    service = ResourcesService(repo)
+    employee = Employee(uuid4(), org_id, "E1", "Employee", user_id=uuid4())
+    other_employee = Employee(uuid4(), other_org, "E2", "Other", user_id=uuid4())
+    service.add_employee(employee)
+    service.add_employee(other_employee)
+    shift = Shift(uuid4(), site_id, NOW - timedelta(hours=4), NOW + timedelta(hours=4))
+    other_shift = Shift(uuid4(), other_site, NOW - timedelta(hours=4), NOW + timedelta(hours=4))
+    service.add_shift(shift)
+    service.add_shift(other_shift)
+    model = RobotModel(uuid4(), uuid4(), "R1", "scrubber")
+    service.add_model(model)
+    robot = Robot(uuid4(), model.id, "S1", "A1", "damaged")
+    other_robot = Robot(uuid4(), model.id, "S2", "A2", "offline")
+    service.add_robot(robot, site_id=site_id)
+    service.add_robot(other_robot, site_id=other_site)
+    placement = Placement(uuid4(), site_id, robot.id, "P1", "V1", NOW - timedelta(days=1))
+    other_placement = Placement(uuid4(), other_site, other_robot.id, "P2", "V2", NOW - timedelta(days=1))
+    repo.put_placement(placement)
+    repo.put_placement(other_placement)
+    assignment = Assignment(
+        uuid4(), site_id, uuid4(), employee.id, robot.id, shift.id, shift.start_at, shift.end_at,
+        None, None, uuid4(),
+    )
+    other_assignment = Assignment(
+        uuid4(), other_site, uuid4(), other_employee.id, other_robot.id, other_shift.id,
+        other_shift.start_at, other_shift.end_at, None, None, uuid4(),
+    )
+    repo.put_assignment(assignment)
+    repo.put_assignment(other_assignment)
+    device = WearableDevice(uuid4(), org_id, "D1")
+    other_device = WearableDevice(uuid4(), other_org, "D2")
+    repo.put_device(device)
+    repo.put_device(other_device)
+    binding = Binding(uuid4(), site_id, device.id, employee.id, shift.id, shift.start_at, shift.end_at, uuid4())
+    other_binding = Binding(uuid4(), other_site, other_device.id, other_employee.id, other_shift.id,
+                            other_shift.start_at, other_shift.end_at, uuid4())
+    repo.put_binding(binding)
+    repo.put_binding(other_binding)
+    position = Position(uuid4(), site_id, binding.id, employee.id, binding.device_id, uuid4(), None,
+                        None, False, "floor", NOW - timedelta(minutes=1), NOW, NOW + timedelta(minutes=2))
+    other_position = Position(uuid4(), other_site, other_binding.id, other_employee.id, other_binding.device_id,
+                              uuid4(), None, None, False, "floor", NOW - timedelta(minutes=1), NOW,
+                              NOW + timedelta(minutes=2))
+    repo.put_position(position)
+    repo.put_position(other_position)
+    repo.put_maintenance(Maintenance(uuid4(), other_site, other_placement.id, other_employee.id, "repair"))
+    return service, site_id, other_site, org_id, other_org, employee, other_employee, robot, other_robot
+
+
+def test_resources_read_adapter_filters_site_for_every_site_scoped_read():
+    service, site_id, _other_site, org_id, other_org, employee, other_employee, robot, _other_robot = make_resources()
+    adapter = ResourcesReadAdapter(service)
+
+    assert all(row.site_id == site_id for row in adapter.list_bindings(site_id))
+    assert all(row.site_id == site_id for row in adapter.list_assignments(site_id))
+    assert all(row.site_id == site_id for row in adapter.list_shifts(site_id))
+    assert all(row.site_id == site_id for row in adapter.list_placements(site_id))
+    assert [row.id for row in adapter.list_robots(site_id)] == [robot.id]
+    assert adapter.get_position(site_id, employee.id, now=NOW).site_id == site_id
+    assert adapter.get_position(site_id, other_employee.id, now=NOW) is None
+    assert adapter.robot_availability(site_id, robot.id).robot_id == robot.id
+    assert [row.id for row in adapter.list_employees(org_id)] == [employee.id]
+    assert [row.id for row in adapter.list_employees(other_org)] != [employee.id]
+
+
+def test_robot_summary_reads_only_requested_site_and_counts_owner_fault_state():
+    service, site_id, _other_site, *_rest, robot, other_robot = make_resources()
+
+    assert ResourcesRobotSummaryAdapter(service).count_faulty_robots(site_id, floor_id=None) == 1
+    assert robot.id in {row.id for row in service.list_robots(site_id)}
+    assert other_robot.id not in {row.id for row in service.list_robots(site_id)}
+
+
+def test_bootstrap_dashboard_is_available_with_real_session_and_missing_sources_stay_closed(pg_uri, conn):
+    from fastapi.testclient import TestClient
+
+    from app.bootstrap import build_app
+    from tests.db.test_auth_pg import seed
+
+    session = seed(conn, role="QL")
+    client = TestClient(build_app(pg_uri))
+    headers = {"Authorization": f"Bearer {session['token']}", "X-Site-Id": str(session["site"])}
+
+    dashboard = client.get("/api/operations/dashboard", headers=headers)
+    assert dashboard.status_code == 200, dashboard.text
+    assert dashboard.json()["tickets"] == {"due": 0, "unassigned": 0, "overdue": 0, "closed": 0}
+    assert dashboard.json()["low_stock"] == 0
+    assert dashboard.json()["faulty_robots"] == 0
+
+    floor_map = client.get(f"/api/operations/map/floors/{uuid4()}", headers=headers)
+    assert floor_map.status_code == 503
+
+    field_session = seed(conn, role="VS")
+    field_headers = {"Authorization": f"Bearer {field_session['token']}",
+                     "X-Site-Id": str(field_session["site"])}
+    field_assignments = client.get("/api/field/assignments", headers=field_headers)
+    assert field_assignments.status_code == 503
